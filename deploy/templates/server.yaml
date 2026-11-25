@@ -20,6 +20,8 @@ spec:
         app.kubernetes.io/name: tpt-erp-{{ .name }}
         app.kubernetes.io/instance: {{ $.Release.Name }}
         app.kubernetes.io/component: {{ .name }}
+        # Network-policy tier: application pods may reach the data tier only.
+        tpt.erp/tier: app
     spec:
       securityContext:
         {{- toYaml $.Values.podSecurityContext | nindent 8 }}
@@ -27,6 +29,9 @@ spec:
         - name: {{ .name }}
           image: "{{ .image.repository }}:{{ .image.tag }}"
           imagePullPolicy: {{ .image.pullPolicy }}
+          securityContext:
+            {{- include "tpt.containerSecurityContext" $ | nindent 12 }}
+            readOnlyRootFilesystem: true
           ports:
             - name: http
               containerPort: {{ $.Values.service.port }}
@@ -36,11 +41,11 @@ spec:
             - name: TPT_BIND
               value: "0.0.0.0:{{ $.Values.service.port }}"
             - name: TPT_CACHE_URL
-              value: {{ $.Values.env.TPT_CACHE_URL | quote }}
+              value: {{ include "tpt.redisUrl" $ | quote }}
             - name: TPT_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ $.Release.Name }}-postgres
+                  name: {{ include "tpt.postgresSecret" $ }}
                   key: url
           resources:
             {{- toYaml .resources | nindent 12 }}
@@ -56,6 +61,12 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

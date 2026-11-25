@@ -55,10 +55,10 @@ services:
       TPT_BIND: "0.0.0.0:3000"
       # A real deployment MUST set this to a strong, secret value. The server
       # enforces JWT (HS256) auth only when TPT_JWT_SECRET is present.
-      TPT_JWT_SECRET: "change-me-in-local-dev-only"
+      TPT_JWT_SECRET: "change-me-in-local-dev-only-please-rotate"
       RUST_LOG: "info"
-      TPT_CACHE_URL: "redis://redis:6379"
-      TPT_DATABASE_URL: "postgres://tpt:tpt@postgres:5432/tpt"
+      # TPT_DATABASE_URL / TPT_CACHE_URL are intentionally not set here yet: the reference
+      # server does not read them. They are wired by the unified erp-server (see todo.md).
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/health"]
       interval: 10s

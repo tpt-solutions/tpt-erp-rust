@@ -44,7 +44,7 @@ autoscaling:
 # wiring, never trust.
 env:
   RUST_LOG: "info"
-  TPT_CACHE_URL: "redis://redis:6379"
+  # TPT_CACHE_URL is derived from the release name (see templates/_helpers.tpl).
 
 service:
   name: ingestion
@@ -62,12 +62,18 @@ health:
 # ---------------------------------------------------------------------------
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 1000
+  # Matches the non-root user baked into the Dockerfile (uid 10001).
+  runAsUser: 10001
   seccompProfile:
     type: RuntimeDefault
 
 networkPolicy:
   enabled: true
+  # Namespaces allowed to reach the application HTTP port. The default allows any namespace;
+  # set this to your ingress controller's namespace in production, e.g.
+  #   appIngressFrom: [{ namespaceSelector: { kubernetes.io/metadata.name: ingress-nginx } }]
+  appIngressFrom:
+    - namespaceSelector: {}
 
 postgres:
   enabled: true
@@ -75,9 +81,13 @@ postgres:
   image: "postgres:16-alpine"
   database: tpt_erp
   username: tpt
+  # Use an existing Secret (keys: username, password, url) instead of the chart-managed one,
+  # e.g. one created by your secret manager. When set, the chart does not create a Secret.
+  existingSecret: ""
   # REQUIRED: override this before installing. The chart refuses to install with the
-  # default placeholder (see deploy/templates/secrets.yaml). Generate one with e.g.
-  #   helm install ... --set postgres.password=$(openssl rand -base64 24)
+  # default placeholder, and the password must be alphanumeric (it is embedded unencoded in
+  # the connection URL). Generate one with e.g.
+  #   helm install ... --set postgres.password=$(openssl rand -hex 24)
   password: "change-me-in-prod"
   storage: "10Gi"
   resources:

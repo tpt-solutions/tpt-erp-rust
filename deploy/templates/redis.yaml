@@ -18,13 +18,23 @@ spec:
       labels:
         app.kubernetes.io/name: tpt-erp-redis
         app.kubernetes.io/instance: {{ .Release.Name }}
+        tpt.erp/tier: data
     spec:
+      # The official redis image runs as uid/gid 999.
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: "{{ .Values.redis.image }}"
           imagePullPolicy: IfNotPresent
+          securityContext:
+            {{- include "tpt.containerSecurityContext" . | nindent 12 }}
+            readOnlyRootFilesystem: true
           args: ["--save", "", "--appendonly", "no"]
           ports:
             - containerPort: 6379

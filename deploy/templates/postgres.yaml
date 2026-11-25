@@ -18,25 +18,34 @@ spec:
       labels:
         app.kubernetes.io/name: tpt-erp-postgres
         app.kubernetes.io/instance: {{ .Release.Name }}
+        tpt.erp/tier: data
     spec:
+      # The official postgres image runs as uid/gid 70; the app uid would not own the data dir.
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
           image: "{{ .Values.postgres.image }}"
           imagePullPolicy: IfNotPresent
+          securityContext:
+            {{- include "tpt.containerSecurityContext" . | nindent 12 }}
           env:
             - name: POSTGRES_DB
               value: {{ .Values.postgres.database | quote }}
             - name: POSTGRES_USER
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-postgres
+                  name: {{ include "tpt.postgresSecret" . }}
                   key: username
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-postgres
+                  name: {{ include "tpt.postgresSecret" . }}
                   key: password
           ports:
             - containerPort: 5432

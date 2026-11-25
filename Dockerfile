@@ -1,11 +1,16 @@
 # Multi-stage build using cargo-chef for dependency layer caching.
 # Produces a small final image for the server/CLI binaries.
 #
-# Build the quickstart (or a server once it exists) example:
+# Build the reference server (default) or another binary:
+#   docker build -t tpt-erp-rust --build-arg BIN=server .
 #   docker build -t tpt-erp-rust --build-arg BIN=quickstart .
+#
+# Base images are pinned by digest so a rebuild cannot silently pick up a different
+# toolchain or OS. Refresh the digests deliberately, not implicitly.
 
 # ---- Stage 1: planning ---------------------------------------------------
-FROM --platform=$BUILDPLATFORM ghcr.io/rust-chef/cargo-chef:latest-rust-1.97 AS chef
+# Upstream cargo-chef image (the previous `ghcr.io/rust-chef/...` name is not published).
+FROM --platform=$BUILDPLATFORM lukemathwalker/cargo-chef:latest-rust-1.97@sha256:6dce65df3d7430c797e94348b4cf36d8d5876b63ca54f35dbfd37a97c42d0add AS chef
 WORKDIR /app
 
 # ---- Stage 2: dependency caching ----------------------------------------
@@ -15,14 +20,15 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 ARG BIN=server
-ENV RUSTFLAGS="-C target-feature=+crt-static"
+# No global `crt-static`: it breaks proc-macro crates. The runtime is glibc-based, so a
+# dynamically linked binary runs there.
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --bin ${BIN}
 
 # ---- Stage 3: minimal runtime -------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \

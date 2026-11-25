@@ -47,7 +47,7 @@ doc:
 > cargo doc --workspace --no-deps
 
 run-server:
-> TPT_JWT_SECRET=$${TPT_JWT_SECRET:-dev-secret} cargo run -p server
+> TPT_JWT_SECRET=$${TPT_JWT_SECRET:?set TPT_JWT_SECRET (at least 32 bytes)} cargo run -p server
 
 seed:
 > cargo run -p tpt-erp-cli -- seed-demo
