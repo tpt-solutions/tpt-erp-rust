@@ -109,7 +109,7 @@ pub struct ProductRow {
 pub struct OrderRow {
     #[id]
     pub id: Id<Order>,
-    #[validate(required)]
+    // A typed `Id` is always present, so no `required` validator applies here.
     pub customer: Id<Customer>,
     pub status: OrderStatus,
     pub lines: Vec<OrderLine>,

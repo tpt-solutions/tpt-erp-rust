@@ -444,8 +444,10 @@ fn validate(args: ValidateArgs) -> anyhow::Result<()> {
     }
 }
 
-fn tenant_id(_tenant: &str) -> tpt_erp_wasm::TenantId {
-    tpt_erp_wasm::TenantId::new()
+/// Deterministic tenant id for a slug, so `--tenant` selects the billing account. The
+/// same slug always maps to the same id (case-insensitively, like the server does).
+fn tenant_id(tenant: &str) -> tpt_erp_wasm::TenantId {
+    tpt_erp_tenant::identification::TenantSlug(tenant.to_ascii_lowercase()).to_id()
 }
 
 fn run_plugin(args: RunArgs) -> anyhow::Result<()> {
@@ -459,19 +461,35 @@ fn run_plugin(args: RunArgs) -> anyhow::Result<()> {
             ..Default::default()
         },
     };
+    let id = tenant_id(&args.tenant);
     let mut plugin = rt
-        .load("run", tenant_id(&args.tenant), &bytes, Box::new(host))
+        .load("run", id, &bytes, Box::new(host))
         .map_err(|e| anyhow::anyhow!("{} is not a valid plugin: {e}", args.wasm.display()))?;
     let out = plugin
         .run(&args.input)
         .map_err(|e| anyhow::anyhow!("plugin run failed: {e}"))?;
     println!("{out}");
+    // Report what this call was billed to the tenant (fuel is metered on every path,
+    // including traps), so the `--tenant` flag is visibly attributed.
+    let usage = rt.usage_meter().for_tenant(id);
+    eprintln!(
+        "usage[{}]: {} call(s), {} fuel",
+        args.tenant, usage.calls, usage.fuel_consumed
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tenant_flag_selects_a_stable_billing_account() {
+        // `--tenant` used to be ignored (a fresh random id per run).
+        assert_eq!(tenant_id("acme"), tenant_id("ACME"));
+        assert_ne!(tenant_id("acme"), tenant_id("globex"));
+        assert_eq!(tenant_id("acme"), tenant_id("acme"));
+    }
 
     #[test]
     fn embedded_wit_declares_plugin_world() {

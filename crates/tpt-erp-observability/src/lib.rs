@@ -32,14 +32,16 @@ pub fn init_tracing() {
 /// Install the Prometheus metrics recorder globally. Call this once at startup; metrics
 /// recorded anywhere via the `metrics` facade are then scraped from the route produced by
 /// [`metrics_router`].
-pub fn install_metrics() {
+///
+/// Returns an error instead of panicking, so a host that already installed a global
+/// recorder can decide how to proceed.
+pub fn install_metrics() -> Result<(), metrics_exporter_prometheus::BuildError> {
     if RECORDER.get().is_some() {
-        return;
+        return Ok(());
     }
-    let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
-        .install_recorder()
-        .expect("failed to install Prometheus recorder");
+    let handle = metrics_exporter_prometheus::PrometheusBuilder::new().install_recorder()?;
     let _ = RECORDER.set(handle);
+    Ok(())
 }
 
 /// Build a state-free Axum router serving `/metrics` (Prometheus text exposition
@@ -68,7 +70,7 @@ mod tests {
     #[test]
     fn metrics_recorder_installs_and_renders() {
         // Demonstrates the metrics facade is actually wired to a backend.
-        install_metrics();
+        install_metrics().expect("recorder installs once in tests");
         metrics::counter!("tpt_test_counter").increment(1);
         let rendered = RECORDER.get().expect("recorder installed").render();
         assert!(rendered.contains("tpt_test_counter"));

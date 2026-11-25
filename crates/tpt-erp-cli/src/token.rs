@@ -52,7 +52,15 @@ pub(crate) struct TokenMint {
 pub(crate) fn run(cmd: TokenCommand) -> Result<()> {
     match cmd.command {
         TokenSubcommand::Mint(m) => {
-            let secret = m.secret.unwrap_or_else(|| "dev-secret".into());
+            // No built-in default key: a guessable secret would let anyone mint valid tokens.
+            let secret = m
+                .secret
+                .or_else(|| std::env::var("TPT_JWT_SECRET").ok().filter(|s| !s.is_empty()))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no signing secret: pass --secret or set TPT_JWT_SECRET (at least 32 bytes)"
+                    )
+                })?;
             let mut claims = Claims::new(m.sub, m.tenant, m.roles).with_ttl_secs(m.ttl);
             claims.iss = m.iss;
             claims.aud = m.aud;

@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 async fn main() {
     // Structured logging (RUST_LOG) + Prometheus metrics endpoint.
     tpt_erp_observability::init_tracing();
-    tpt_erp_observability::install_metrics();
+    tpt_erp_observability::install_metrics().expect("failed to install the metrics recorder");
 
     let addr = std::env::var("TPT_BIND")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
@@ -18,7 +18,15 @@ async fn main() {
 
     // Fail closed: without a JWT secret the tenant comes from unauthenticated Host/header
     // hints, which anyone can forge. Require an explicit opt-in for that dev-only mode.
-    let has_secret = std::env::var("TPT_JWT_SECRET").is_ok_and(|s| !s.is_empty());
+    let secret_len = std::env::var("TPT_JWT_SECRET").map(|s| s.len()).unwrap_or(0);
+    if secret_len > 0 && secret_len < tpt_erp_tenant::auth::MIN_SECRET_BYTES {
+        eprintln!(
+            "refusing to start: TPT_JWT_SECRET must be at least {} bytes",
+            tpt_erp_tenant::auth::MIN_SECRET_BYTES
+        );
+        std::process::exit(1);
+    }
+    let has_secret = secret_len > 0;
     let allow_unverified = std::env::var("TPT_ALLOW_UNVERIFIED_TENANT")
         .is_ok_and(|v| matches!(v.as_str(), "1" | "true"));
     if !has_secret && !allow_unverified {

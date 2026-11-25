@@ -155,16 +155,15 @@ async fn jwt_auth_populates_principal_and_gates_tenant() {
     // taken from the *verified* token claim, never from a spoofable header.
     let app = server::app_with_auth(
         std::sync::Arc::new(server::AppState::default()),
-        "integration-secret".into(),
+        "integration-secret-at-least-32-bytes-long".into(),
     );
 
-    let config = tpt_erp_tenant::auth::JwtConfig::new("integration-secret");
+    let config = tpt_erp_tenant::auth::JwtConfig::new("integration-secret-at-least-32-bytes-long");
     let token = config
-        .issue(&tpt_erp_tenant::auth::Claims::new(
-            "user-1",
-            "acme",
-            vec!["staff".into()],
-        ))
+        .issue(
+            &tpt_erp_tenant::auth::Claims::new("user-1", "acme", vec!["staff".into()])
+                .with_ttl_secs(3600),
+        )
         .unwrap();
 
     // A request with a valid token for tenant `acme` succeeds and isolates data.

@@ -200,6 +200,13 @@ async fn post_transaction(
             debits, credits, ..
         } => PostError::Unbalanced(format!("debits {debits} != credits {credits}")),
         DoubleEntryError::Empty { .. } => PostError::BadEntry("need at least two entries".into()),
+        DoubleEntryError::NonPositiveAmount { .. } => {
+            PostError::BadEntry("entry amounts must be positive; use the opposite side".into())
+        }
+        DoubleEntryError::ScaleExceeded { .. } => {
+            PostError::BadEntry("entry has more decimal places than the currency allows".into())
+        }
+        DoubleEntryError::Overflow { .. } => PostError::BadEntry("entry totals overflow".into()),
     })?;
 
     let seq = state
