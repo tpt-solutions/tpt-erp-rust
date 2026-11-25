@@ -136,10 +136,7 @@ impl<C: Currency> Money<C> {
                 .checked_div(total)
                 .ok_or(MoneyError::Overflow)?
                 .round_dp_with_strategy(C::MINOR_UNITS, RoundingStrategy::ToZero);
-            let rem = share
-                - whole
-                    .checked_mul(total)
-                    .ok_or(MoneyError::Overflow)?;
+            let rem = share - whole.checked_mul(total).ok_or(MoneyError::Overflow)?;
             parts[i] = whole;
             allocated = allocated.checked_add(whole).ok_or(MoneyError::Overflow)?;
             remainders.push((i, rem));

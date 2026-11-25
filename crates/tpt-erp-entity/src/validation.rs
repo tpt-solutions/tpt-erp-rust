@@ -27,3 +27,66 @@ pub trait Validatable {
     /// Validate this entity. Returns the first error encountered.
     fn validate(&self) -> Result<(), ValidationError>;
 }
+
+/// Conservative email syntax check used by `#[validate(email)]`.
+///
+/// This is deliberately simpler than RFC 5322 (which admits quoted local parts and comments)
+/// and rejects anything a user would not plausibly type. It requires a non-empty local part
+/// without an `@`, and a domain of dot-separated labels made of ASCII letters, digits and
+/// hyphens, with no empty labels and no leading or trailing hyphen. Whitespace is rejected.
+pub fn is_plausible_email(s: &str) -> bool {
+    if s.len() > 254 || s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = s.rsplit_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || local.contains('@')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return false;
+    }
+    if !domain.contains('.') {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::is_plausible_email;
+
+    #[test]
+    fn accepts_plausible_addresses() {
+        assert!(is_plausible_email("ada@example.com"));
+        assert!(is_plausible_email("first.last+tag@sub.example.co.uk"));
+    }
+
+    #[test]
+    fn rejects_implausible_addresses() {
+        for bad in [
+            "",
+            "ada",
+            "a@b",           // no dot in domain
+            "@example.com",  // empty local part
+            "a b@example.com",
+            "a@@example.com",
+            "a@exa mple.com",
+            "a@example..com",
+            "a@-example.com",
+            "a@example-.com",
+            "a.@example.com",
+        ] {
+            assert!(!is_plausible_email(bad), "{bad:?} should be rejected");
+        }
+    }
+}

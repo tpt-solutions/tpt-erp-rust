@@ -37,7 +37,9 @@ use crate::validation::Validatable;
 /// an invalid identifier and is a programming error in the macro, not attacker
 /// input reaching SQL.
 fn check_ident(name: &str) -> &str {
-    debug_assert!(
+    // A hard check, not `debug_assert!`: a release build must never interpolate an unsafe
+    // identifier into SQL.
+    assert!(
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
         "SQL identifier `{name}` is not a safe bare identifier"
     );

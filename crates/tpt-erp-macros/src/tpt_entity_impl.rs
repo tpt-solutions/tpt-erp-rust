@@ -170,7 +170,20 @@ fn is_audit(field: &Field) -> bool {
 }
 
 /// Build the validation body for one field.
-fn validate_stmt(ident: &Ident, ty: &Type, validators: &[Validator]) -> TokenStream {
+/// Integer primitive types that `range` supports.
+fn is_integer_type(ty: &Type) -> bool {
+    const INTS: &[&str] = &[
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+    ];
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| INTS.contains(&s.ident.to_string().as_str())))
+}
+
+/// Build the validation body for one field.
+///
+/// A validator that does not apply to the field's type is a **compile error** at the field,
+/// not a silently skipped check. Before, `email` on an `i32` or `required` on a `u32` was
+/// ignored, so a developer could believe a field was validated when it was not.
+fn validate_stmt(ident: &Ident, ty: &Type, validators: &[Validator]) -> Result<TokenStream> {
     let name = ident.to_string();
     let kind = kind_of(ty);
     let mut checks = Vec::new();
@@ -189,52 +202,79 @@ fn validate_stmt(ident: &Ident, ty: &Type, validators: &[Validator]) -> TokenStr
                             ::tpt_erp_entity::ValidationError::Required(#name));
                     }
                 }),
-                Kind::Other => {}
+                Kind::Other => {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "`required` applies only to `String` or `Option<_>` fields",
+                    ));
+                }
             },
             Validator::Email => {
-                if kind == Kind::String {
-                    checks.push(quote! {
-                        if !self.#ident.contains('@') || !self.#ident.contains('.') {
-                            return ::core::result::Result::Err(
-                                ::tpt_erp_entity::ValidationError::Email(#name));
-                        }
-                    });
+                if kind != Kind::String {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "`email` applies only to `String` fields",
+                    ));
                 }
+                checks.push(quote! {
+                    if !::tpt_erp_entity::validation::is_plausible_email(&self.#ident) {
+                        return ::core::result::Result::Err(
+                            ::tpt_erp_entity::ValidationError::Email(#name));
+                    }
+                });
             }
             Validator::Len(min, max) => {
-                if kind == Kind::String {
-                    let min = *min;
-                    let max = *max;
-                    checks.push(quote! {
-                        {
-                            let len = self.#ident.len();
-                            if len < #min || len > #max {
-                                return ::core::result::Result::Err(
-                                    ::tpt_erp_entity::ValidationError::Length(#name, len, #min, #max));
-                            }
-                        }
-                    });
+                if kind != Kind::String {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "`len` applies only to `String` fields",
+                    ));
                 }
-            }
-            Validator::Range(min, max) => {
                 let min = *min;
                 let max = *max;
+                // Count characters, not bytes: `len` is a user-facing length limit.
                 checks.push(quote! {
                     {
-                        let v = self.#ident as i128;
-                        let in_range = (#min..=#max).contains(&v);
+                        let len = self.#ident.chars().count();
+                        if len < #min || len > #max {
+                            return ::core::result::Result::Err(
+                                ::tpt_erp_entity::ValidationError::Length(#name, len, #min, #max));
+                        }
+                    }
+                });
+            }
+            Validator::Range(min, max) => {
+                if !is_integer_type(ty) {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "`range` applies only to integer fields",
+                    ));
+                }
+                let min = *min;
+                let max = *max;
+                let min_s = min.to_string();
+                let max_s = max.to_string();
+                // `try_from` instead of `as`: `as` wraps large `u128`/`usize` values into range.
+                // A value that does not fit `i128` is out of range by definition.
+                checks.push(quote! {
+                    {
+                        let converted = i128::try_from(self.#ident);
+                        let in_range = matches!(converted, Ok(x) if (#min..=#max).contains(&x));
                         if !in_range {
+                            let shown = match converted {
+                                Ok(x) => x.to_string(),
+                                Err(_) => self.#ident.to_string(),
+                            };
                             return ::core::result::Result::Err(
                                 ::tpt_erp_entity::ValidationError::Range(
-                                    #name, v.to_string(),
-                                    (#min as i128).to_string(), (#max as i128).to_string()));
+                                    #name, shown, #min_s.to_string(), #max_s.to_string()));
                         }
                     }
                 });
             }
         }
     }
-    quote! { #(#checks)* }
+    Ok(quote! { #(#checks)* })
 }
 
 pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
@@ -310,7 +350,7 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
         // validation
         let validators = field_validators(f)?;
         if !validators.is_empty() {
-            validate_body.push(validate_stmt(ident, ty, &validators));
+            validate_body.push(validate_stmt(ident, ty, &validators)?);
         }
 
         // filter: every non-id, non-audit field becomes an optional filter column.
