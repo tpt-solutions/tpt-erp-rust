@@ -44,7 +44,22 @@ pub enum JwtAuthError {
     AudienceMismatch,
     #[error("missing tenant claim")]
     MissingTenant,
+    /// Tokens must expire. A token without `exp` is rejected.
+    #[error("token has no expiry (exp)")]
+    MissingExpiry,
+    /// The `nbf` (not-before) time is in the future.
+    #[error("token is not yet valid")]
+    NotYetValid,
+    /// The shared secret is shorter than [`MIN_SECRET_BYTES`]; HS256 keys must be strong.
+    #[error("JWT secret must be at least {MIN_SECRET_BYTES} bytes")]
+    WeakSecret,
 }
+
+/// Minimum HS256 secret length in bytes (256 bits).
+pub const MIN_SECRET_BYTES: usize = 32;
+
+/// Clock-skew tolerance applied to `exp` and `nbf`, in seconds.
+pub const CLOCK_LEEWAY_SECS: i64 = 30;
 
 /// Configuration for issuing and verifying JWTs.
 #[derive(Clone)]
@@ -96,6 +111,10 @@ impl JwtConfig {
 
     /// Mint a signed HS256 token from the given claims.
     pub fn issue(&self, claims: &Claims) -> Result<String, JwtAuthError> {
+        self.check_secret()?;
+        if claims.exp.is_none() {
+            return Err(JwtAuthError::MissingExpiry);
+        }
         let header = serde_json::json!({ "alg": "HS256", "typ": "JWT" });
         let header_b64 = b64url_encode(
             &serde_json::to_vec(&header).map_err(|e| JwtAuthError::Malformed(e.to_string()))?,
@@ -135,6 +154,7 @@ impl JwtConfig {
     /// and return the validated claims. Rejects bad signatures, expired tokens,
     /// and issuer/audience mismatches.
     pub fn verify(&self, token: &str) -> Result<VerifiedClaims, JwtAuthError> {
+        self.check_secret()?;
         let (header_b64, payload_b64, sig_b64) = split_token(token)?;
 
         let header: serde_json::Value = serde_json::from_slice(&b64url_decode(header_b64)?)
@@ -148,18 +168,30 @@ impl JwtConfig {
         }
 
         let signing_input = format!("{header_b64}.{payload_b64}");
-        let expected = sign(&signing_input, &self.secret);
-        if !ct_eq(expected.as_bytes(), sig_b64.as_bytes()) {
-            return Err(JwtAuthError::InvalidSignature);
-        }
+        verify_signature(&signing_input, &self.secret, sig_b64)?;
 
         let payload: serde_json::Value = serde_json::from_slice(&b64url_decode(payload_b64)?)
             .map_err(|e| JwtAuthError::Malformed(e.to_string()))?;
 
-        if let Some(exp) = payload.get("exp").and_then(|v| v.as_i64())
-            && Utc::now().timestamp() >= exp
-        {
+        // `exp` is mandatory and must be an integer. A non-integer `exp` used to skip the
+        // expiry check entirely, so it is now a hard error.
+        let exp = match payload.get("exp") {
+            None => return Err(JwtAuthError::MissingExpiry),
+            Some(v) => v
+                .as_i64()
+                .ok_or_else(|| JwtAuthError::Malformed("exp must be an integer".into()))?,
+        };
+        let now = Utc::now().timestamp();
+        if now - CLOCK_LEEWAY_SECS >= exp {
             return Err(JwtAuthError::Expired);
+        }
+        if let Some(nbf) = payload.get("nbf") {
+            let nbf = nbf
+                .as_i64()
+                .ok_or_else(|| JwtAuthError::Malformed("nbf must be an integer".into()))?;
+            if now + CLOCK_LEEWAY_SECS < nbf {
+                return Err(JwtAuthError::NotYetValid);
+            }
         }
         if let Some(iss) = &self.issuer
             && payload.get("iss").and_then(|v| v.as_str()) != Some(iss.as_str())
@@ -183,14 +215,22 @@ impl JwtConfig {
         let subject = payload
             .get("sub")
             .and_then(|v| v.as_str())
-            .unwrap_or_default()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| JwtAuthError::Malformed("missing sub".into()))?
             .to_string();
+        // Roles must be an array of strings if present; silently dropping a malformed
+        // entry would quietly under-grant (or, for a deny-list, over-grant).
         let roles = match payload.get(&self.roles_claim) {
+            None => Vec::new(),
             Some(serde_json::Value::Array(a)) => a
                 .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect(),
-            _ => Vec::new(),
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| JwtAuthError::Malformed("roles must be strings".into()))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(JwtAuthError::Malformed("roles must be an array".into())),
         };
 
         Ok(VerifiedClaims {
@@ -302,16 +342,25 @@ fn sign(input: &str, secret: &[u8]) -> String {
     b64url_encode(&mac.finalize().into_bytes())
 }
 
-/// Constant-time comparison of two byte slices.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+/// Verify an HS256 signature in constant time (`verify_slice` compares without an early
+/// exit, unlike a `==` on the encoded strings).
+fn verify_signature(input: &str, secret: &[u8], sig_b64: &str) -> Result<(), JwtAuthError> {
+    let sig = b64url_decode(sig_b64).map_err(|_| JwtAuthError::InvalidSignature)?;
+    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| JwtAuthError::WeakSecret)?;
+    mac.update(input.as_bytes());
+    mac.verify_slice(&sig)
+        .map_err(|_| JwtAuthError::InvalidSignature)
+}
+
+impl JwtConfig {
+    /// Reject keys shorter than [`MIN_SECRET_BYTES`], including the empty key the old
+    /// default produced (tokens signed with an empty key used to verify).
+    fn check_secret(&self) -> Result<(), JwtAuthError> {
+        if self.secret.len() < MIN_SECRET_BYTES {
+            return Err(JwtAuthError::WeakSecret);
+        }
+        Ok(())
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn audience_matches(payload: &serde_json::Value, expected: &str) -> bool {
@@ -374,7 +423,7 @@ mod tests {
     use super::*;
 
     fn config() -> JwtConfig {
-        JwtConfig::new("test-secret")
+        JwtConfig::new("test-secret-with-at-least-32-bytes!!")
             .with_issuer("tpt")
             .with_audience("api")
     }
@@ -398,7 +447,7 @@ mod tests {
     #[test]
     fn tampered_signature_is_rejected() {
         let cfg = config();
-        let claims = Claims::new("user-1", "acme", vec![]);
+        let claims = Claims::new("user-1", "acme", vec![]).with_ttl_secs(3600);
         let mut token = cfg.issue(&claims).unwrap();
         token.push('x'); // corrupt the signature segment
         assert_eq!(cfg.verify(&token), Err(JwtAuthError::InvalidSignature));
@@ -407,15 +456,15 @@ mod tests {
     #[test]
     fn wrong_secret_is_rejected() {
         let cfg = config();
-        let other = JwtConfig::new("different-secret");
-        let token = cfg.issue(&Claims::new("u", "acme", vec![])).unwrap();
+        let other = JwtConfig::new("different-secret-also-32-bytes-long!!");
+        let token = cfg.issue(&Claims::new("u", "acme", vec![]).with_ttl_secs(3600)).unwrap();
         assert_eq!(other.verify(&token), Err(JwtAuthError::InvalidSignature));
     }
 
     #[test]
     fn expired_token_is_rejected() {
         let cfg = config();
-        let claims = Claims::new("u", "acme", vec![]).with_ttl_secs(-10);
+        let claims = Claims::new("u", "acme", vec![]).with_ttl_secs(-(CLOCK_LEEWAY_SECS + 60));
         let token = cfg.issue(&claims).unwrap();
         assert_eq!(cfg.verify(&token), Err(JwtAuthError::Expired));
     }
@@ -425,7 +474,7 @@ mod tests {
         let cfg = config();
         let claims = Claims {
             iss: Some("evil".into()),
-            ..Claims::new("u", "acme", vec![])
+            ..Claims::new("u", "acme", vec![]).with_ttl_secs(3600)
         };
         let token = cfg.issue(&claims).unwrap();
         assert_eq!(cfg.verify(&token), Err(JwtAuthError::IssuerMismatch));
@@ -437,7 +486,7 @@ mod tests {
         let claims = Claims {
             iss: Some("tpt".into()),
             aud: Some("other".into()),
-            ..Claims::new("u", "acme", vec![])
+            ..Claims::new("u", "acme", vec![]).with_ttl_secs(3600)
         };
         let token = cfg.issue(&claims).unwrap();
         assert_eq!(cfg.verify(&token), Err(JwtAuthError::AudienceMismatch));
@@ -446,13 +495,11 @@ mod tests {
     #[test]
     fn missing_tenant_is_rejected() {
         let cfg = config();
-        // Build a token with no tenant claim by issuing a raw payload.
-        let header = b64url_encode(b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
-        let payload =
-            b64url_encode(b"{\"sub\":\"u\",\"roles\":[],\"iss\":\"tpt\",\"aud\":\"api\"}");
-        let signing_input = format!("{header}.{payload}");
-        let sig = sign(&signing_input, &cfg.secret);
-        let token = format!("{signing_input}.{sig}");
+        // A signed, unexpired token with no tenant claim.
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "roles": [], "exp": now() + 3600 }),
+        );
         assert_eq!(cfg.verify(&token), Err(JwtAuthError::MissingTenant));
     }
 
@@ -486,7 +533,7 @@ mod tests {
         let claims = Claims {
             iss: Some("tpt".into()),
             aud: Some("api".into()),
-            ..Claims::new("user-9", "globex", vec!["staff".into()])
+            ..Claims::new("user-9", "globex", vec!["staff".into()]).with_ttl_secs(3600)
         };
         let token = cfg.issue(&claims).unwrap();
         let claims = cfg.verify(&token).unwrap();
@@ -496,5 +543,110 @@ mod tests {
         assert_eq!(principal.roles, vec!["staff".to_string()]);
         let ctx = claims.to_tenant_context();
         assert_eq!(ctx.slug, TenantSlug("globex".into()));
+    }
+
+    /// Build a signed raw token from an arbitrary JSON payload (for malformed-claim cases).
+    fn raw_token(secret: &[u8], mut payload: serde_json::Value) -> String {
+        // Match `config()`'s issuer/audience so these cases fail only on the claim under test.
+        let obj = payload.as_object_mut().unwrap();
+        obj.entry("iss").or_insert(serde_json::json!("tpt"));
+        obj.entry("aud").or_insert(serde_json::json!("api"));
+        let header = b64url_encode(b"{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
+        let payload = b64url_encode(&serde_json::to_vec(&payload).unwrap());
+        let input = format!("{header}.{payload}");
+        let sig = sign(&input, secret);
+        format!("{input}.{sig}")
+    }
+
+    fn now() -> i64 {
+        Utc::now().timestamp()
+    }
+
+    #[test]
+    fn short_or_empty_secret_is_rejected() {
+        let claims = Claims::new("u", "acme", vec![]).with_ttl_secs(3600);
+        assert_eq!(
+            JwtConfig::new("").issue(&claims),
+            Err(JwtAuthError::WeakSecret)
+        );
+        assert_eq!(
+            JwtConfig::new("short").issue(&claims),
+            Err(JwtAuthError::WeakSecret)
+        );
+        // A token minted with an empty key must not verify under a strong config either.
+        let forged = raw_token(b"", serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600 }));
+        assert_eq!(config().verify(&forged), Err(JwtAuthError::InvalidSignature));
+        // And verifying with a weak config is refused outright.
+        assert_eq!(JwtConfig::new("").verify(&forged), Err(JwtAuthError::WeakSecret));
+    }
+
+    #[test]
+    fn token_without_exp_is_rejected() {
+        let cfg = config();
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme" }),
+        );
+        assert_eq!(cfg.verify(&token), Err(JwtAuthError::MissingExpiry));
+    }
+
+    #[test]
+    fn non_integer_exp_is_rejected_not_skipped() {
+        let cfg = config();
+        // Previously a string/float `exp` skipped the expiry check entirely.
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": "never" }),
+        );
+        let r = cfg.verify(&token);
+        assert!(matches!(r, Err(JwtAuthError::Malformed(_))), "got {r:?}");
+    }
+
+    #[test]
+    fn exp_within_leeway_is_accepted() {
+        let cfg = config();
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() - 5 }),
+        );
+        assert!(cfg.verify(&token).is_ok(), "clock skew within leeway must pass");
+    }
+
+    #[test]
+    fn not_before_in_the_future_is_rejected() {
+        let cfg = config();
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600, "nbf": now() + 3600 }),
+        );
+        assert_eq!(cfg.verify(&token), Err(JwtAuthError::NotYetValid));
+    }
+
+    #[test]
+    fn missing_subject_is_rejected() {
+        let cfg = config();
+        let token = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "tenant": "acme", "exp": now() + 3600 }),
+        );
+        let r = cfg.verify(&token);
+        assert!(matches!(r, Err(JwtAuthError::Malformed(_))), "got {r:?}");
+    }
+
+    #[test]
+    fn malformed_roles_are_rejected_not_dropped() {
+        let cfg = config();
+        let not_array = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600, "roles": "admin" }),
+        );
+        let r = cfg.verify(&not_array);
+        assert!(matches!(r, Err(JwtAuthError::Malformed(_))), "got {r:?}");
+        let non_string = raw_token(
+            cfg.secret.as_slice(),
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600, "roles": [1] }),
+        );
+        let r = cfg.verify(&non_string);
+        assert!(matches!(r, Err(JwtAuthError::Malformed(_))), "got {r:?}");
     }
 }
