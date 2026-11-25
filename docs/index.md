@@ -25,7 +25,7 @@ It targets the three problems that most often sink ERP projects:
 ```bash
 docker compose up --build
 cargo install --path crates/tpt-erp-cli
-export TOKEN=$(tpt token mint --tenant acme --roles admin --secret change-me-in-local-dev-only)
+export TOKEN=$(tpt token mint --tenant acme --roles admin --secret change-me-in-local-dev-only-please-rotate)
 curl -s http://localhost:3000/balances -H "Authorization: Bearer $TOKEN"
 ```
 

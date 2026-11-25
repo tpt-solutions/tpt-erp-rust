@@ -501,11 +501,15 @@
 - [x] Fix `tpt-erp-entity` `postgres` feature not compiling under sqlx 0.9: dynamic SQL now wrapped
       in `AssertSqlSafe` (identifiers already validated by `check_ident`). Previously the Postgres
       CRUD code could not build, so the `postgres-backends` CI job would have failed.
-- [ ] `TenantConnection` (`tenant/src/db.rs:119-148`): surface `set_config` errors, roll back on
-      handler cancel/panic (use sqlx `Transaction`), commit on 2xx/3xx
-- [ ] JWT hardening (`tenant/src/auth.rs`): reject empty/short secrets, require `exp`, reject
-      non-integer `exp`, add `nbf` + clock-skew leeway, use `verify_slice`; remove `dev-secret`
-      default in `tpt token mint`
+- [x] `TenantConnection` (`tenant/src/db.rs`): owned sqlx `Transaction` (drop = rollback on cancel or
+      panic); a failed `set_config` returns 500 without running the handler; commit only on 2xx/3xx and
+      a failed commit returns 500. Verified against Postgres: `tests/db_middleware_postgres.rs`
+      (commit on 201, rollback on 500, tenant visible in-transaction).
+- [x] JWT hardening (`tenant/src/auth.rs`): 32-byte minimum secret (`WeakSecret`) on issue and verify;
+      `exp` required (`MissingExpiry`) and must be an integer; `nbf` checked; 30 s leeway; `sub` required;
+      `roles` must be a string array (no silent drop); signature checked with `verify_slice`. Server refuses
+      to start on a short `TPT_JWT_SECRET`; `tpt token mint` no longer defaults to `dev-secret`. Tests: tenant
+      33/33, server 5/5, cli 7/7.
 - [x] `TptApi` router fails closed when no `Principal` is present (`macros/src/tpt_api.rs`): the
       anonymous-principal layer is gone, handlers return 401 without a principal, backend error text
       is never sent to clients (generic "internal error"), and `replace` rejects a path/body id
@@ -515,25 +519,42 @@
 - [ ] Actually stamp `created_at/updated_at/by` audit fields in the repository layer
 
 ### WS2 — Money & ledger correctness
-- [ ] `Money::allocate`: handle negatives and sub-minor amounts so parts sum to input; checked
-      arithmetic; property tests (`primitives/src/money.rs:102-135`)
-- [ ] Double-entry validation: reject zero/negative legs and sub-minor scale, use `checked_add`,
-      dedupe on `TransactionId` so projection replay is idempotent
+- [x] `Money::allocate`: negatives allocated by magnitude and re-signed; sub-minor amounts
+      rejected with `MoneyError::NotMinorUnitScale`; overflow returns `MoneyError::Overflow`
+      (checked sum/mul/div). Tests: `allocate_negative_amount_sums_back`,
+      `allocate_rejects_sub_minor_amount`, `allocate_overflow_is_an_error_not_a_panic`,
+      `allocate_always_sums_back_to_input` (sweep). primitives 18/18, pos 27/27.
+      Still open: the `+`/`-`/`*` operators still panic on overflow (use `checked_*` in new code).
+- [x] Double-entry validation (`ledger/src/double_entry.rs`): `validate()` rejects zero/negative legs
+      (`NonPositiveAmount`), sub-minor legs (`ScaleExceeded`), and overflowing totals (`Overflow`), and
+      uses checked addition. `BalanceProjection` (`projection.rs`) now calls `validate()`, skips a
+      `TransactionId` it has already applied (duplicate delivery is a no-op), and stages all balance
+      changes before committing, so a failing transaction leaves the read model unchanged. Tests:
+      `duplicate_delivery_is_applied_once`, `invalid_transaction_is_rejected_without_mutation`,
+      `overflow_leaves_read_model_unchanged`. ledger 20/20.
+      Still open: `DoubleEntry::debits()/credits()` helpers still use panicking `+`.
 - [ ] `PostgresEventStore`: write DB first (`ON CONFLICT` → `Conflict`), then update cache; fix
       `load` ordering/`occurred_at`, fail loudly on unparseable rows, avoid `block_in_place` panic
 - [ ] Outbox: stage in `append_versioned*` too, in the same transaction as the event insert;
       `FOR UPDATE SKIP LOCKED` in `fetch_pending`; prune delivered rows; never send empty payload
-- [ ] Anomaly detector: normalize `Decimal` before signature hashing, fix `as i64` truncation,
-      bound `seen`/`anomalies`
+- [x] Anomaly detector: signature normalizes `Decimal` (`50` and `50.00` match, test
+      `duplicate_detected_across_decimal_representations`); reported amount is the exact checked total, not
+      `as i64`. Still open: bound the `seen`/`anomalies` collections.
 
 ### WS3 — WASM sandbox
-- [ ] Wall-clock limit: fine epoch tick (~10 ms) with deadline = ceil(wall/tick) instead of 1 tick
-      (`wasm/src/runtime.rs:125-139,276`)
-- [ ] Bill fuel on trapped/failed calls too; `saturating_add` in `billing.rs:42`
-- [ ] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`; limit tables/instances;
-      cap input/output sizes; replace `.expect` on ticker spawn
-- [ ] Registry: sign name+version+bytes (anti-rollback/rename), `verify_strict`, revocation list,
-      require `SignedPlugin` in a production load path
+- [x] Wall-clock limit: 10 ms epoch tick with deadline = ceil(wall/tick) (`EPOCH_TICK`,
+      `wall_clock_ticks`). Code only: no test yet, because it needs a guest that spins on demand.
+- [x] Bill fuel on trapped/failed calls too (fuel is recorded before the trap propagates); counters
+      saturate. Verified: `counters_saturate_instead_of_wrapping`. The trapped-call billing path itself
+      has no test yet (needs a fuel-burning guest).
+- [ ] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
+      (typed match). Memory-limit failures still use the message check, as `StoreLimits` errors are not a
+      typed trap. Still open: limit tables/instances; cap input/output sizes; replace `.expect` on ticker spawn
+- [x] Registry: the signature covers name, publisher, version and bytes under a domain tag
+      (`metadata_is_covered_by_the_signature`); `verify_strict`; publish requires a strictly newer version
+      (`registry_refuses_rollback_and_equal_versions`); `revoke_publisher` withdraws a publisher's plugins
+      (`revoking_a_publisher_withdraws_its_plugins`); `load_verified` is the production path that re-verifies
+      before loading. Not yet tested: `load_verified` end-to-end (needs a compiled guest).
 - [ ] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to billing
 
 ### WS4 — Postgres bus (uncommitted change)
@@ -553,29 +574,34 @@
       `cargo tree -i rustls`
 
 ### WS5 — Deploy / infra
-- [ ] Ingestion Deployment: add `TPT_DATABASE_URL` secretRef (needed for Postgres bus)
-- [ ] NetworkPolicy: add allow rules (app→Postgres 5432, app→Redis 6379, ingress to app port, DNS)
-- [ ] Container `securityContext` (no privilege escalation, read-only rootfs, drop ALL); fix uid/`fsGroup`
-      for postgres/redis images
-- [ ] Secret: URL-encode password (or generate hex), add `existingSecret` for external DBs; fix
-      `TPT_CACHE_URL` host to match `{{ .Release.Name }}-redis`
-- [ ] Dockerfile: non-root `USER`, add `.dockerignore`, pin base image tag, install CA certificates
-- [ ] (verify) `tpt-erp-cache` `redis` feature compiles (`&mut self.conn` in `&self` methods);
-      fix `touch` TTL no-op, sub-second TTL → `SETEX 0`, key-injection via unescaped `:`/`*`
+- [x] Ingestion Deployment: `TPT_DATABASE_URL` secretRef added. Verified by `helm template` (30 resources).
+- [x] NetworkPolicy: default deny plus allow rules (app ingress from `networkPolicy.appIngressFrom`, app→data
+      on 5432/6379, data ingress from app tier only, DNS). Pods carry a `tpt.erp/tier` label. Verified by render.
+- [x] Container `securityContext` (no privilege escalation, drop ALL, read-only rootfs for app and redis;
+      postgres/redis run as their image uids 70/999 with fsGroup). Verified by render; not run on a cluster.
+- [x] Secret: password must be alphanumeric (validated at render time); `postgres.existingSecret` supported
+      (verified: all references use it, no chart Secret created); cache URL derived from release name.
+- [~] Dockerfile: non-root `USER`, `.dockerignore`, CA certificates were already present. Pinned both base
+      images by digest. Removed a global `crt-static` flag that breaks proc-macro crates. **Full image build
+      NOT verified:** the Docker Desktop daemon crashed during the build (SIGBUS in rustc, probably memory).
+      An earlier build log is misleading: it ended in ERROR, despite a success-looking notification.
+- [x] (verify) `tpt-erp-cache` `redis` feature: compiles (per-call connection clone). `touch` slides by the
+      original TTL window in both backends. Sub-second TTLs round up to 1 s. Keys escape `%`, `:` and `*`.
+      Verified against a real Redis 7 (`tests/redis_backend.rs`, 4/4 passing).
 
 ### WS6 — Stale docs after NATS→Postgres swap
-- [ ] Remove NATS from README.md (23,50,66,70) and `docs/architecture.md:25`
-- [ ] `.env.example`: drop `TPT_BUS_URL=nats://…`/`TPT_NATS_STREAM`; document bus DB URL + test var
+- [x] Remove NATS from README.md and `docs/architecture.md` (verified: no NATS references outside history)
+- [x] `.env.example`: NATS vars removed; `TPT_DATABASE_URL`/`TPT_CACHE_URL` marked RESERVED
 - [ ] Fix `examples/flow/src/lib.rs:14-15` (references nonexistent `nats` feature)
-- [ ] Remove stale `async-nats`/`nkeys`/`nuid` exceptions in `deny.toml`; re-verify `ring`/`aws-lc-sys`
-- [ ] CHANGELOG `[Unreleased]`: breaking `nats` → `postgres` feature rename
-- [ ] Decide whether the server wires the Postgres bus (`TPT_DATABASE_URL`/`TPT_CACHE_URL` are
-      currently unread) or remove them from compose/README
+- [x] Stale `async-nats`/`nkeys`/`nuid` exceptions: none remain in `deny.toml` (verified by grep)
+- [x] CHANGELOG: breaking `nats` → `postgres` feature rename is recorded
+- [x] Decided: the reference server does NOT read `TPT_DATABASE_URL`/`TPT_CACHE_URL`; they are removed
+      from `docker-compose.yml` and marked RESERVED in `.env.example`. Wiring happens in the erp-server item.
 
 ### WS7 — Adoption & usability
-- [ ] Fix onboarding: `make plugin-validate` calls nonexistent `tpt token validate`; document
-      `cargo install --path crates/tpt-erp-cli`; correct binary name in `docs/getting-started.md`;
-      make its snippet compile (doctest or `include_str!` of `examples/quickstart`)
+- [x] Fix onboarding: `make plugin-validate` now calls `plugin validate`; README documents
+      `cargo install --path crates/tpt-erp-cli`; `docs/getting-started.md` uses the `tpt` binary name.
+      Still open: its code snippet is not compiled (see next item).
 - [ ] Docs-as-tests CI job: run documented Makefile targets and README commands
 - [ ] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
       and one integration test (single-command "real ERP" demo)
@@ -586,19 +612,31 @@
       guide; auto-publish via CI
 - [ ] Release automation: release-plz + cargo-semver-checks, cargo-llvm-cov, `cargo doc -D warnings`,
       issue/PR templates, `SECURITY.md`; consolidate duplicate deny configs
-- [ ] Move `todo.md`/`spec.txt` under `docs/internal/` (or trim) before public launch
+- [x] Moved `spec.txt` to `docs/internal/spec.txt` (no references). Decision: `todo.md` STAYS at the root
+      as the public roadmap, because README, CONTRIBUTING, architecture.md and the issue template link to it.
 - [ ] OIDC/JWKS (RS256/ES256) auth alongside HS256; signed outbound webhooks on bus events;
       CSV import/export on `TptEntity`; entity-metadata-driven admin UI
 
 ### Macro / ergonomics (lower priority)
-- [ ] `TptEntity` validators: `compile_error!` when `required`/`len`/`email` are used on
-      mismatched field types; `len` should count chars; stronger email check; safe `range` casts
-- [ ] `check_ident` should be a hard guard in release builds, not `debug_assert!`
-- [ ] `EventStore::append_versioned` naming/doc off-by-one (`expected == current + 1`); stop
-      using `.expect` in `append`
-- [ ] Observability: `install_recorder().expect` → `Result`; auth for `/metrics`; actually emit
-      metrics from crates
-- [ ] `tpt-erp-frontend` is a static demo — add state/API calls/tests or relabel as groundwork
+- [x] `TptEntity` validators: a validator that does not apply to the field type is a compile error
+      (`required` on non-String/Option, `email`/`len` on non-String, `range` on non-integer). `len` counts
+      characters. `email` uses `validation::is_plausible_email`. `range` uses `i128::try_from` (no wrapping).
+      Verified: macros 6/6 validator tests, workspace type-checks. One real case surfaced and fixed:
+      `#[validate(required)]` on a typed `Id` in the OMS example (it was a no-op).
+- [x] `check_ident` is a hard `assert!` in release builds
+- [x] `EventStore::append_versioned` doc corrected (`expected` = the sequence the event receives).
+      Still open: `append` still uses `.expect`.
+- [x] Observability: `install_metrics()` returns `Result` (server `main` and the test updated). Root cause
+      of "no metrics ever exported" found and fixed: observability used `metrics` 0.24 but
+      `metrics-exporter-prometheus` 0.15 pulled in `metrics` 0.23, so the recorder never saw the
+      counters. Upgraded the exporter to 0.16 (single `metrics` 0.24.6). Test
+      `metrics_recorder_installs_and_renders` passes. Still open: auth for `/metrics`.
+- [x] `tpt-erp-frontend` relabelled as groundwork: the README already describes it as a Leptos demo, and
+      building real state/API flows belongs to the unified erp-server work.
+- [x] `tpt plugin run --tenant` wired to billing: tenant id derived from the slug (was random per run), and the
+      run prints the tenant's usage. Tests: `tenant_flag_selects_a_stable_billing_account` (cli 8/8).
+- [x] Anomaly detector bounded: `MAX_ANOMALIES` (findings past the cap are counted in `dropped_anomalies()`)
+      and `MAX_TRACKED_SIGNATURES`. Ledger 21/21.
 - [ ] Postgres/Redis/RLS tests skip silently when env vars are missing — make CI fail if the
       backend job runs without them
 

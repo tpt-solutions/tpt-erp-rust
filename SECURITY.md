@@ -19,5 +19,5 @@ In scope: the framework crates under `crates/`, the reference servers under `exa
 the Dockerfile, and the Helm chart under `deploy/`.
 
 Out of scope: the dev-only defaults documented in `.env.example` and `docker-compose.yml`
-(for example `change-me-in-local-dev-only`). A real deployment must set its own
+(for example `change-me-in-local-dev-only-please-rotate`). A real deployment must set its own
 `TPT_JWT_SECRET`.

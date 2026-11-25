@@ -82,7 +82,7 @@ docker compose up --build
 #    tenant `acme` (uses the secret from docker-compose).
 cargo install --path crates/tpt-erp-cli
 export TOKEN=$(tpt token mint --tenant acme --roles admin \
-  --secret change-me-in-local-dev-only)
+  --secret change-me-in-local-dev-only-please-rotate)
 
 # 3. Post a balanced double-entry transaction.
 curl -s -X POST http://localhost:3000/transactions \
@@ -101,8 +101,9 @@ Without Docker, run the server directly (auth is enforced when `TPT_JWT_SECRET` 
 set; otherwise it falls back to dev-only header/subdomain tenant resolution):
 
 ```bash
-TPT_JWT_SECRET=dev-secret cargo run -p server
-# mint a token:  tpt token mint --secret dev-secret --tenant acme
+export TPT_JWT_SECRET=$(openssl rand -hex 32)   # must be at least 32 bytes
+cargo run -p server
+# mint a token (reads TPT_JWT_SECRET):  tpt token mint --tenant acme
 ```
 
 See [`examples/README.md`](./examples/README.md) for the full index of reference
