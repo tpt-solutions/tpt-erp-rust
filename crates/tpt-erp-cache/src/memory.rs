@@ -85,12 +85,11 @@ impl SessionStore for InMemoryCache {
         if let Some(s) = inner.sessions.get_mut(id) {
             let now = Utc::now();
             s.last_seen = now;
-            // Slide a relative TTL forward if one was set originally.
-            if let Some(exp) = s.expires_at {
-                let remaining = exp - s.last_seen;
-                if remaining > chrono::Duration::zero() {
-                    s.expires_at = Some(now + remaining);
-                }
+            // Slide by the session's original TTL window. (Measuring the remaining time and
+            // adding it back to `now` was a no-op: the expiry never moved.)
+            let window = s.expires_at.map(|exp| exp - s.created_at);
+            if let Some(window) = window.filter(|w| *w > chrono::Duration::zero()) {
+                s.expires_at = Some(now + window);
             }
         }
         Ok(())

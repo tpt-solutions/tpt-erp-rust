@@ -26,14 +26,20 @@ use tpt_erp_tenant::TenantId;
 
 use crate::{CacheError, ReadModelCache, Session, SessionStore};
 
+/// Escape a user-supplied key segment so `:` and `*` cannot collide with other keys or widen a
+/// `SCAN MATCH` pattern (e.g. model `a:b` + key `c` must not equal model `a` + key `b:c`).
+fn esc(s: &str) -> String {
+    s.replace('%', "%25").replace(':', "%3A").replace('*', "%2A")
+}
+
 fn sess_key(id: &str) -> String {
-    format!("tpt:sess:{id}")
+    format!("tpt:sess:{}", esc(id))
 }
 fn tenant_set_key(tenant: &TenantId) -> String {
     format!("tpt:sess:tenant:{}", tenant.as_str())
 }
 fn model_key(tenant: &TenantId, model: &str, key: &str) -> String {
-    format!("tpt:rm:{}:{}:{}", tenant.as_str(), model, key)
+    format!("tpt:rm:{}:{}:{}", tenant.as_str(), esc(model), esc(key))
 }
 
 /// Redis/Dragonfly-backed [`SessionStore`].
@@ -74,9 +80,9 @@ impl SessionStore for RedisSessionStore {
         };
         let json = serde_json::to_string(&session)?;
 
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         if let Some(ttl) = ttl {
-            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX);
+            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX).max(1);
             let _: () = conn
                 .set_ex(sess_key(&id), json, secs)
                 .await
@@ -95,7 +101,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn get(&self, id: &str) -> Result<Option<Session>, CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         let raw: Option<String> = conn
             .get(sess_key(id))
             .await
@@ -118,7 +124,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn touch(&self, id: &str) -> Result<(), CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         let raw: Option<String> = conn
             .get(sess_key(id))
             .await
@@ -127,26 +133,21 @@ impl SessionStore for RedisSessionStore {
             if let Ok(mut s) = serde_json::from_str::<Session>(&json) {
                 let now = Utc::now();
                 s.last_seen = now;
-                if let Some(exp) = s.expires_at {
-                    let remaining = exp - s.last_seen;
-                    if remaining > chrono::Duration::zero() {
-                        s.expires_at = Some(now + remaining);
-                    }
+                // Slide by the session's original TTL window (expires_at - created_at).
+                // Measuring the *remaining* time and adding it back left the expiry unchanged.
+                let window = s.expires_at.map(|exp| exp - s.created_at);
+                if let Some(window) = window.filter(|w| *w > chrono::Duration::zero()) {
+                    s.expires_at = Some(now + window);
                 }
                 let json = serde_json::to_string(&s)?;
-                // Preserve any existing TTL by re-applying its remaining
-                // lifetime.
                 if let Some(d) = s.expires_at {
-                    let secs = (d - Utc::now())
-                        .to_std()
-                        .map(|d| u64::try_from(d.as_secs()).unwrap_or(0))
-                        .unwrap_or(0);
-                    if secs > 0 {
-                        let _: () = conn
-                            .set_ex(sess_key(id), json, secs)
-                            .await
-                            .map_err(|e| CacheError::Backend(e.to_string()))?;
-                    }
+                    // Redis rejects a zero TTL, so round sub-second windows up to one second.
+                    let secs = (d - now).num_seconds().max(1);
+                    let secs = u64::try_from(secs).unwrap_or(1);
+                    let _: () = conn
+                        .set_ex(sess_key(id), json, secs)
+                        .await
+                        .map_err(|e| CacheError::Backend(e.to_string()))?;
                 } else {
                     let _: () = conn
                         .set(sess_key(id), json)
@@ -159,7 +160,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn delete(&self, id: &str) -> Result<(), CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         // Remove from its tenant set before deleting the session key.
         let raw: Option<String> = conn
             .get(sess_key(id))
@@ -176,7 +177,7 @@ impl SessionStore for RedisSessionStore {
     }
 
     async fn delete_for_tenant(&self, tenant: &TenantId) -> Result<(), CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         let ids: Vec<String> = conn
             .smembers(tenant_set_key(tenant))
             .await
@@ -214,7 +215,7 @@ impl ReadModelCache for RedisReadModelCache {
         model: &str,
         key: &str,
     ) -> Result<Option<Value>, CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         let raw: Option<String> = conn
             .get(model_key(tenant, model, key))
             .await
@@ -234,9 +235,9 @@ impl ReadModelCache for RedisReadModelCache {
         ttl: Option<Duration>,
     ) -> Result<(), CacheError> {
         let json = serde_json::to_string(&value)?;
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         if let Some(ttl) = ttl {
-            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX);
+            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX).max(1);
             let _: () = conn
                 .set_ex(model_key(tenant, model, key), json, secs)
                 .await
@@ -256,14 +257,14 @@ impl ReadModelCache for RedisReadModelCache {
         model: &str,
         key: &str,
     ) -> Result<(), CacheError> {
-        let conn = &mut self.conn;
+        let mut conn = self.conn.clone();
         let _: Result<(), redis::RedisError> = conn.del(model_key(tenant, model, key)).await;
         Ok(())
     }
 
     async fn invalidate_model(&self, tenant: &TenantId, model: &str) -> Result<(), CacheError> {
-        let pattern = format!("tpt:rm:{}:{}:*", tenant.as_str(), model);
-        let conn = &mut self.conn;
+        let pattern = format!("tpt:rm:{}:{}:*", tenant.as_str(), esc(model));
+        let mut conn = self.conn.clone();
         let mut cursor: u64 = 0;
         loop {
             let (new_cursor, keys): (u64, Vec<String>) = redis::cmd("SCAN")
@@ -272,7 +273,7 @@ impl ReadModelCache for RedisReadModelCache {
                 .arg(&pattern)
                 .arg("COUNT")
                 .arg(100)
-                .query_async(&mut *conn)
+                .query_async(&mut conn)
                 .await
                 .map_err(|e| CacheError::Backend(e.to_string()))?;
             if !keys.is_empty() {
