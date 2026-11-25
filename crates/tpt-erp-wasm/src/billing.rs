@@ -39,8 +39,9 @@ impl UsageMeter {
     pub fn record_call(&self, tenant: TenantId, fuel: u64) {
         let mut map = self.per_tenant.lock();
         let r = map.entry(tenant).or_default();
-        r.calls += 1;
-        r.fuel_consumed += fuel;
+        // Saturating: an overflowing counter must not wrap (or panic in debug builds).
+        r.calls = r.calls.saturating_add(1);
+        r.fuel_consumed = r.fuel_consumed.saturating_add(fuel);
     }
 
     /// The accumulated record for `tenant` (zero if unseen).
@@ -111,5 +112,14 @@ mod tests {
         assert_eq!(r.total_calls, 3);
         assert_eq!(r.total_fuel, 600);
         assert_eq!(r.rows.len(), 2);
+    }
+
+    #[test]
+    fn counters_saturate_instead_of_wrapping() {
+        let meter = UsageMeter::new();
+        let a = TenantId::new();
+        meter.record_call(a, u64::MAX);
+        meter.record_call(a, 1);
+        assert_eq!(meter.for_tenant(a).fuel_consumed, u64::MAX);
     }
 }

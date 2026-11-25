@@ -92,6 +92,19 @@ pub struct PluginRuntime {
     _epoch_ticker: Option<EpochTicker>,
 }
 
+/// Granularity of the wall-clock watchdog. A call's deadline is `wall_clock` rounded up to a
+/// whole number of these ticks, so a call is cut off within one tick of its budget. The old
+/// code ticked at the full `wall_clock` interval with a 1-tick deadline, which killed calls
+/// after anywhere from 0 to `wall_clock` depending on when they started.
+const EPOCH_TICK: Duration = Duration::from_millis(10);
+
+/// Epoch ticks in the wall-clock budget (at least 1).
+fn wall_clock_ticks(wall: Duration) -> u64 {
+    let tick_ms = EPOCH_TICK.as_millis();
+    let ticks = wall.as_millis().div_ceil(tick_ms).max(1);
+    u64::try_from(ticks).unwrap_or(u64::MAX)
+}
+
 /// A background thread that periodically calls `Engine::increment_epoch`,
 /// paired with a stop flag so it can be joined on drop.
 struct EpochTicker {
@@ -122,7 +135,7 @@ impl PluginRuntime {
         }
         let engine = Engine::new(&cfg)?;
 
-        let epoch_ticker = config.wall_clock.map(|interval| {
+        let epoch_ticker = config.wall_clock.map(|_| {
             let ticker = engine.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let handle = thread::Builder::new()
@@ -131,7 +144,7 @@ impl PluginRuntime {
                     let stop = Arc::clone(&stop);
                     move || {
                         while !stop.load(Ordering::SeqCst) {
-                            thread::sleep(interval);
+                            thread::sleep(EPOCH_TICK);
                             if stop.load(Ordering::SeqCst) {
                                 break;
                             }
@@ -273,8 +286,8 @@ impl PluginHandle {
         store
             .set_fuel(self.runtime.config.fuel_per_call)
             .expect("fuel enabled");
-        if self.runtime.config.wall_clock.is_some() {
-            store.set_epoch_deadline(1);
+        if let Some(wall) = self.runtime.config.wall_clock {
+            store.set_epoch_deadline(wall_clock_ticks(wall));
         }
         store.limiter(|state: &mut TptHost| &mut state.limits);
         self.store = store;
@@ -316,15 +329,14 @@ impl PluginHandle {
             PluginBindings::instantiate(&mut self.store, &self.component, &self.runtime.linker)
                 .map_err(|e| RuntimeError::InvalidPlugin(e.to_string()))?;
 
-        let run = bindings
-            .call_run(&mut self.store, input)
-            .map_err(map_trap)?;
-
-        // Meter the wasm fuel actually consumed this call and attribute it to the tenant.
+        // Meter the fuel consumed this call on every path, including traps. Previously a call
+        // that burned its whole budget and trapped was billed zero.
+        let outcome = bindings.call_run(&mut self.store, input);
         let fuel_remaining = self.store.get_fuel().unwrap_or(0);
         let consumed = fuel_before.saturating_sub(fuel_remaining);
         self.runtime.usage.record_call(self.tenant, consumed);
 
+        let run = outcome.map_err(map_trap)?;
         run.map_err(RuntimeError::PluginError)
     }
 }
@@ -334,13 +346,17 @@ impl PluginHandle {
 /// `ResourceExhausted`; anything else from the host glue is surfaced
 /// verbatim.
 fn map_trap(e: wasmtime::Error) -> RuntimeError {
-    let msg = e.to_string();
-    if msg.contains("fuel")
-        || msg.contains("out of memory")
-        || msg.contains("memory")
-        || msg.contains("epoch")
-        || msg.contains("interrupt")
+    // Fuel and wall-clock (epoch interrupt) exhaustion are typed traps; match them directly
+    // rather than by message text.
+    if let Some(trap) = e.downcast_ref::<wasmtime::Trap>()
+        && matches!(trap, wasmtime::Trap::OutOfFuel | wasmtime::Trap::Interrupt)
     {
+        return RuntimeError::ResourceExhausted;
+    }
+    // Memory-limit failures (from `StoreLimits`) are not exposed as a single typed trap, so
+    // they keep the message check.
+    let msg = e.to_string();
+    if msg.contains("out of memory") || msg.contains("memory") {
         RuntimeError::ResourceExhausted
     } else {
         RuntimeError::InvalidPlugin(msg)
