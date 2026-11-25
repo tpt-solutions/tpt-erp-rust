@@ -22,9 +22,10 @@ pub trait EventStore<A: Clone + Eq + Hash> {
     /// `sequence` (current version + 1).
     fn append(&mut self, event: Event<A>) -> StoredEvent<A>;
 
-    /// Append, asserting the aggregate is currently at `expected` version. This is the
+    /// Append, asserting the aggregate is currently at version `expected - 1`, i.e. `expected`
+    /// is the sequence number this event will receive (`current + 1`). This is the
     /// optimistic-concurrency guard: a concurrent writer that advanced the version first
-    /// causes a [`EventStoreError::Conflict`] here.
+    /// causes an [`EventStoreError::Conflict`] here.
     fn append_versioned(
         &mut self,
         event: Event<A>,

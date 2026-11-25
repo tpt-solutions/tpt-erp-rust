@@ -58,6 +58,15 @@ pub enum DoubleEntryError {
     },
     #[error("transaction {tx} must contain at least two entries")]
     Empty { tx: TransactionId },
+    /// Legs are unsigned: a negative or zero amount must be expressed with the opposite side.
+    #[error("transaction {tx} has a non-positive entry amount")]
+    NonPositiveAmount { tx: TransactionId },
+    /// The amount has more decimal places than the currency's minor unit.
+    #[error("transaction {tx} has an entry finer than the currency's minor unit")]
+    ScaleExceeded { tx: TransactionId },
+    /// The debit or credit total overflowed the decimal range.
+    #[error("transaction {tx} totals overflowed")]
+    Overflow { tx: TransactionId },
 }
 
 /// Behaviour shared by anything that must obey double-entry rules.
@@ -87,19 +96,42 @@ pub trait DoubleEntry {
         self.debits() == self.credits()
     }
 
-    /// Validate balance (and non-emptiness), returning a descriptive error otherwise.
+    /// Validate the transaction, returning a descriptive error otherwise:
+    /// at least two legs, every leg strictly positive and at minor-unit scale, and
+    /// debit/credit totals that are equal and do not overflow.
     fn validate(&self) -> Result<(), DoubleEntryError> {
         let id = self.id();
         if self.entries().len() < 2 {
             return Err(DoubleEntryError::Empty { tx: id });
         }
-        if self.is_balanced() {
+        let minor = <Self::Currency as Currency>::MINOR_UNITS;
+        for e in self.entries() {
+            if e.amount <= Money::zero() {
+                return Err(DoubleEntryError::NonPositiveAmount { tx: id });
+            }
+            if e.amount.amount().normalize().scale() > minor {
+                return Err(DoubleEntryError::ScaleExceeded { tx: id });
+            }
+        }
+        // Checked totals: the operator `+` would panic on overflow.
+        let mut debits = Money::<Self::Currency>::zero();
+        let mut credits = Money::<Self::Currency>::zero();
+        for e in self.entries() {
+            let total = match e.side {
+                EntrySide::Debit => &mut debits,
+                EntrySide::Credit => &mut credits,
+            };
+            *total = total
+                .checked_add(e.amount)
+                .map_err(|_| DoubleEntryError::Overflow { tx: id })?;
+        }
+        if debits == credits {
             Ok(())
         } else {
             Err(DoubleEntryError::Unbalanced {
                 tx: id,
-                debits: self.debits().to_string(),
-                credits: self.credits().to_string(),
+                debits: debits.to_string(),
+                credits: credits.to_string(),
             })
         }
     }

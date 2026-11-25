@@ -18,9 +18,9 @@
 //!   is flagged. The statistic is *streaming*, so it needs no second pass and works over an
 //!   unbounded event stream.
 
-    use crate::double_entry::{DoubleEntry, EntrySide, LedgerEvent, TransactionId};
-    use crate::projection::{ProjectionError, Projector};
-    use rust_decimal::Decimal;
+use crate::double_entry::{DoubleEntry, EntrySide, LedgerEvent, TransactionId};
+use crate::projection::{ProjectionError, Projector};
+use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use std::collections::HashMap;
 use tpt_erp_primitives::{Currency, Money};
@@ -43,11 +43,19 @@ pub enum Anomaly<C: Currency> {
     },
 }
 
+/// Upper bound on retained findings, so a long-running projection cannot grow without limit.
+pub const MAX_ANOMALIES: usize = 10_000;
+
+/// Upper bound on remembered transaction signatures (duplicate detection). Past the cap, new
+/// signatures are not remembered, so duplicates of those postings are not flagged.
+pub const MAX_TRACKED_SIGNATURES: usize = 1_000_000;
+
 /// Streaming anomaly detector over [`LedgerEvent`]s.
 #[derive(Debug, Clone)]
 pub struct AnomalyProjector<C: Currency> {
     /// Findings accumulated so far (in stream order).
     pub anomalies: Vec<Anomaly<C>>,
+    dropped_anomalies: u64,
     /// Welford running moments of per-transaction absolute value.
     n: u64,
     mean: f64,
@@ -70,6 +78,7 @@ impl<C: Currency> AnomalyProjector<C> {
     pub fn with_config(z_threshold: f64, min_samples: u64) -> Self {
         Self {
             anomalies: Vec::new(),
+            dropped_anomalies: 0,
             n: 0,
             mean: 0.0,
             m2: 0.0,
@@ -77,6 +86,21 @@ impl<C: Currency> AnomalyProjector<C> {
             z_threshold,
             min_samples,
         }
+    }
+
+    /// Record a finding, bounded by [`MAX_ANOMALIES`]. Past the cap the finding is counted in
+    /// [`Self::dropped_anomalies`] instead of growing memory without limit.
+    fn record(&mut self, anomaly: Anomaly<C>) {
+        if self.anomalies.len() < MAX_ANOMALIES {
+            self.anomalies.push(anomaly);
+        } else {
+            self.dropped_anomalies += 1;
+        }
+    }
+
+    /// Findings not retained because the [`MAX_ANOMALIES`] cap was reached.
+    pub fn dropped_anomalies(&self) -> u64 {
+        self.dropped_anomalies
     }
 
     /// Stable signature of a transaction's entry set (order-independent).
@@ -92,7 +116,8 @@ impl<C: Currency> AnomalyProjector<C> {
                         EntrySide::Debit => 'D',
                         EntrySide::Credit => 'C',
                     },
-                    e.amount.amount()
+                    // `normalize` so `10` and `10.00` produce the same signature.
+                    e.amount.amount().normalize()
                 )
             })
             .collect();
@@ -100,7 +125,7 @@ impl<C: Currency> AnomalyProjector<C> {
         parts.join("|")
     }
 
-    fn detect_amount(&mut self, tx: TransactionId, value: f64) {
+    fn detect_amount(&mut self, tx: TransactionId, value: f64, total: Decimal) {
         // Score this sample against the running distribution built from *prior* samples,
         // so the candidate itself cannot inflate the standard deviation and mask its own
         // outlier status (a single huge value would otherwise pull std up and push its z down).
@@ -110,9 +135,10 @@ impl<C: Currency> AnomalyProjector<C> {
             if std > 0.0 {
                 let z = (value - self.mean) / std;
                 if z.abs() > self.z_threshold {
-                    self.anomalies.push(Anomaly::AmountOutlier {
+                    self.record(Anomaly::AmountOutlier {
                         tx,
-                        amount: Money::<C>::new(Decimal::from(value as i64)),
+                        // The exact total, not `value as i64`, which truncated cents.
+                        amount: Money::<C>::new(total),
                         z_score: z,
                     });
                 }
@@ -141,25 +167,31 @@ impl<C: Currency> Projector for AnomalyProjector<C> {
             LedgerEvent::TransactionPosted(tx) => {
                 // 1. Balance guard (defense in depth).
                 if !tx.is_balanced() {
-                    self.anomalies.push(Anomaly::Unbalanced { tx: tx.id });
+                    self.record(Anomaly::Unbalanced { tx: tx.id });
                     return Ok(());
                 }
                 // 2. Duplicate detection.
                 let sig = Self::signature(tx);
                 if let Some(&first) = self.seen.get(&sig) {
                     if first != tx.id {
-                        self.anomalies.push(Anomaly::Duplicate { tx: tx.id, first });
+                        self.record(Anomaly::Duplicate { tx: tx.id, first });
                     }
                 } else {
-                    self.seen.insert(sig, tx.id);
+                    if self.seen.len() < MAX_TRACKED_SIGNATURES {
+                        self.seen.insert(sig, tx.id);
+                    }
                 }
                 // 3. Amount outlier (streaming z-score).
-                let value: f64 = tx
+                // Exact gross total (checked, so an overflowing transaction is skipped rather
+                // than panicking); the f64 copy feeds only the statistics.
+                if let Some(total) = tx
                     .entries
                     .iter()
-                    .map(|e| e.amount.amount().to_f64().unwrap_or(0.0))
-                    .sum();
-                self.detect_amount(tx.id, value);
+                    .try_fold(Decimal::ZERO, |acc, e| acc.checked_add(e.amount.amount()))
+                {
+                    let value = total.to_f64().unwrap_or(0.0);
+                    self.detect_amount(tx.id, value, total);
+                }
             }
         }
         Ok(())
@@ -204,7 +236,11 @@ mod tests {
 
     /// A balanced transaction whose entry accounts are supplied by the caller, so two
     /// identical calls produce the same duplicate signature (real double-post detection).
-    fn tx_with(debit_acct: crate::AccountId, credit_acct: crate::AccountId, amt: i64) -> LedgerEvent<Usd> {
+    fn tx_with(
+        debit_acct: crate::AccountId,
+        credit_acct: crate::AccountId,
+        amt: i64,
+    ) -> LedgerEvent<Usd> {
         LedgerEvent::TransactionPosted(Transaction {
             id: TransactionId::new(),
             entries: vec![
@@ -236,6 +272,42 @@ mod tests {
         });
         proj.apply(&ev).await.unwrap();
         assert!(matches!(proj.anomalies[0], Anomaly::Unbalanced { .. }));
+    }
+
+    /// The same posting written as `50` and `50.00` is still a duplicate: the signature
+    /// normalizes the decimal representation.
+    #[tokio::test]
+    async fn duplicate_detected_across_decimal_representations() {
+        use crate::double_entry::{EntrySide, LedgerEntry, Transaction, TransactionId};
+        use rust_decimal::Decimal;
+        let d = crate::AccountId::new();
+        let c = crate::AccountId::new();
+        let make = |amount: Decimal| {
+            LedgerEvent::TransactionPosted(Transaction {
+                id: TransactionId::new(),
+                entries: vec![
+                    LedgerEntry {
+                        account: d,
+                        side: EntrySide::Debit,
+                        amount: Money::new(amount),
+                    },
+                    LedgerEntry {
+                        account: c,
+                        side: EntrySide::Credit,
+                        amount: Money::new(amount),
+                    },
+                ],
+            })
+        };
+        let mut proj = AnomalyProjector::<Usd>::with_config(10.0, 1_000_000);
+        proj.apply(&make(Decimal::new(50, 0))).await.unwrap();
+        proj.apply(&make(Decimal::new(5000, 2))).await.unwrap();
+        assert!(
+            proj.anomalies
+                .iter()
+                .any(|a| matches!(a, Anomaly::Duplicate { .. })),
+            "50 and 50.00 must be recognised as the same posting"
+        );
     }
 
     #[tokio::test]

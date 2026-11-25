@@ -41,8 +41,9 @@ let tx = Transaction::<Usd> {
 assert!(tx.validate().is_ok()); // unbalanced txns fail validation
 ```
 
-`validate()` returns `DoubleEntryError::Unbalanced` or `::Empty` (fewer than two
-legs).
+`validate()` returns `DoubleEntryError::Empty` (fewer than two legs),
+`NonPositiveAmount` (legs are unsigned; use the opposite side), `ScaleExceeded` (finer
+than the currency's minor unit), `Overflow`, or `Unbalanced`.
 
 ## Event sourcing
 

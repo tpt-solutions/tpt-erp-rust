@@ -5,8 +5,8 @@
 //! all events — there is no risk of drift.
 
 use crate::AccountId;
-use crate::double_entry::{DoubleEntry, EntrySide, LedgerEvent};
-use std::collections::HashMap;
+use crate::double_entry::{DoubleEntry, EntrySide, LedgerEvent, TransactionId};
+use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use tpt_erp_primitives::{Currency, Money};
 
@@ -18,6 +18,10 @@ pub enum ProjectionError {
     /// A posted transaction was unbalanced; it is rejected before it can mutate the read model.
     #[error("transaction is unbalanced: debits {debits} != credits {credits}")]
     Unbalanced { debits: String, credits: String },
+    /// A posted transaction failed validation (non-positive or sub-minor leg, overflow, ...).
+    /// It is rejected before it can mutate the read model.
+    #[error("transaction rejected: {0}")]
+    Rejected(String),
 }
 
 /// A read-model builder that folds events into state.
@@ -51,12 +55,16 @@ where
 #[derive(Debug, Clone)]
 pub struct BalanceProjection<C: Currency> {
     pub balances: HashMap<AccountId, Money<C>>,
+    /// Transactions already folded in. A redelivered or replayed `TransactionPosted` is a
+    /// no-op, so at-least-once delivery cannot double-count a posting.
+    applied: HashSet<TransactionId>,
 }
 
 impl<C: Currency> Default for BalanceProjection<C> {
     fn default() -> Self {
         Self {
             balances: HashMap::new(),
+            applied: HashSet::new(),
         }
     }
 }
@@ -76,25 +84,37 @@ impl<C: Currency> Projector for BalanceProjection<C> {
     async fn apply(&mut self, event: &LedgerEvent<C>) -> Result<(), ProjectionError> {
         match event {
             LedgerEvent::TransactionPosted(tx) => {
-                // Enforce balance at the point of application, not just via an opt-in
-                // `validate()` the caller might forget: an unbalanced transaction must
-                // never be allowed to mutate the read model.
-                if !tx.is_balanced() {
-                    return Err(ProjectionError::Unbalanced {
-                        debits: tx.debits().to_string(),
-                        credits: tx.credits().to_string(),
-                    });
+                if self.applied.contains(&tx.id) {
+                    return Ok(());
                 }
+                // Enforce validity at the point of application, not via an opt-in `validate()`
+                // the caller might forget: an invalid transaction must never mutate the read model.
+                tx.validate()
+                    .map_err(|e| ProjectionError::Rejected(e.to_string()))?;
+
+                // Stage every balance change first, so a failure leaves the read model
+                // untouched. Staging also handles several legs on the same account.
+                let mut staged: HashMap<AccountId, Money<C>> = HashMap::new();
                 for entry in &tx.entries {
-                    let bal = self
-                        .balances
-                        .entry(entry.account)
-                        .or_insert_with(Money::zero);
-                    *bal = match entry.side {
-                        EntrySide::Debit => *bal - entry.amount,
-                        EntrySide::Credit => *bal + entry.amount,
-                    };
+                    let current = staged
+                        .get(&entry.account)
+                        .or_else(|| self.balances.get(&entry.account))
+                        .copied()
+                        .unwrap_or_else(Money::zero);
+                    let next = match entry.side {
+                        EntrySide::Debit => current.checked_sub(entry.amount),
+                        EntrySide::Credit => current.checked_add(entry.amount),
+                    }
+                    .map_err(|_| {
+                        ProjectionError::Rejected(format!(
+                            "balance overflow on account {}",
+                            entry.account
+                        ))
+                    })?;
+                    staged.insert(entry.account, next);
                 }
+                self.balances.extend(staged);
+                self.applied.insert(tx.id);
             }
         }
         Ok(())
@@ -177,5 +197,98 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(proj.balance_of(&d).amount(), Decimal::from(-70));
+    }
+
+    /// A redelivered `TransactionPosted` must not double-count.
+    #[tokio::test]
+    async fn duplicate_delivery_is_applied_once() {
+        let (d, c, ev) = posted(40, 40);
+        let mut proj = BalanceProjection::<Usd>::default();
+        proj.apply(&ev).await.unwrap();
+        proj.apply(&ev).await.unwrap();
+        assert_eq!(proj.balance_of(&d).amount(), Decimal::from(-40));
+        assert_eq!(proj.balance_of(&c).amount(), Decimal::from(40));
+    }
+
+    /// A transaction with a negative leg ("debit -100 / credit -100") balances but is
+    /// invalid; it must be rejected and leave the read model untouched.
+    #[tokio::test]
+    async fn invalid_transaction_is_rejected_without_mutation() {
+        let good = AccountId::new();
+        let other = AccountId::new();
+        let mut proj = BalanceProjection::<Usd>::default();
+        let (d, c, ev) = posted(10, 10);
+        proj.apply(&ev).await.unwrap();
+        let before_d = proj.balance_of(&d);
+
+        let bad = LedgerEvent::TransactionPosted(Transaction {
+            id: TransactionId::new(),
+            entries: vec![
+                LedgerEntry {
+                    account: good,
+                    side: EntrySide::Debit,
+                    amount: Money::new(Decimal::from(-100)),
+                },
+                LedgerEntry {
+                    account: other,
+                    side: EntrySide::Credit,
+                    amount: Money::new(Decimal::from(-100)),
+                },
+            ],
+        });
+        assert!(matches!(
+            proj.apply(&bad).await,
+            Err(ProjectionError::Rejected(_))
+        ));
+        assert_eq!(proj.balance_of(&d), before_d);
+        assert_eq!(proj.balance_of(&good), Money::zero());
+        assert_eq!(proj.balance_of(&c).amount(), Decimal::from(10));
+    }
+
+    /// If any leg would overflow, nothing is written: the first leg's update must not
+    /// survive a failure on a later leg.
+    #[tokio::test]
+    async fn overflow_leaves_read_model_unchanged() {
+        let a = AccountId::new();
+        let b = AccountId::new();
+        let mut proj = BalanceProjection::<Usd>::default();
+        // Put `a` near the top of the range, so crediting it overflows.
+        let seed = LedgerEvent::TransactionPosted(Transaction {
+            id: TransactionId::new(),
+            entries: vec![
+                LedgerEntry {
+                    account: a,
+                    side: EntrySide::Credit,
+                    amount: Money::new(Decimal::MAX - Decimal::from(5)),
+                },
+                LedgerEntry {
+                    account: b,
+                    side: EntrySide::Debit,
+                    amount: Money::new(Decimal::MAX - Decimal::from(5)),
+                },
+            ],
+        });
+        proj.apply(&seed).await.unwrap();
+        let before_b = proj.balance_of(&b);
+
+        let overflowing = LedgerEvent::TransactionPosted(Transaction {
+            id: TransactionId::new(),
+            // Balanced (10 debit = 10 credit), so it passes validation. The debit on `b` is
+            // staged first; the credit on `a` then overflows.
+            entries: vec![
+                LedgerEntry {
+                    account: b,
+                    side: EntrySide::Debit,
+                    amount: Money::new(Decimal::from(10)),
+                },
+                LedgerEntry {
+                    account: a,
+                    side: EntrySide::Credit,
+                    amount: Money::new(Decimal::from(10)),
+                },
+            ],
+        });
+        assert!(proj.apply(&overflowing).await.is_err());
+        assert_eq!(proj.balance_of(&b), before_b, "partial write leaked");
     }
 }
