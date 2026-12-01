@@ -1,0 +1,19 @@
+[package]
+name = "tpt-erp-plugin-sdk"
+description = "Guest-side SDK for TPT ERP WebAssembly plugins: the core-module ABI and typed erp host calls."
+readme = "README.md"
+keywords = ["erp", "wasm", "plugin", "webassembly"]
+categories = ["wasm", "development-tools"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

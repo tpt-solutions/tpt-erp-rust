@@ -11,24 +11,23 @@ without writing linker or runtime glue by hand.
 
 ```
 tpt plugin new <name>          Scaffold a new computation-only plugin crate
-tpt plugin build [path]        Compile + componentize a plugin against the WIT contract
-tpt plugin validate <wasm>     Confirm a .wasm satisfies the `plugin` world
+tpt plugin build [path]        Compile a plugin to a core module and check the plugin ABI
+tpt plugin validate <wasm>     Confirm a .wasm satisfies the plugin ABI
 tpt plugin run <wasm> <input>  Execute a plugin's `run` with a JSON input string
 ```
 
 ### Scaffold
 
 `tpt plugin new myprice` generates a complete plugin crate: a `Cargo.toml`
-(`crate-type = ["cdylib"]`), a `wit/erp.wit` copied from the embedded contract,
-and a starter `src/lib.rs` that imports only `erp` and exports `run`. The exact
-WIT contract is embedded in the binary, so scaffolding works without locating the
-crate on disk.
+(`crate-type = ["cdylib"]`) depending on `tpt-erp-plugin-sdk`, and a starter
+`src/lib.rs` whose `run` reads ERP data through `erp::` and is exported with
+`export_plugin!`. The scaffold points at the public repository for the SDK.
 
 ### Build
 
 `tpt plugin build` cross-compiles for `wasm32-unknown-unknown` (override with
-`--target`) and componentizes the core module with `wit-component`, validating it
-against the `plugin` world. Output defaults to `<crate>/<crate>.wasm`.
+`--target`), then loads the resulting core module through the runtime to check it
+against the plugin ABI. Output defaults to `<crate>/<crate>.wasm`.
 
 ### Validate & run
 

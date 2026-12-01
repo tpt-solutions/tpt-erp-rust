@@ -8,10 +8,6 @@ use clap::{Args, Parser, Subcommand};
 use tpt_erp_wasm::host::HostContext;
 use tpt_erp_wasm::{Money, PluginRuntime, RuntimeConfig};
 
-/// The exact WIT contract a plugin must satisfy, embedded so the CLI can
-/// scaffold it without locating the crate on disk.
-const ERP_WIT: &str = include_str!("../../tpt-erp-wasm/wit/erp.wit");
-
 #[derive(Parser)]
 pub(crate) struct PluginCommand {
     #[command(subcommand)]
@@ -22,9 +18,9 @@ pub(crate) struct PluginCommand {
 pub(crate) enum PluginSubcommand {
     /// Scaffold a new computation-only plugin crate.
     New(NewArgs),
-    /// Compile a plugin crate and componentize it against the contract.
+    /// Compile a plugin crate to a core module and check it against the plugin ABI.
     Build(BuildArgs),
-    /// Validate a compiled `.wasm` satisfies the `plugin` world.
+    /// Validate a compiled `.wasm` satisfies the plugin ABI.
     Validate(ValidateArgs),
     /// Execute a plugin's `run` with a JSON input string.
     Run(RunArgs),
@@ -51,20 +47,20 @@ pub(crate) struct BuildArgs {
     /// Cargo target triple to build for (default: wasm32-unknown-unknown).
     #[arg(long, default_value = "wasm32-unknown-unknown")]
     target: String,
-    /// Output component file (default: `<crate>/<crate>.wasm`).
+    /// Output module file (default: `<crate>/<crate>.wasm`).
     #[arg(long)]
     out: Option<PathBuf>,
 }
 
 #[derive(Args)]
 pub(crate) struct ValidateArgs {
-    /// Compiled plugin component (`.wasm`).
+    /// Compiled plugin module (`.wasm`).
     wasm: PathBuf,
 }
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    /// Compiled plugin component (`.wasm`).
+    /// Compiled plugin module (`.wasm`).
     wasm: PathBuf,
     /// JSON input string passed to `run`.
     input: String,
@@ -138,33 +134,25 @@ impl HostContext for CliHost {
 /// It echoes the input back as JSON — a minimal, compiling starting point.
 const DEFAULT_GUEST: &str = r#"// TPT ERP plugin — computation-only by contract.
 //
-// This guest imports only `erp` (read-only ERP data) and exports `run`.
-// It has no access to files, sockets, or the host clock: the host never
-// links WASI, so a plugin can only *compute*.
-
-wit_bindgen::generate!({ world: "plugin" });
+// This plugin imports only `erp::call` (read-only ERP data) and exports `run`.
+// It has no access to files, sockets, or the host clock: the host refuses any
+// other import, so a plugin can only *compute*.
 
 use serde_json::Value;
+use tpt_erp_plugin_sdk::export_plugin;
 
-#[global_allocator]
-static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
-
-struct Component;
-
-impl Guest for Component {
-    fn run(input: String) -> Result<String, String> {
-        // Example: echo the input back as structured JSON. Replace this
-        // with real business logic — pricing, routing, QC, etc.
-        let _: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
-        let output = serde_json::json!({
-            "received": input,
-            "note": "computed by a TPT ERP plugin",
-        });
-        Ok(output.to_string())
-    }
+fn run(input: String) -> Result<String, String> {
+    // Example: echo the input back as structured JSON. Replace this
+    // with real business logic — pricing, routing, QC, etc.
+    let _: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    let output = serde_json::json!({
+        "received": input,
+        "note": "computed by a TPT ERP plugin",
+    });
+    Ok(output.to_string())
 }
 
-export!(Component);
+export_plugin!(run);
 "#;
 
 /// Pick a guest domain from a natural-language description by keyword match.
@@ -206,7 +194,8 @@ fn detect_domain(desc: &str) -> &'static str {
 fn scaffold_guest(desc: &str) -> String {
     let domain = detect_domain(desc);
     let body = match domain {
-        "pricing" => r#"
+        "pricing" => {
+            r#"
         let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let account = v.get("account").and_then(|x| x.as_str()).unwrap_or("");
         let amount = v.get("amount").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -224,8 +213,10 @@ fn scaffold_guest(desc: &str) -> String {
             "tier": tier,
             "final_amount": discounted,
         });
-        Ok(output.to_string())"#,
-        "tax" => r#"
+        Ok(output.to_string())"#
+        }
+        "tax" => {
+            r#"
         let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let amount = v.get("amount").and_then(|x| x.as_i64()).unwrap_or(0);
         let jurisdiction = v.get("jurisdiction").and_then(|x| x.as_str()).unwrap_or("");
@@ -240,8 +231,10 @@ fn scaffold_guest(desc: &str) -> String {
             "jurisdiction": jurisdiction,
             "estimated_tax": tax,
         });
-        Ok(output.to_string())"#,
-        "qc" => r#"
+        Ok(output.to_string())"#
+        }
+        "qc" => {
+            r#"
         let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let measurement = v.get("measurement").and_then(|x| x.as_f64()).unwrap_or(0.0);
         let tolerance = v.get("tolerance").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -251,8 +244,10 @@ fn scaffold_guest(desc: &str) -> String {
             "tolerance": tolerance,
             "pass": pass,
         });
-        Ok(output.to_string())"#,
-        "dispatch" => r#"
+        Ok(output.to_string())"#
+        }
+        "dispatch" => {
+            r#"
         let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let demand = v.get("demand").and_then(|x| x.as_u64()).unwrap_or(0);
         // Prioritize high-demand stops.
@@ -261,8 +256,10 @@ fn scaffold_guest(desc: &str) -> String {
             "demand": demand,
             "priority": priority,
         });
-        Ok(output.to_string())"#,
-        "inventory" => r#"
+        Ok(output.to_string())"#
+        }
+        "inventory" => {
+            r#"
         let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let sku = v.get("sku").and_then(|x| x.as_str()).unwrap_or("");
         let on_hand = match erp::get_stock_level(sku) {
@@ -275,14 +272,17 @@ fn scaffold_guest(desc: &str) -> String {
             "on_hand": on_hand,
             "reorder": reorder,
         });
-        Ok(output.to_string())"#,
-        _ => r#"
+        Ok(output.to_string())"#
+        }
+        _ => {
+            r#"
         let _: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
         let output = serde_json::json!({
             "received": input,
             "note": "auto-scaffolded from description; replace run() with real logic",
         });
-        Ok(output.to_string())"#,
+        Ok(output.to_string())"#
+        }
     };
 
     format!(
@@ -290,25 +290,17 @@ fn scaffold_guest(desc: &str) -> String {
 // Auto-scaffolded from description: "{desc}"
 // Detected domain: {domain}
 //
-// This guest imports only `erp` (read-only ERP data) and exports `run`.
-// It has no access to files, sockets, or the host clock: the host never
-// links WASI, so a plugin can only *compute*.
-
-wit_bindgen::generate!({{ world: "plugin" }});
+// This plugin imports only `erp::call` (read-only ERP data) and exports `run`.
+// It has no access to files, sockets, or the host clock: the host refuses any
+// other import, so a plugin can only *compute*.
 
 use serde_json::Value;
+use tpt_erp_plugin_sdk::{{erp, export_plugin}};
 
-#[global_allocator]
-static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
-
-struct Component;
-
-impl Guest for Component {{
-    fn run(input: String) -> Result<String, String> {{{body}
-    }}
+fn run(input: String) -> Result<String, String> {{{body}
 }}
 
-export!(Component);
+export_plugin!(run);
 "#,
         desc = desc,
         domain = domain,
@@ -330,7 +322,6 @@ fn new(args: NewArgs) -> anyhow::Result<()> {
         .context("plugin name must be a valid directory name")?;
 
     std::fs::create_dir_all(dir.join("src"))?;
-    std::fs::create_dir_all(dir.join("wit"))?;
 
     let cargo = format!(
         r#"[package]
@@ -343,17 +334,14 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.36"
+tpt-erp-plugin-sdk = {{ git = "https://github.com/tpt-solutions/tpt-erp-rust" }}
 serde_json = "1"
-wee_alloc = "0.4"
 
 [workspace]
 "#,
         name = name
     );
     std::fs::write(dir.join("Cargo.toml"), cargo)?;
-
-    std::fs::write(dir.join("wit/erp.wit"), ERP_WIT)?;
 
     let guest = match &args.describe {
         Some(d) => scaffold_guest(d),
@@ -403,24 +391,21 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
     let bytes =
         std::fs::read(&core).with_context(|| format!("reading built module {}", core.display()))?;
 
-    println!(
-        "→ componentizing {} (validating against WIT contract)",
-        core.display()
-    );
-    let component = wit_component::ComponentEncoder::default()
-        .module(&bytes)
-        .and_then(|mut e| e.encode())
-        .map_err(|e| anyhow::anyhow!("failed to componentize plugin: {e}"))?;
+    println!("→ checking {} against the plugin ABI", core.display());
+    let rt = load_runtime()?;
+    rt.load(
+        "build",
+        tenant_id("cli"),
+        &bytes,
+        Box::new(CliHost::default()),
+    )
+    .map_err(|e| anyhow::anyhow!("{} does not satisfy the plugin ABI: {e}", core.display()))?;
 
     let out = args
         .out
         .unwrap_or_else(|| crate_dir.join(format!("{name}.wasm")));
-    std::fs::write(&out, &component)?;
-    println!(
-        "✓ wrote component {} ({} bytes)",
-        out.display(),
-        component.len()
-    );
+    std::fs::write(&out, &bytes)?;
+    println!("✓ wrote plugin {} ({} bytes)", out.display(), bytes.len());
     Ok(())
 }
 
@@ -432,12 +417,14 @@ fn validate(args: ValidateArgs) -> anyhow::Result<()> {
     let bytes =
         std::fs::read(&args.wasm).with_context(|| format!("reading {}", args.wasm.display()))?;
     let rt = load_runtime()?;
-    match rt.load("validate", tenant_id("cli"), &bytes, Box::new(CliHost::default())) {
+    match rt.load(
+        "validate",
+        tenant_id("cli"),
+        &bytes,
+        Box::new(CliHost::default()),
+    ) {
         Ok(_) => {
-            println!(
-                "✓ {} satisfies the tpt:erp `plugin` world",
-                args.wasm.display()
-            );
+            println!("✓ {} satisfies the plugin ABI", args.wasm.display());
             Ok(())
         }
         Err(e) => bail!("{} is NOT a valid plugin: {e}", args.wasm.display()),
@@ -492,13 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn embedded_wit_declares_plugin_world() {
-        assert!(ERP_WIT.contains("world plugin"));
-        assert!(ERP_WIT.contains("interface erp"));
-        assert!(ERP_WIT.contains("export run"));
-    }
-
-    #[test]
     fn cli_host_reads_from_json() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("data.json");
@@ -536,7 +516,7 @@ mod tests {
 
     #[test]
     fn scaffold_guest_is_a_compiling_plugin_shape() {
-        // Every template must produce a complete `Guest` impl with a `run` export.
+        // Every template must produce a complete `run` entry point with its export.
         for desc in [
             "volume discount pricing",
             "tax vat calculation",
@@ -546,10 +526,15 @@ mod tests {
             "mystery plugin",
         ] {
             let src = scaffold_guest(desc);
-            assert!(src.contains("impl Guest for Component"), "no Guest impl for {desc}");
-            assert!(src.contains("fn run(input: String)"), "no run for {desc}");
-            assert!(src.contains("export!(Component)"), "no export for {desc}");
-            assert!(src.contains("wit_bindgen::generate"), "no bindings for {desc}");
+            assert!(
+                src.contains("fn run(input: String) -> Result<String, String>"),
+                "no run for {desc}"
+            );
+            assert!(src.contains("export_plugin!(run)"), "no export for {desc}");
+            assert!(
+                src.contains("use tpt_erp_plugin_sdk::{erp, export_plugin}"),
+                "no sdk import for {desc}"
+            );
         }
     }
 

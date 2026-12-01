@@ -130,38 +130,20 @@ pub fn synthetic_source(count: usize, _seed: u64) -> impl Stream<Item = Vec<u8>>
 
 #[cfg(feature = "mqtt")]
 pub mod mqtt {
-    //! Optional MQTT ingress. Bridges an `rumqttc` event loop into the transport-agnostic
-    //! [`super::run_pipeline`] by mapping each broker notification to a raw payload.
+    //! Optional MQTT ingress. Feeds payloads from a subscribed [`tpt_erp_mqtt::Client`] into
+    //! the transport-agnostic [`super::run_pipeline`].
     //!
     //! Feature-gated (`--features mqtt`) because it pulls in the MQTT client; the core
     //! pipeline above has no transport dependency.
     use futures::stream::{self, Stream};
-    use rumqttc::{Event, Packet, QoS, Request};
 
-    /// Adapt an `rumqttc` event loop into a stream of raw payload bytes. Only `Publish`
-    /// packets are forwarded; everything else (ack, suback, ping) is ignored.
-    pub fn mqtt_source(event_loop: rumqttc::EventLoop) -> impl Stream<Item = Vec<u8>> {
-        stream::unfold(event_loop, |mut el| async move {
-            loop {
-                match el.poll().await {
-                    Ok(Event::Incoming(Packet::Publish(p))) => {
-                        let bytes: Vec<u8> = p.payload.to_vec();
-                        return Some((bytes, el));
-                    }
-                    Ok(_) => continue,
-                    Err(_) => return None,
-                }
-            }
+    /// Adapt a subscribed MQTT client into a stream of raw payload bytes. The stream ends when
+    /// the connection fails or the broker closes it.
+    pub fn mqtt_source(client: tpt_erp_mqtt::Client) -> impl Stream<Item = Vec<u8>> {
+        stream::unfold(client, |mut client| async move {
+            client.next_payload().await.ok().map(|payload| (payload, client))
         })
     }
-
-    /// Helper to build a request to publish a payload (used by tests/producers).
-    pub fn publish_request(topic: String, payload: Vec<u8>) -> Request {
-        Request::Publish(rumqttc::Publish::new(topic, QoS::AtLeastOnce, payload))
-    }
-
-    #[allow(unused_imports)]
-    pub use rumqttc::Incoming as _Incoming;
 }
 
 #[cfg(test)]

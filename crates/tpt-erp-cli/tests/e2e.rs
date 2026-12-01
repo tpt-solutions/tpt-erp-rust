@@ -42,7 +42,7 @@ fn build_validate_run_pricing_plugin() {
     let plugin = root.join("examples/plugins/pricing");
     let wasm = plugin.join("pricing.wasm");
 
-    // Build + componentize.
+    // Build the core module.
     let status = Command::new(&tpt)
         .arg("plugin")
         .arg("build")
@@ -51,7 +51,7 @@ fn build_validate_run_pricing_plugin() {
         .status()
         .expect("run tpt plugin build");
     assert!(status.success(), "tpt plugin build failed");
-    assert!(wasm.exists(), "component not produced");
+    assert!(wasm.exists(), "plugin module not produced");
 
     // Validate against the contract.
     let out = Command::new(&tpt)

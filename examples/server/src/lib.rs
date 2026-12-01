@@ -289,9 +289,7 @@ pub fn app_with_auth(state: Arc<AppState>, secret: String) -> Router {
         config,
         tpt_erp_tenant::auth::auth_middleware,
     ));
-    Router::new()
-        .route("/health", get(health))
-        .merge(protected)
+    Router::new().route("/health", get(health)).merge(protected)
 }
 
 /// Build the default app (fresh in-memory state).

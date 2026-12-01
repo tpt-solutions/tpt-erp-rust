@@ -533,8 +533,12 @@
       `duplicate_delivery_is_applied_once`, `invalid_transaction_is_rejected_without_mutation`,
       `overflow_leaves_read_model_unchanged`. ledger 20/20.
       Still open: `DoubleEntry::debits()/credits()` helpers still use panicking `+`.
-- [ ] `PostgresEventStore`: write DB first (`ON CONFLICT` → `Conflict`), then update cache; fix
-      `load` ordering/`occurred_at`, fail loudly on unparseable rows, avoid `block_in_place` panic
+- [x] `PostgresEventStore`: write DB first (`ON CONFLICT` → `Conflict`), then update cache; `load`
+      keeps stored `sequence`/`occurred_at`, orders by `occurred_at`, and fails loudly on unparseable
+      ids, negative or non-contiguous sequences; `block_in_place` replaced by a helper thread. Unit
+      tests pass (27/27); clippy `-D warnings` clean. `tests/event_store_postgres.rs` type-checks but
+      has NOT run against a live Postgres yet. Caveat: an infallible `append` whose write fails
+      returns an event that is not in the log (counted in `durability_failures`).
 - [x] Outbox: stage in `append_versioned*` too, in the same transaction as the event insert;
       `FOR UPDATE SKIP LOCKED` in `fetch_pending` (claims with a 30 s lease); prune delivered rows;
       never send empty payload. Unit tests pass (26/26); `tests/outbox_postgres.rs` type-checks but
@@ -549,29 +553,37 @@
 - [x] Bill fuel on trapped/failed calls too (fuel is recorded before the trap propagates); counters
       saturate. Verified: `counters_saturate_instead_of_wrapping`. The trapped-call billing path itself
       has no test yet (needs a fuel-burning guest).
-- [ ] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
+- [~] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
       (typed match). Memory-limit failures still use the message check, as `StoreLimits` errors are not a
-      typed trap. Still open: limit tables/instances; cap input/output sizes; replace `.expect` on ticker spawn
+      typed trap. Done since: `max_instances`/`max_tables` in `StoreLimits`; `max_io_bytes` caps input and
+      output (`RuntimeError::PayloadTooLarge`); the epoch ticker returns `RuntimeError::Setup` instead of
+      panicking. Still open: the memory-limit message check; `.expect("fuel enabled")` (an invariant, since
+      fuel is always enabled). Wasm unit tests 19/19 and clippy `-D warnings` pass; no guest-level test yet.
 - [x] Registry: the signature covers name, publisher, version and bytes under a domain tag
       (`metadata_is_covered_by_the_signature`); `verify_strict`; publish requires a strictly newer version
       (`registry_refuses_rollback_and_equal_versions`); `revoke_publisher` withdraws a publisher's plugins
       (`revoking_a_publisher_withdraws_its_plugins`); `load_verified` is the production path that re-verifies
       before loading. Not yet tested: `load_verified` end-to-end (needs a compiled guest).
-- [ ] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to billing
+- [x] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to billing (done: `--tenant` derives the billing account via `tenant_id`; see the Macro/ergonomics entry)
 
 ### WS4 — Postgres bus (uncommitted change)
 - [ ] Key consumer cursor on `(consumer, subject)`; add durable-name API; same-subject
       multi-subscriber test (`bus/src/postgres_impl.rs:84-109`)
 - [ ] Retention/pruning of `tpt_bus_messages`; "start at latest" option so new job workers don't
       replay history
-- [ ] Add `(subject, seq)` index or scanned high-water mark; max payload size check
-- [ ] Reconcile redelivery docs (`lib.rs:36-38` vs `postgres_impl.rs:15-17`); redelivery
-      timeout/dead-letter for poison messages; `tracing` instead of `eprintln!`; async/fallible `ack`
-- [ ] `lock_timeout` on global advisory publish lock; advisory-lock the startup DDL
+- [x] Add `(subject, seq)` index or scanned high-water mark; max payload size check — index
+      `tpt_bus_messages_subject_seq` added; `publish` refuses payloads over 1 MiB (`BusError::PayloadTooLarge`).
+      Test `oversized_payload_is_refused_before_touching_the_database` passes without a database.
+- [~] Reconcile redelivery docs (`lib.rs:36-38` vs `postgres_impl.rs:15-17`) — DONE: `lib.rs` now says
+      redelivery happens when the subscription is next opened. Still open: redelivery timeout/dead-letter
+      for poison messages; `tracing` instead of `eprintln!`; async/fallible `ack`
+- [x] `lock_timeout` on global advisory publish lock (5 s, `SET LOCAL`); startup DDL runs under its own
+      advisory lock inside one transaction. Not yet exercised against a live Postgres.
 - [ ] Run bus Postgres tests in CI (add `-p tpt-erp-bus --features postgres` + Postgres service to
       `postgres-backends`); unify test env var name (`TPT_BUS_TEST_DATABASE_URL` vs `TPT_TEST_POSTGRES_URL`);
       add pure unit tests for `Tracker`
-- [ ] Make "RLS-aware bus" claim true (tenant column + policy) or remove it from `docs/ops.md`
+- [x] Make "RLS-aware bus" claim true (tenant column + policy) or remove it from `docs/ops.md` — removed:
+      `docs/ops.md` now says the bus is not tenant-isolated at the database layer. Adding tenant isolation to the bus is still future work.
 - [ ] Split unrelated dep bumps (rumqttc, hmac, wasmtime) out of the bus commit; confirm TLS via
       `cargo tree -i rustls`
 

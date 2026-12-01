@@ -7,9 +7,9 @@
 //! redeemable credit are kept in exact [`rust_decimal::Decimal`] / [`Money<Usd>`] — never
 //! `f64`.
 
+use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use parking_lot::Mutex;
 use tpt_erp_primitives::{Id, Money, Usd};
 
 use crate::txn::PosCustomer;

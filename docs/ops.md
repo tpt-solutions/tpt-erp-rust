@@ -27,7 +27,8 @@ This brings up:
 - **Postgres** with Row-Level Security (see `tpt-erp-tenant::rls`). Tenant isolation is
   enforced at the database engine, not just in app code.
 - The **event bus and background jobs** run on Postgres (`tpt_bus_messages` table, managed by
-  `tpt-erp-bus`'s `postgres` feature), so they share Postgres backups and RLS-aware ops.
+  `tpt-erp-bus`'s `postgres` feature), so they share Postgres backups. The bus table has no tenant
+  column and no RLS policy yet, so bus messages are **not** tenant-isolated at the database layer.
 - **Redis/Dragonfly** for tenant-scoped sessions and CQRS read-model caching.
 
 ## Deploy an application server

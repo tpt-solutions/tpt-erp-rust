@@ -29,11 +29,11 @@ chrono = { workspace = true }
 axum = { workspace = true }
 futures = "0.3"
 rayon = { workspace = true }
-rumqttc = { workspace = true, optional = true }
+tpt-erp-mqtt = { workspace = true, optional = true }
 
 [features]
-# Optional MQTT ingress bridging rumqttc into the transport-agnostic GPS pipeline.
-mqtt = ["dep:rumqttc"]
+# Optional MQTT ingress bridging tpt-erp-mqtt into the transport-agnostic GPS pipeline.
+mqtt = ["dep:tpt-erp-mqtt"]
 
 [dev-dependencies]
 uuid = { workspace = true }

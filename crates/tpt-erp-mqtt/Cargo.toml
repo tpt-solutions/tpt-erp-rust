@@ -1,0 +1,34 @@
+[package]
+name = "tpt-erp-mqtt"
+description = "Minimal async MQTT 3.1.1 client for TPT ERP ingestion (subscribe, QoS 0/1 publish, keep-alive), built on the MIT/Apache mqtt-protocol codec."
+readme = "README.md"
+keywords = ["erp", "mqtt", "iot", "telemetry"]
+categories = ["network-programming", "web-programming"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# TLS through tpt-crypto-rustls (pure Rust, no ring/aws-lc). Unaudited; see the README.
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:tpt-crypto-rustls"]
+
+[dependencies]
+mqtt-protocol = "0.12"
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "logging"], optional = true }
+webpki-roots = { version = "1", optional = true }
+tpt-crypto-rustls = { git = "https://github.com/tpt-solutions/tpt-crypto-rustls", rev = "e30657b23a8b01d5b00c508d1c44927b31b9cf77", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt", "macros"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"] }
+
+[lints]
+workspace = true

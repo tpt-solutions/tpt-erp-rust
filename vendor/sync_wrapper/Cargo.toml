@@ -1,0 +1,10 @@
+[package]
+name = "sync_wrapper"
+version = "1.0.2"
+edition = "2021"
+description = "Wrapper that makes any value Sync by exposing only exclusive access to it (TPT clean-room replacement, MIT/Apache-2.0)."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tpt-solutions/tpt-erp-rust"
+publish = false
+
+[dependencies]

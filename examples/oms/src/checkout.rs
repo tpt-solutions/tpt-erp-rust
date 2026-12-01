@@ -308,17 +308,24 @@ mod tests {
         let tasks: Vec<_> = (0..200)
             .map(|_| {
                 let app = app.clone();
-                tokio::spawn(async move { app.checkout(vec![line(sku, 1, 10)]).await.is_ok() })
+                tokio::spawn(async move { app.checkout(vec![line(sku, 1, 10)]).await })
             })
             .collect();
-        let mut ok = 0;
+        // `checkout` returns `Ok` for backordered orders too, so count units actually sold
+        // (shipped orders) rather than successful calls.
+        let mut sold = 0usize;
+        let mut backordered_units = 0u32;
         for t in tasks {
-            if t.await.unwrap() {
-                ok += 1;
+            let out = t.await.unwrap().expect("checkout ok");
+            if out.status == OrderStatus::Shipped {
+                sold += 1;
             }
+            backordered_units += out.backorders.iter().map(|b| b.qty).sum::<u32>();
         }
         // Exactly the available stock was sold; no unit was allocated twice.
-        assert_eq!(ok, stock as usize);
+        assert_eq!(sold, stock as usize);
+        assert_eq!(backordered_units as usize, 200 - stock as usize);
         assert_eq!(app.reservation.available(sku), 0);
+        assert_eq!(app.reservation.on_hand(sku), stock);
     }
 }

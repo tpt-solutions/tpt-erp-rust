@@ -1,10 +1,10 @@
 [package]
 name = "tpt-erp-wasm"
 readme = "README.md"
-keywords = ["erp", "webassembly", "wasm", "wasmtime", "plugins"]
+keywords = ["erp", "webassembly", "wasm", "wasmi", "plugins"]
 categories = ["wasm", "development-tools"]
 
-description = "Safe WebAssembly plugin runtime for TPT ERP using wasmtime (WIT-based, computation-only, fuel/memory limited, hot-swappable)."
+description = "Safe WebAssembly plugin runtime for TPT ERP using wasmi (core-module ABI, computation-only, fuel/memory limited, hot-swappable)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,19 +15,13 @@ rust-version.workspace = true
 [dependencies]
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
-wasmtime = { version = "51", default-features = false, features = [
-    "runtime",
-    "cranelift",
-    "component-model",
-    "gc-null",
-    "wat",
-] }
+wasmi = "2.0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tpt-erp-ledger = { workspace = true }
 tpt-erp-primitives = { workspace = true }
 tpt-erp-tenant = { workspace = true }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 rand = { workspace = true }
 
 [dev-dependencies]

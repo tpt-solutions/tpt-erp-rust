@@ -69,6 +69,50 @@ where
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Build the stored form of `event` at the next sequence, without recording it. Pairs
+    /// with [`Self::commit`]: a durable backend writes the prepared event first and records
+    /// it here only once the write has succeeded.
+    pub(crate) fn prepare(&self, event: Event<A>) -> StoredEvent<A> {
+        let sequence = self.versions.get(&event.aggregate_id).copied().unwrap_or(0) + 1;
+        StoredEvent {
+            aggregate_id: event.aggregate_id,
+            sequence,
+            event_type: event.event_type,
+            payload: event.payload,
+            occurred_at: Utc::now(),
+        }
+    }
+
+    /// Like [`Self::prepare`], but refuses with `Conflict` unless `expected` is the next
+    /// sequence for the aggregate.
+    pub(crate) fn prepare_versioned(
+        &self,
+        event: Event<A>,
+        expected: u64,
+    ) -> Result<StoredEvent<A>, EventStoreError> {
+        let current = self.versions.get(&event.aggregate_id).copied().unwrap_or(0);
+        if expected != current + 1 {
+            return Err(EventStoreError::Conflict { expected, current });
+        }
+        Ok(self.prepare(event))
+    }
+
+    /// Record a prepared event, keeping its sequence and `occurred_at` exactly as given.
+    /// Refused with `Conflict` if the aggregate has moved past `stored.sequence - 1` since
+    /// the event was prepared.
+    pub(crate) fn commit(&mut self, stored: StoredEvent<A>) -> Result<(), EventStoreError> {
+        let current = self.versions.get(&stored.aggregate_id).copied().unwrap_or(0);
+        if stored.sequence != current + 1 {
+            return Err(EventStoreError::Conflict {
+                expected: stored.sequence,
+                current,
+            });
+        }
+        self.versions.insert(stored.aggregate_id.clone(), stored.sequence);
+        self.log.push(stored);
+        Ok(())
+    }
 }
 
 impl<A> EventStore<A> for InMemoryEventStore<A>
@@ -86,20 +130,8 @@ where
         event: Event<A>,
         expected: u64,
     ) -> Result<StoredEvent<A>, EventStoreError> {
-        let current = self.versions.get(&event.aggregate_id).copied().unwrap_or(0);
-        if expected != current + 1 {
-            return Err(EventStoreError::Conflict { expected, current });
-        }
-        let sequence = current + 1;
-        let stored = StoredEvent {
-            aggregate_id: event.aggregate_id.clone(),
-            sequence,
-            event_type: event.event_type,
-            payload: event.payload,
-            occurred_at: Utc::now(),
-        };
-        self.versions.insert(event.aggregate_id, sequence);
-        self.log.push(stored.clone());
+        let stored = self.prepare_versioned(event, expected)?;
+        self.commit(stored.clone())?;
         Ok(stored)
     }
 
@@ -123,6 +155,23 @@ where
 mod tests {
     use super::*;
     use crate::double_entry::{Account, AccountId};
+
+    #[test]
+    fn commit_refuses_a_prepared_event_that_went_stale() {
+        let mut store: InMemoryEventStore<AccountId> = InMemoryEventStore::default();
+        let a = AccountId::new();
+        let first = store.prepare(Event::new(a, "Created", &"x").unwrap());
+        let second = store.prepare(Event::new(a, "Updated", &"y").unwrap());
+        assert_eq!(second.sequence, 1, "both were prepared against version 0");
+
+        store.commit(first).unwrap();
+        assert!(matches!(
+            store.commit(second),
+            Err(EventStoreError::Conflict { expected: 1, current: 1 })
+        ));
+        assert_eq!(store.version(&a), 1);
+        assert_eq!(store.log().len(), 1);
+    }
 
     #[test]
     fn sequences_increase_per_aggregate() {

@@ -97,7 +97,7 @@ fn hot_swap_without_restart() {
 
     let _ = TptHost::new(
         Arc::new(Ctx { balance: None }),
-        wasmtime::StoreLimits::default(),
+        wasmi::StoreLimitsBuilder::new().build(),
     );
 }
 

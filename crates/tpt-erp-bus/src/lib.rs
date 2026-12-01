@@ -35,7 +35,9 @@ type AckFn = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send
 /// Callers must invoke [`Message::ack`] once the message has been successfully processed,
 /// which is what makes durable (PostgreSQL) delivery at-least-once rather than
 /// at-most-once. In-memory messages carry a no-op ack. A message that is dropped without
-/// being acked remains unacknowledged on a durable backend and will therefore be redelivered.
+/// being acked remains unacknowledged on a durable backend and is redelivered when its
+/// subscription is next opened (for example after a restart). The Postgres backend does not
+/// redeliver within a live subscription; see `postgres_impl` for the exact guarantees.
 pub struct Message {
     /// Routing subject (e.g. `orders.created`, `jobs.invoice`).
     pub subject: String,
@@ -113,6 +115,9 @@ pub enum BusError {
     /// A subscription could not be established.
     #[error("subscribe failed: {0}")]
     Subscribe(String),
+    /// A message payload exceeded the backend's size limit and was not published.
+    #[error("payload is {actual} bytes, exceeding the {limit} byte limit")]
+    PayloadTooLarge { actual: usize, limit: usize },
 }
 
 /// Pub/sub transport for domain events.

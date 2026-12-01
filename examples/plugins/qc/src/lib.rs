@@ -9,18 +9,14 @@
 //! Both run in microseconds and can be swapped per client at the edge without a
 //! server restart (see `tpt-erp-wasm`'s `PluginHandle::swap_module`).
 
-wit_bindgen::generate!({ world: "plugin" });
-
 use serde_json::Value;
 use thiserror::Error;
+use tpt_erp_plugin_sdk::export_plugin;
 
-#[global_allocator]
-static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
-
-/// Typed error for the QC/telemetry plugin's logic. The WIT `plugin` world requires the
-/// exported `run` to return `result<string, string>`, so this is converted to a `String`
-/// at the boundary (see [`Guest::run`]); using a typed error internally keeps the
-/// failure modes consistent with the rest of the codebase's `thiserror`-based handling.
+/// Typed error for the QC/telemetry plugin's logic. The exported `run` returns
+/// `Result<String, String>`, so this is converted to a `String` at the boundary (see
+/// [`run`]); using a typed error internally keeps the failure modes consistent with the
+/// rest of the codebase's `thiserror`-based handling.
 #[derive(Debug, Error)]
 pub enum QcError {
     #[error("invalid JSON input: {0}")]
@@ -31,13 +27,9 @@ pub enum QcError {
     MalformedTelemetry,
 }
 
-struct Component;
-
-impl Guest for Component {
-    fn run(input: String) -> Result<String, String> {
-        let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
-        handle(&v).map_err(|e| e.to_string())
-    }
+fn run(input: String) -> Result<String, String> {
+    let v: Value = serde_json::from_str(&input).map_err(|e| e.to_string())?;
+    handle(&v).map_err(|e| e.to_string())
 }
 
 /// Pure, host-I/O-free evaluation of a single QC/telemetry request.
@@ -78,4 +70,4 @@ fn handle(v: &Value) -> Result<String, QcError> {
     }
 }
 
-export!(Component);
+export_plugin!(run);

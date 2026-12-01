@@ -18,7 +18,9 @@ async fn main() {
 
     // Fail closed: without a JWT secret the tenant comes from unauthenticated Host/header
     // hints, which anyone can forge. Require an explicit opt-in for that dev-only mode.
-    let secret_len = std::env::var("TPT_JWT_SECRET").map(|s| s.len()).unwrap_or(0);
+    let secret_len = std::env::var("TPT_JWT_SECRET")
+        .map(|s| s.len())
+        .unwrap_or(0);
     if secret_len > 0 && secret_len < tpt_erp_tenant::auth::MIN_SECRET_BYTES {
         eprintln!(
             "refusing to start: TPT_JWT_SECRET must be at least {} bytes",

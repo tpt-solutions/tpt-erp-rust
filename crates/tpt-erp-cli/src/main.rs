@@ -1,10 +1,10 @@
 //! `tpt` — the TPT ERP command-line interface.
 //!
 //! Currently exposes the `tpt plugin` family of commands for working with
-//! the WIT-based WebAssembly plugin runtime ([`tpt_erp_wasm`]):
+//! the WebAssembly plugin runtime ([`tpt_erp_wasm`]):
 //!
 //! - `tpt plugin new <name>` — scaffold a new computation-only plugin.
-//! - `tpt plugin build <path>` — compile + componentize a plugin.
+//! - `tpt plugin build <path>` — compile a plugin to a core module and check it against the plugin ABI.
 //! - `tpt plugin validate <wasm>` — confirm it satisfies the contract.
 //! - `tpt plugin run <wasm> <input>` — execute a plugin's `run`.
 //! - `tpt seed-demo` — generate sample customers/products/orders for trying the platform.

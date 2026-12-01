@@ -12,9 +12,18 @@
 use axum::Router;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-static RECORDER: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
+mod prometheus;
+
+use prometheus::Registry;
+
+static RECORDER: OnceLock<Arc<Registry>> = OnceLock::new();
+
+/// Returned by [`install_metrics`] when a different global recorder is already installed.
+#[derive(Debug, thiserror::Error)]
+#[error("a global metrics recorder is already installed")]
+pub struct InstallError;
 
 /// Install a `tracing` subscriber that reads its filter from the `RUST_LOG`
 /// environment variable (e.g. `RUST_LOG=info,tpt_erp_server=debug`). Safe to call
@@ -35,12 +44,13 @@ pub fn init_tracing() {
 ///
 /// Returns an error instead of panicking, so a host that already installed a global
 /// recorder can decide how to proceed.
-pub fn install_metrics() -> Result<(), metrics_exporter_prometheus::BuildError> {
+pub fn install_metrics() -> Result<(), InstallError> {
     if RECORDER.get().is_some() {
         return Ok(());
     }
-    let handle = metrics_exporter_prometheus::PrometheusBuilder::new().install_recorder()?;
-    let _ = RECORDER.set(handle);
+    let registry = Arc::new(Registry::default());
+    metrics::set_global_recorder(Arc::clone(&registry)).map_err(|_| InstallError)?;
+    let _ = RECORDER.set(registry);
     Ok(())
 }
 
@@ -51,7 +61,7 @@ pub fn metrics_router() -> Router {
 }
 
 async fn metrics_handler() -> Response {
-    let body = RECORDER.get().map(|h| h.render()).unwrap_or_default();
+    let body = RECORDER.get().map(|r| r.render()).unwrap_or_default();
     (
         axum::http::StatusCode::OK,
         [(

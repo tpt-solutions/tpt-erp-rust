@@ -31,7 +31,9 @@ use sqlx::{PgPool, Row};
 use crate::{AckFn, BusError, EventBus, JobQueue, Message, MessageStream};
 
 /// Advisory-lock key that serializes publishers ("tpt_bus" as bytes).
-const PUBLISH_LOCK_KEY: i64 = 0x7470_745f_6275_73;
+const PUBLISH_LOCK_KEY: i64 = i64::from_be_bytes([0x00, 0x74, 0x70, 0x74, 0x5f, 0x62, 0x75, 0x73]);
+/// Advisory-lock key that serializes startup schema setup across nodes ("tpt_ddl" as bytes).
+const SCHEMA_LOCK_KEY: i64 = i64::from_be_bytes([0x00, 0x74, 0x70, 0x74, 0x5f, 0x64, 0x64, 0x6c]);
 /// How long to wait before polling again when there is nothing new.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Back-off after a database error before the next attempt.
@@ -46,11 +48,16 @@ CREATE TABLE IF NOT EXISTS tpt_bus_messages (
     payload      BYTEA NOT NULL,
     published_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS tpt_bus_messages_subject_seq ON tpt_bus_messages (subject, seq);
 CREATE TABLE IF NOT EXISTS tpt_bus_consumers (
     name   TEXT PRIMARY KEY,
     cursor BIGINT NOT NULL DEFAULT 0
 );
 ";
+
+/// Largest payload `publish` accepts. Bigger messages are refused before a row is written, so
+/// one oversized message cannot bloat the table or the poll batches that carry it.
+pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 fn backend_err(e: impl std::fmt::Display) -> BusError {
     BusError::Backend(e.to_string())
@@ -70,10 +77,19 @@ impl PostgresBus {
 
     /// Use an existing pool and create the bus tables if they do not exist.
     pub async fn from_pool(pool: PgPool) -> Result<Self, BusError> {
-        sqlx::raw_sql(SCHEMA)
-            .execute(&pool)
+        // Serialize schema setup across processes: concurrent `CREATE ... IF NOT EXISTS` from
+        // several nodes starting at once can still race on the catalog and fail one of them.
+        let mut tx = pool.begin().await.map_err(backend_err)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SCHEMA_LOCK_KEY)
+            .execute(&mut *tx)
             .await
             .map_err(backend_err)?;
+        sqlx::raw_sql(SCHEMA)
+            .execute(&mut *tx)
+            .await
+            .map_err(backend_err)?;
+        tx.commit().await.map_err(backend_err)?;
         Ok(Self { pool })
     }
 
@@ -244,8 +260,21 @@ fn run(state: Cursor) -> MessageStream {
 #[async_trait::async_trait]
 impl EventBus for PostgresBus {
     async fn publish(&self, subject: &str, payload: &[u8]) -> Result<(), BusError> {
+        if payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(BusError::PayloadTooLarge {
+                actual: payload.len(),
+                limit: MAX_PAYLOAD_BYTES,
+            });
+        }
         let mut tx = self.pool.begin().await.map_err(backend_err)?;
         // Held until commit: publishers insert one at a time, so sequence numbers commit in order.
+        // A publisher waits at most 5 s for the global lock, so one stalled transaction cannot
+        // queue every publisher indefinitely. `SET LOCAL` is transaction-scoped, so the timeout
+        // does not leak to pooled connections.
+        sqlx::query("SET LOCAL lock_timeout = '5s'")
+            .execute(&mut *tx)
+            .await
+            .map_err(backend_err)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(PUBLISH_LOCK_KEY)
             .execute(&mut *tx)
@@ -418,5 +447,22 @@ mod tests {
         assert_eq!(m.subject, format!("jobs.{job_type}"));
         assert_eq!(m.payload, b"job-42");
         m.ack();
+    }
+
+    /// The size check runs before any connection is used, so a lazy pool that points nowhere
+    /// is enough to prove an oversized payload is refused without a write.
+    #[tokio::test]
+    async fn oversized_payload_is_refused_before_touching_the_database() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nouser:nopass@127.0.0.1:1/none")
+            .expect("lazy pool build should not connect");
+        let bus = PostgresBus { pool };
+        let too_big = vec![0u8; MAX_PAYLOAD_BYTES + 1];
+        let err = bus.publish("orders.created", &too_big).await.unwrap_err();
+        assert!(matches!(
+            err,
+            BusError::PayloadTooLarge { actual, limit }
+                if actual == MAX_PAYLOAD_BYTES + 1 && limit == MAX_PAYLOAD_BYTES
+        ));
     }
 }

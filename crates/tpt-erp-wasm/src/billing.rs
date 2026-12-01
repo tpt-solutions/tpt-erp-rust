@@ -7,8 +7,8 @@
 //! guest. [`UsageMeter`] is a lock-free-ish (mutex-guarded) accumulator shared across every
 //! plugin a tenant runs; [`BillingReport`] is the operator-facing rollup.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use tpt_erp_tenant::TenantId;
 
 /// Accumulated usage for a single tenant.
@@ -55,8 +55,12 @@ impl UsageMeter {
 
     /// A snapshot of every tenant's usage, sorted by tenant id for stable output.
     pub fn report(&self) -> BillingReport {
-        let mut rows: Vec<(TenantId, UsageRecord)> =
-            self.per_tenant.lock().iter().map(|(k, v)| (*k, *v)).collect();
+        let mut rows: Vec<(TenantId, UsageRecord)> = self
+            .per_tenant
+            .lock()
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect();
         rows.sort_by_key(|(k, _)| k.as_str().to_string());
         let total_calls = rows.iter().map(|(_, r)| r.calls).sum();
         let total_fuel = rows.iter().map(|(_, r)| r.fuel_consumed).sum();
@@ -93,8 +97,20 @@ mod tests {
         meter.record_call(a, 2_500);
         meter.record_call(b, 500);
 
-        assert_eq!(meter.for_tenant(a), UsageRecord { calls: 2, fuel_consumed: 3_500 });
-        assert_eq!(meter.for_tenant(b), UsageRecord { calls: 1, fuel_consumed: 500 });
+        assert_eq!(
+            meter.for_tenant(a),
+            UsageRecord {
+                calls: 2,
+                fuel_consumed: 3_500
+            }
+        );
+        assert_eq!(
+            meter.for_tenant(b),
+            UsageRecord {
+                calls: 1,
+                fuel_consumed: 500
+            }
+        );
         // An unseen tenant reads as zero.
         assert_eq!(meter.for_tenant(TenantId::new()), UsageRecord::default());
     }

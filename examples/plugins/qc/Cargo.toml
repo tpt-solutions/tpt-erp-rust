@@ -2,7 +2,7 @@
 name = "qc"
 description = "MES quality-control tolerance and telemetry-parsing Wasm plugin for TPT ERP (computation-only, plugin world)."
 readme = "README.md"
-keywords = ["erp", "wasm", "plugin", "wit", "webassembly"]
+keywords = ["erp", "wasm", "plugin", "webassembly"]
 categories = ["wasm", "development-tools"]
 version = "0.1.0"
 edition = "2021"
@@ -12,9 +12,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.36"
+tpt-erp-plugin-sdk = { path = "../../../crates/tpt-erp-plugin-sdk" }
 serde_json = "1"
 thiserror = "2"
-wee_alloc = "0.4"
 
 [workspace]

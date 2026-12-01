@@ -5,29 +5,45 @@
 
 `tpt-erp-wasm` lets operators extend the ERP with custom business logic (pricing,
 routing, QC, …) **without forking the core and without trusting the plugin**. A
-plugin is a WebAssembly *component* compiled against the `wit/erp.wit` contract;
-the host runs it under three independent safety barriers.
+plugin is a plain WebAssembly *core module* built with the
+[`tpt-erp-plugin-sdk`](../tpt-erp-plugin-sdk/README.md) crate. The runtime is built
+on [wasmi](https://github.com/wasmi-labs/wasmi) (MIT/Apache-2.0), so the whole
+dependency tree is MIT-compatible.
 
 ## Safety model
 
-1. **Computation-only.** The `plugin` world imports only `erp`, never `wasi:*`.
-   A guest has no file, socket, clock, or random access — it can only *compute*.
-   Any component importing something we did not wire (e.g. `wasi:*`) fails to
-   instantiate.
-2. **Resource limits.** Every `run` call gets a fresh fuel budget (default 100M
-   instructions) and a hard memory ceiling (default 32 MiB). A runaway loop is cut
-   off deterministically via `RuntimeError::ResourceExhausted`. An optional
-   wall-clock epoch watchdog (default 500 ms) provides a second barrier.
+1. **Computation-only.** A module may import only `erp::call`. Any other import
+   (including `wasi_*`) is refused when the plugin is loaded, so a guest has no file,
+   socket, clock, or random access — it can only *compute*.
+2. **Resource limits.** Every `run` call gets a fresh store with a fuel budget
+   (default 100M instructions) and a hard memory ceiling (default 32 MiB). A runaway
+   loop is cut off deterministically via `RuntimeError::ResourceExhausted`. There is no
+   wall-clock watchdog: wasmi cannot preempt a running guest, so fuel is the only
+   interruption mechanism.
 3. **Hot-swap.** `PluginHandle::swap_module` replaces the running code at runtime,
-   preserving the plugin name and host context. In-flight callers finish on the
-   old code; new calls use the new component. No host restart.
+   preserving the plugin name, tenant and host context. The next call uses the new
+   module; no host restart.
+
+## Plugin ABI
+
+The host and guest exchange JSON over linear memory. The guest must export:
+
+- `memory`: its linear memory.
+- `alloc(size: i32) -> i32`: returns a pointer to `size` writable bytes.
+- `run(ptr: i32, len: i32) -> i32`: receives the UTF-8 JSON input at `ptr`/`len` and
+  returns a pointer to an envelope `[tag: u8][len: u32 LE][payload]`. Tag `0` is the
+  output; tag `1` is an application error message.
+
+The guest may import only `erp::call(req_ptr: i32, req_len: i32) -> i64`, which
+answers a JSON request (`account_balance`, `stock_level`, `current_tenant`) and
+returns a packed `(ptr << 32) | len` pointing at the JSON response. The
+`tpt-erp-plugin-sdk` crate implements all of this on the guest side.
 
 ## Host / guest contract
 
-The host exposes a **read-only** view of ERP data through the `erp` interface
-(`get_account_balance`, `get_stock_level`, `current_tenant`). Plugins never get a
-mutable handle, raw DB access, or WASI. A missing entity is reported to the guest
-as a contract `Error` (not a trap).
+The host exposes a **read-only** view of ERP data through `erp::call`. Plugins never
+get a mutable handle, raw DB access, or WASI. A missing entity is reported to the guest
+as a `not-found` error response, not a trap.
 
 The embedding app implements [`HostContext`] — how ERP data is read
 (in-memory projection, Postgres read-model, gRPC, …) is entirely up to you.
@@ -45,16 +61,17 @@ impl HostContext for Ctx {
 
 let wasm = std::fs::read("plugin.wasm")?;
 let runtime = PluginRuntime::new(RuntimeConfig::default())?;
-let mut plugin = runtime.load("pricing", &wasm, Box::new(Ctx))?;
-let out = plugin.run(r#"{"sku":"A-1"}"#)?;
+let mut plugin = runtime.load("pricing", tenant, &wasm, Box::new(Ctx))?;
+let out = plugin.run(r#"{"account":"A-1"}"#)?;
 println!("{out}");
 ```
 
 ## Invalid plugins are rejected, never crash the host
 
-- A component importing an unprovided host function → `RuntimeError::InvalidPlugin`.
-- A plain core wasm module (not a component) → `RuntimeError::InvalidPlugin`.
-- A component with the wrong `run` signature → `RuntimeError::InvalidPlugin`.
+- A module importing anything other than `erp::call` → `RuntimeError::InvalidPlugin`.
+- A module missing `memory`, `alloc` or `run`, or with the wrong signature for them →
+  `RuntimeError::InvalidPlugin`.
+- A module that does not compile → `RuntimeError::InvalidPlugin`.
 
 In all cases the host stays alive and can load the next plugin.
 
@@ -65,14 +82,13 @@ Use the `tpt` CLI (`tpt-erp-cli`) to scaffold, build, validate, and run plugins:
 ```sh
 tpt plugin new myprice
 tpt plugin build myprice
-tpt plugin run myprice.wasm '{"sku":"A-1"}' --data host.json
+tpt plugin run myprice/myprice.wasm '{"sku":"A-1"}' --data host.json
 ```
 
 ## Status
 
 Early development (0.1.0). The runtime, host bindings, and safety guarantees are
-implemented and tested on the `wasmtime` component model. APIs may change between
-releases.
+implemented and tested on wasmi. APIs may change between releases.
 
 ## License
 

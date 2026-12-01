@@ -2,15 +2,16 @@
 //!
 //! The [`EventStore`] trait hands out borrowed `StoredEvent`s (`stream`/`log`), so a
 //! pure-DB backend would have nowhere to borrow from. [`PostgresEventStore`] therefore
-//! keeps an in-memory mirror (authoritative for conflict checks and the borrow-based
-//! read API) that is *durably* mirrored to Postgres on every append, and hydrated from
-//! the `events` table on startup via [`PostgresEventStore::load`]. Swap it in for
-//! [`InMemoryEventStore`] without touching any caller that only depends on the `EventStore`
-//! trait.
+//! keeps an in-memory cache (used for the borrow-based read API) that is *durably* written
+//! to Postgres on every append, and hydrated from the `events` table on startup via
+//! [`PostgresEventStore::load`]. Swap it in for [`InMemoryEventStore`] without touching any
+//! caller that only depends on the `EventStore` trait.
 //!
-//! Unlike a fire-and-forget mirror, every append waits for its Postgres write (or
-//! surfaces the error). A DB outage or constraint violation therefore fails loudly
-//! instead of silently and permanently dropping a posted financial transaction.
+//! Write order: the database is written first, and the cache is updated only after the
+//! write succeeds. A refused write (for example a sequence conflict from another writer)
+//! therefore leaves the in-memory log unchanged. Every append waits for its Postgres write
+//! or surfaces the error, so a DB outage or constraint violation never silently drops a
+//! posted financial transaction.
 //!
 //! With the `outbox` feature and [`PostgresEventStore::with_outbox`], each event's outbox row
 //! is written in the same transaction as its `events` row.
@@ -34,17 +35,26 @@ impl From<sqlx::Error> for EventStoreError {
     }
 }
 
-/// An [`EventStore`] mirrored to Postgres.
+/// A store-level fault that is not a driver error: a corrupt event log, or a helper thread
+/// that panicked.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct StoreFault(String);
+
+fn fault(message: impl Into<String>) -> EventStoreError {
+    EventStoreError::Backend(Box::new(StoreFault(message.into())))
+}
+
+/// An [`EventStore`] backed by Postgres, with an in-memory cache.
 pub struct PostgresEventStore<A> {
     pool: PgPool,
     cache: InMemoryEventStore<A>,
-    /// A handle to the driving runtime, captured at construction. Used to drive the
-    /// durable write to completion from the synchronous trait methods without deadlocking
-    /// the calling async runtime.
+    /// A handle to the driving runtime, captured at construction. Durable writes are driven
+    /// on it from the synchronous trait methods (see [`Self::run_durable`]).
     rt: Option<Handle>,
-    /// Count of in-memory appends whose Postgres write failed. Non-zero signals
-    /// potential divergence between the in-memory log and Postgres; surface in health
-    /// checks.
+    /// Count of appends whose Postgres write failed. Each one was NOT recorded in the cache,
+    /// so a non-zero value means some events the caller was handed never became durable.
+    /// Surface it in health checks.
     durability_failures: Arc<AtomicU64>,
     /// When set, every append also writes an outbox row in the same transaction as its
     /// `events` row (see [`PostgresEventStore::with_outbox`]).
@@ -59,7 +69,7 @@ where
     <A as std::str::FromStr>::Err: std::fmt::Display,
 {
     /// Create a store over an existing Postgres pool. Call [`PostgresEventStore::load`]
-    /// afterwards to hydrate the in-memory mirror from the `events` table.
+    /// afterwards to hydrate the cache from the `events` table.
     pub fn new(pool: PgPool) -> Self {
         let rt = Handle::try_current().ok();
         Self {
@@ -84,9 +94,8 @@ where
         self
     }
 
-    /// Number of appends whose durable Postgres write failed after the in-memory append
-    /// succeeded. A non-zero value indicates the in-memory log and Postgres may have
-    /// diverged and should be flagged in a health check.
+    /// Number of appends whose Postgres write failed. Those events were not recorded in the
+    /// cache either. A non-zero value should be flagged in a health check.
     pub fn durability_failures(&self) -> u64 {
         self.durability_failures.load(Ordering::SeqCst)
     }
@@ -116,31 +125,46 @@ where
         Ok(())
     }
 
-    /// Hydrate the in-memory mirror from Postgres (used on startup / after reconnect).
+    /// Hydrate the cache from Postgres (used on startup / after reconnect). Each row keeps
+    /// its stored `sequence` and `occurred_at`. Rows are validated as they are loaded: an
+    /// unparseable aggregate id, a negative sequence, or a gap in an aggregate's sequence
+    /// fails the load instead of being skipped. If `load` returns an error the store may be
+    /// partly hydrated, so discard it rather than keep using it.
     pub async fn load(&mut self) -> Result<(), EventStoreError> {
         let rows = sqlx::query_as::<_, (String, i64, String, serde_json::Value, DateTime<Utc>)>(
-            "SELECT aggregate_id, sequence, event_type, payload, occurred_at FROM events ORDER BY sequence ASC",
+            "SELECT aggregate_id, sequence, event_type, payload, occurred_at FROM events \
+             ORDER BY occurred_at ASC, aggregate_id ASC, sequence ASC",
         )
         .fetch_all(&self.pool)
         .await?;
-        for (aid_str, _seq, event_type, payload, _occurred_at) in rows {
-            let aggregate_id = match A::from_str(&aid_str) {
-                Ok(a) => a,
-                Err(_) => continue,
-            };
-            // Replay in `sequence` order so the in-memory mirror re-derives the same
-            // sequence numbers the database assigned.
-            self.cache.append(Event {
+        for (aid_str, seq, event_type, payload, occurred_at) in rows {
+            let aggregate_id = A::from_str(&aid_str).map_err(|e| {
+                fault(format!(
+                    "events row has an unparseable aggregate id {aid_str:?}: {e}"
+                ))
+            })?;
+            let sequence = u64::try_from(seq)
+                .map_err(|_| fault(format!("aggregate {aid_str:?} has a negative sequence {seq}")))?;
+            let expected = self.cache.version(&aggregate_id) + 1;
+            if sequence != expected {
+                return Err(fault(format!(
+                    "aggregate {aid_str:?} is not contiguous: expected sequence {expected}, found {sequence}"
+                )));
+            }
+            self.cache.commit(StoredEvent {
                 aggregate_id,
+                sequence,
                 event_type,
                 payload,
-            });
+                occurred_at,
+            })?;
         }
         Ok(())
     }
 
-    /// Durable write of one appended event: its `events` row, plus its outbox row when an
+    /// Durable write of one prepared event: its `events` row, plus its outbox row when an
     /// outbox is attached. Both run in one transaction, so they commit or roll back together.
+    /// A duplicate `(aggregate_id, sequence)` is reported as [`EventStoreError::Conflict`].
     ///
     /// The returned future owns its data (a cloned pool handle plus copied fields), so it is
     /// `'static` and can be driven from a synchronous context via [`Self::run_durable`].
@@ -169,17 +193,32 @@ where
         };
         Ok(async move {
             let mut tx = pool.begin().await?;
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO events (aggregate_id, sequence, event_type, payload, occurred_at) \
-                 VALUES ($1, $2, $3, $4, $5)",
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (aggregate_id, sequence) DO NOTHING",
             )
-            .bind(aggregate_id)
+            .bind(aggregate_id.clone())
             .bind(sequence)
             .bind(event_type)
             .bind(payload)
             .bind(occurred_at)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+            if inserted == 0 {
+                // Another writer already holds this sequence. Report what is actually stored;
+                // dropping the transaction rolls it back.
+                let (current,): (i64,) = sqlx::query_as(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE aggregate_id = $1",
+                )
+                .bind(aggregate_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                return Err(EventStoreError::Conflict {
+                    expected: sequence as u64,
+                    current: current as u64,
+                });
+            }
             #[cfg(feature = "outbox")]
             if let Some((subject, message)) = outbox_message {
                 crate::outbox::stage_in_tx(&mut tx, &subject, &message)
@@ -191,56 +230,76 @@ where
         })
     }
 
-    /// Drive `fut` to completion from a synchronous context without deadlocking the
-    /// calling async runtime: when we're already inside a runtime we park this task on a
-    /// blocking thread (via `block_in_place`) and `block_on` the future there — which is
-    /// allowed outside an async task — otherwise we spin up a temporary single-threaded
-    /// runtime.
+    /// Drive `fut` to completion from a synchronous context. It runs on a helper thread that
+    /// blocks on the captured runtime handle, so it works on both multi-thread and
+    /// current-thread runtimes (`block_in_place` panics on a current-thread runtime). The
+    /// pool's connections belong to the original runtime, so the future must not run on a
+    /// fresh one. A store built outside any runtime falls back to a temporary runtime.
     fn run_durable<F>(&self, fut: F) -> Result<F::Output, EventStoreError>
     where
         F: std::future::Future + Send + 'static,
-        F::Output: Send,
+        F::Output: Send + 'static,
     {
-        match &self.rt {
-            Some(handle) => Ok(tokio::task::block_in_place(|| handle.block_on(fut))),
-            None => Ok(tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| EventStoreError::Backend(Box::new(e)))?
-                .block_on(fut)),
+        let rt = self.rt.clone();
+        let joined = std::thread::spawn(move || -> std::io::Result<F::Output> {
+            match rt {
+                Some(handle) => Ok(handle.block_on(fut)),
+                None => Ok(tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(fut)),
+            }
+        })
+        .join();
+        match joined {
+            Ok(Ok(out)) => Ok(out),
+            Ok(Err(e)) => Err(EventStoreError::Backend(Box::new(e))),
+            Err(_) => Err(fault("durable write thread panicked")),
         }
     }
 
-    /// Durable async append. Awaits the Postgres write; a write failure is logged (via
-    /// `tracing`) and counted so it is never silent, but the already-committed in-memory
-    /// event is still returned (see [`PostgresEventStore::durability_failures`]).
+    /// Log and count a failed write. The event was not recorded in the cache.
+    fn record_failure(&self, stored: &StoredEvent<A>, err: &EventStoreError) {
+        error!(
+            aggregate_id = %stored.aggregate_id,
+            sequence = stored.sequence,
+            error = %err,
+            "Postgres event write failed; event not recorded"
+        );
+        self.durability_failures.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Durable async append. The event is written to Postgres first and recorded in the cache
+    /// only once the write succeeds. The function cannot return an error, so a failed write is
+    /// logged and counted (see [`PostgresEventStore::durability_failures`]). The returned
+    /// event is then not in the log, so check the counter when durability matters.
     pub async fn append_async(&mut self, event: Event<A>) -> StoredEvent<A> {
-        let stored = self.cache.append(event);
+        let stored = self.cache.prepare(event);
         let result = match self.persist(&stored) {
             Ok(fut) => fut.await,
             Err(e) => Err(e),
         };
-        if let Err(e) = result {
-            error!(
-                aggregate_id = %stored.aggregate_id,
-                sequence = stored.sequence,
-                error = %e,
-                "Postgres event write failed"
-            );
-            self.durability_failures.fetch_add(1, Ordering::SeqCst);
+        match result {
+            Ok(()) => {
+                if let Err(e) = self.cache.commit(stored.clone()) {
+                    self.record_failure(&stored, &e);
+                }
+            }
+            Err(e) => self.record_failure(&stored, &e),
         }
         stored
     }
 
-    /// Durable async versioned append. The Postgres write is awaited and its error is
-    /// surfaced directly, so a failed write never silently loses the event.
+    /// Durable async versioned append. The write is awaited before the cache changes, and any
+    /// error (including a sequence conflict) is returned, so nothing is lost silently.
     pub async fn append_versioned_async(
         &mut self,
         event: Event<A>,
         expected: u64,
     ) -> Result<StoredEvent<A>, EventStoreError> {
-        let stored = self.cache.append_versioned(event, expected)?;
+        let stored = self.cache.prepare_versioned(event, expected)?;
         self.persist(&stored)?.await?;
+        self.cache.commit(stored.clone())?;
         Ok(stored)
     }
 }
@@ -251,21 +310,18 @@ where
     <A as std::str::FromStr>::Err: std::fmt::Display,
 {
     fn append(&mut self, event: Event<A>) -> StoredEvent<A> {
-        let stored = self.cache.append(event);
-        let result = self
+        let stored = self.cache.prepare(event);
+        let outcome = self
             .persist(&stored)
-            .and_then(|fut| self.run_durable(fut));
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) | Err(e) => {
-                error!(
-                    aggregate_id = %stored.aggregate_id,
-                    sequence = stored.sequence,
-                    error = %e,
-                    "Postgres event write failed"
-                );
-                self.durability_failures.fetch_add(1, Ordering::SeqCst);
+            .and_then(|fut| self.run_durable(fut))
+            .and_then(|written| written);
+        match outcome {
+            Ok(()) => {
+                if let Err(e) = self.cache.commit(stored.clone()) {
+                    self.record_failure(&stored, &e);
+                }
             }
+            Err(e) => self.record_failure(&stored, &e),
         }
         stored
     }
@@ -275,9 +331,10 @@ where
         event: Event<A>,
         expected: u64,
     ) -> Result<StoredEvent<A>, EventStoreError> {
-        let stored = self.cache.append_versioned(event, expected)?;
+        let stored = self.cache.prepare_versioned(event, expected)?;
         let fut = self.persist(&stored)?;
         self.run_durable(fut)??;
+        self.cache.commit(stored.clone())?;
         Ok(stored)
     }
 
