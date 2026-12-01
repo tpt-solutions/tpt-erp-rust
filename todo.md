@@ -516,7 +516,7 @@
       mismatch (400). `quickstart` and `oms` now add an explicit, DEMO-ONLY anonymous principal.
       Tests: `missing_principal_is_unauthorized`, `replace_rejects_mismatched_body_id`.
       Still open: optimistic concurrency on update (needs a version column).
-- [ ] Actually stamp `created_at/updated_at/by` audit fields in the repository layer
+- [x] Actually stamp `created_at/updated_at/by` audit fields — done in the generated `TptApi` handlers via `EntityTable::stamp_audit` (server-set on create; replace keeps stored `created_*`). Test `audit_fields_are_server_stamped`. Caveat: replace reads then writes without a version check, so a concurrent update can race; closes with the optimistic-concurrency item.
 
 ### WS2 — Money & ledger correctness
 - [x] `Money::allocate`: negatives allocated by magnitude and re-signed; sub-minor amounts
@@ -535,8 +535,10 @@
       Still open: `DoubleEntry::debits()/credits()` helpers still use panicking `+`.
 - [ ] `PostgresEventStore`: write DB first (`ON CONFLICT` → `Conflict`), then update cache; fix
       `load` ordering/`occurred_at`, fail loudly on unparseable rows, avoid `block_in_place` panic
-- [ ] Outbox: stage in `append_versioned*` too, in the same transaction as the event insert;
-      `FOR UPDATE SKIP LOCKED` in `fetch_pending`; prune delivered rows; never send empty payload
+- [x] Outbox: stage in `append_versioned*` too, in the same transaction as the event insert;
+      `FOR UPDATE SKIP LOCKED` in `fetch_pending` (claims with a 30 s lease); prune delivered rows;
+      never send empty payload. Unit tests pass (26/26); `tests/outbox_postgres.rs` type-checks but
+      has NOT run against a live Postgres yet (needs `TPT_TEST_POSTGRES_URL`).
 - [x] Anomaly detector: signature normalizes `Decimal` (`50` and `50.00` match, test
       `duplicate_detected_across_decimal_representations`); reported amount is the exact checked total, not
       `as i64`. Still open: bound the `seen`/`anomalies` collections.
@@ -592,7 +594,7 @@
 ### WS6 — Stale docs after NATS→Postgres swap
 - [x] Remove NATS from README.md and `docs/architecture.md` (verified: no NATS references outside history)
 - [x] `.env.example`: NATS vars removed; `TPT_DATABASE_URL`/`TPT_CACHE_URL` marked RESERVED
-- [ ] Fix `examples/flow/src/lib.rs:14-15` (references nonexistent `nats` feature)
+- [x] Fix `examples/flow/src/lib.rs:14-15` (references nonexistent `nats` feature) — verified: the doc now points at the `postgres` feature on `tpt-erp-bus`, which exists
 - [x] Stale `async-nats`/`nkeys`/`nuid` exceptions: none remain in `deny.toml` (verified by grep)
 - [x] CHANGELOG: breaking `nats` → `postgres` feature rename is recorded
 - [x] Decided: the reference server does NOT read `TPT_DATABASE_URL`/`TPT_CACHE_URL`; they are removed
