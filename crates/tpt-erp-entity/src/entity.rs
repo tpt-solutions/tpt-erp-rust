@@ -54,6 +54,18 @@ pub trait EntityTable: Sized {
 
     /// Extract the primary key from an instance.
     fn id(&self) -> Self::Id;
+
+    /// Server-side audit stamping, run by the generated API handlers before a
+    /// write. `previous` is `None` on create and the stored row on replace, so an
+    /// implementation can keep the original `created_*` values. The derive overrides
+    /// this when the struct carries audit columns; the default does nothing.
+    fn stamp_audit(
+        &mut self,
+        _now: crate::audit::Timestamp,
+        _by: Option<&str>,
+        _previous: Option<&Self>,
+    ) {
+    }
 }
 
 /// Marker bound for the generated per-entity filter struct.

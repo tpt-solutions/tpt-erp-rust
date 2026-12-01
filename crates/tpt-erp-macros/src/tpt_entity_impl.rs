@@ -442,6 +442,41 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
         quote! {}
     };
 
+    // Override of `EntityTable::stamp_audit`, only when the struct has all four
+    // audit columns. On create (`previous` is None) every stamp is set; on replace
+    // the stored `created_*` values are kept and only `updated_*` move forward.
+    let stamp_audit_fn = if let (Some(ca), Some(ua), Some(cb), Some(ub)) = (
+        audit_created_at,
+        audit_updated_at,
+        audit_created_by,
+        audit_updated_by,
+    ) {
+        quote! {
+            fn stamp_audit(
+                &mut self,
+                now: ::tpt_erp_entity::audit::Timestamp,
+                by: ::core::option::Option<&str>,
+                previous: ::core::option::Option<&Self>,
+            ) {
+                let by = by.map(::std::string::String::from);
+                match previous {
+                    ::core::option::Option::None => {
+                        self.#ca = now;
+                        self.#cb = by.clone();
+                    }
+                    ::core::option::Option::Some(prev) => {
+                        self.#ca = prev.#ca;
+                        self.#cb = prev.#cb.clone();
+                    }
+                }
+                self.#ua = now;
+                self.#ub = by;
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     let expanded = quote! {
         impl ::tpt_erp_entity::EntityTable for #entity {
             fn table_name() -> &'static str { #table }
@@ -449,6 +484,7 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             type Id = #id_ty;
             type Filter = #filter_name;
             fn id(&self) -> Self::Id { self.#id_ident }
+            #stamp_audit_fn
         }
 
         impl ::tpt_erp_entity::Validatable for #entity {

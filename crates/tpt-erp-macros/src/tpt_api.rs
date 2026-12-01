@@ -231,7 +231,15 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             let principal = #require_principal(principal)?;
             A::authorize(::tpt_erp_entity::Operation::Create, &principal)
                 .map_err(|_| #error_name::Forbidden)?;
-            let created = state.0.repo.create(body.0).await.map_err(#error_name::from)?;
+            let mut entity = body.0;
+            // Server-set audit fields: never trust client-supplied created_*/updated_*.
+            ::tpt_erp_entity::EntityTable::stamp_audit(
+                &mut entity,
+                ::tpt_erp_entity::audit::now(),
+                principal.subject.as_deref(),
+                ::core::option::Option::None,
+            );
+            let created = state.0.repo.create(entity).await.map_err(#error_name::from)?;
             ::core::result::Result::Ok((::axum::http::StatusCode::CREATED, ::axum::Json(created)))
         }
 
@@ -255,7 +263,19 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                     "path id does not match body id".to_string(),
                 ));
             }
-            match state.0.repo.replace(id.0, body.0).await.map_err(#error_name::from)? {
+            // Keep the stored created_* values; only updated_* move on replace.
+            let previous = match state.0.repo.get(id.0).await.map_err(#error_name::from)? {
+                ::core::option::Option::Some(p) => p,
+                ::core::option::Option::None => return ::core::result::Result::Err(#error_name::NotFound),
+            };
+            let mut entity = body.0;
+            ::tpt_erp_entity::EntityTable::stamp_audit(
+                &mut entity,
+                ::tpt_erp_entity::audit::now(),
+                principal.subject.as_deref(),
+                ::core::option::Option::Some(&previous),
+            );
+            match state.0.repo.replace(id.0, entity).await.map_err(#error_name::from)? {
                 ::core::option::Option::Some(e) => ::core::result::Result::Ok(::axum::Json(e)),
                 ::core::option::Option::None => ::core::result::Result::Err(#error_name::NotFound),
             }

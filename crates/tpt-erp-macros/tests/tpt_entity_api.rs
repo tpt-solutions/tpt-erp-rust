@@ -271,3 +271,41 @@ async fn custom_policy_honours_upstream_principal() {
     .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
+
+/// Audit columns are server-stamped: a client cannot forge `created_*` on create,
+/// a replace keeps the stored creator and creation time, and `updated_*` reflects
+/// the principal performing the write.
+#[tokio::test]
+async fn audit_fields_are_server_stamped() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(|req, next| {
+        inject_principal(vec![], req, next)
+    }));
+    let id = Id::<Product>::new();
+    let forged = DateTime::<Utc>::from_timestamp(0, 0).unwrap();
+
+    // Create with forged audit values; the server must overwrite them.
+    let mut body = sample(id, "Widget", forged);
+    body["created_by"] = json!("mallory");
+    let r = request(&app, "POST", "/products", Some(body)).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let created: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(created["created_by"], "u1");
+    assert_eq!(created["updated_by"], "u1");
+    assert_ne!(created["created_at"], json!(forged));
+    assert_ne!(created["updated_at"], json!(forged));
+    let created_at = created["created_at"].clone();
+
+    // Replace with a forged creator and creation time; the stored originals must win.
+    let mut update = sample(id, "Widget v2", forged);
+    update["created_by"] = json!("mallory");
+    let r = request(&app, "PUT", &format!("/products/{id}"), Some(update)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let updated: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(updated["created_by"], "u1");
+    assert_eq!(updated["created_at"], created_at);
+    assert_eq!(updated["updated_by"], "u1");
+    assert_ne!(updated["updated_at"], json!(forged));
+}

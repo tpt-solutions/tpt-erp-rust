@@ -3,6 +3,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Timestamp type used by the audit columns.
+pub type Timestamp = DateTime<Utc>;
+
+/// The current time, for stamping audit columns. Generated code calls this so
+/// user crates do not need a direct `chrono` dependency.
+pub fn now() -> Timestamp {
+    Utc::now()
+}
+
 /// The four audit columns every tenant-scoped entity carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditFields {
