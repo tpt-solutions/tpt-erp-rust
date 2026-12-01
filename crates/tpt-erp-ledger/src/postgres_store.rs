@@ -11,6 +11,9 @@
 //! Unlike a fire-and-forget mirror, every append waits for its Postgres write (or
 //! surfaces the error). A DB outage or constraint violation therefore fails loudly
 //! instead of silently and permanently dropping a posted financial transaction.
+//!
+//! With the `outbox` feature and [`PostgresEventStore::with_outbox`], each event's outbox row
+//! is written in the same transaction as its `events` row.
 
 use std::hash::Hash;
 use std::marker::PhantomData;
@@ -24,9 +27,6 @@ use tracing::error;
 
 use crate::event::{Event, EventStoreError, StoredEvent};
 use crate::store::{EventStore, InMemoryEventStore};
-
-#[cfg(feature = "outbox")]
-use crate::outbox::Outbox;
 
 impl From<sqlx::Error> for EventStoreError {
     fn from(e: sqlx::Error) -> Self {
@@ -42,15 +42,14 @@ pub struct PostgresEventStore<A> {
     /// durable write to completion from the synchronous trait methods without deadlocking
     /// the calling async runtime.
     rt: Option<Handle>,
-    /// Count of in-memory appends whose Postgres mirror write failed. Non-zero signals
+    /// Count of in-memory appends whose Postgres write failed. Non-zero signals
     /// potential divergence between the in-memory log and Postgres; surface in health
     /// checks.
     durability_failures: Arc<AtomicU64>,
-    /// Optional outbox used to relay appended events onto the event bus with durable
-    /// at-least-once delivery (see `crate::outbox`). `None` when the store is used
-    /// without the outbox feature / wiring.
+    /// When set, every append also writes an outbox row in the same transaction as its
+    /// `events` row (see [`PostgresEventStore::with_outbox`]).
     #[cfg(feature = "outbox")]
-    outbox: Option<Arc<dyn Outbox>>,
+    outbox_enabled: bool,
     _marker: PhantomData<A>,
 }
 
@@ -69,28 +68,32 @@ where
             rt,
             durability_failures: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "outbox")]
-            outbox: None,
+            outbox_enabled: false,
             _marker: PhantomData,
         }
     }
 
-    /// Attach an [`Outbox`] so every appended event is also staged for relay onto the
-    /// event bus (see `crate::outbox`). Returns `self` for chaining.
+    /// Stage every appended event for relay onto the event bus. Each event's `ledger_outbox`
+    /// row is written in the same transaction as its `events` row, so the event and its
+    /// pending delivery commit or roll back together. The outbox table lives in the same
+    /// database; relay it with [`crate::outbox::OutboxRelay`] over a
+    /// [`crate::outbox::PostgresOutbox`] on the same pool. Returns `self` for chaining.
     #[cfg(feature = "outbox")]
-    pub fn with_outbox(mut self, outbox: Arc<dyn Outbox>) -> Self {
-        self.outbox = Some(outbox);
+    pub fn with_outbox(mut self) -> Self {
+        self.outbox_enabled = true;
         self
     }
 
-    /// Number of appends whose durable Postgres mirror write failed after the in-memory
-    /// append succeeded. A non-zero value indicates the in-memory log and Postgres may
-    /// have diverged and should be flagged in a health check.
+    /// Number of appends whose durable Postgres write failed after the in-memory append
+    /// succeeded. A non-zero value indicates the in-memory log and Postgres may have
+    /// diverged and should be flagged in a health check.
     pub fn durability_failures(&self) -> u64 {
         self.durability_failures.load(Ordering::SeqCst)
     }
 
-    /// Create the `events` table if it does not exist (idempotent; safe to call on
-    /// every startup). The schema mirrors the in-memory [`StoredEvent`] exactly.
+    /// Create the `events` table (and, with the `outbox` feature, the `ledger_outbox` table)
+    /// if they do not exist. Idempotent; safe to call on every startup. The `events` schema
+    /// mirrors the in-memory [`StoredEvent`] exactly.
     pub async fn create_table(&self) -> Result<(), EventStoreError> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS events (\
@@ -103,6 +106,13 @@ where
         )
         .execute(&self.pool)
         .await?;
+        #[cfg(feature = "outbox")]
+        if self.outbox_enabled {
+            crate::outbox::PostgresOutbox::new(self.pool.clone())
+                .create_table()
+                .await
+                .map_err(|e| EventStoreError::Backend(Box::new(e)))?;
+        }
         Ok(())
     }
 
@@ -129,22 +139,36 @@ where
         Ok(())
     }
 
-    /// Durable async mirror of a single appended event. Awaits the Postgres write and
-    /// propagates any backend error so the caller can react instead of losing the event.
+    /// Durable write of one appended event: its `events` row, plus its outbox row when an
+    /// outbox is attached. Both run in one transaction, so they commit or roll back together.
     ///
-    /// Returns a future that owns its data (a cloned pool handle plus copied fields) so it
-    /// is `'static` and can be driven from a synchronous context via [`Self::run_durable`].
-    fn mirror(
+    /// The returned future owns its data (a cloned pool handle plus copied fields), so it is
+    /// `'static` and can be driven from a synchronous context via [`Self::run_durable`].
+    fn persist(
         &self,
         stored: &StoredEvent<A>,
-    ) -> impl std::future::Future<Output = Result<(), EventStoreError>> + Send + 'static {
+    ) -> Result<
+        impl std::future::Future<Output = Result<(), EventStoreError>> + Send + 'static,
+        EventStoreError,
+    > {
         let pool = self.pool.clone();
         let aggregate_id = stored.aggregate_id.to_string();
         let sequence = stored.sequence as i64;
         let event_type = stored.event_type.clone();
         let payload = stored.payload.clone();
         let occurred_at = stored.occurred_at;
-        async move {
+        // Serialize the outbox message before any write, so a failure is reported up front.
+        #[cfg(feature = "outbox")]
+        let outbox_message = if self.outbox_enabled {
+            Some((
+                format!("ledger.{}", stored.event_type),
+                serde_json::to_vec(&stored.payload)?,
+            ))
+        } else {
+            None
+        };
+        Ok(async move {
+            let mut tx = pool.begin().await?;
             sqlx::query(
                 "INSERT INTO events (aggregate_id, sequence, event_type, payload, occurred_at) \
                  VALUES ($1, $2, $3, $4, $5)",
@@ -154,10 +178,17 @@ where
             .bind(event_type)
             .bind(payload)
             .bind(occurred_at)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+            #[cfg(feature = "outbox")]
+            if let Some((subject, message)) = outbox_message {
+                crate::outbox::stage_in_tx(&mut tx, &subject, &message)
+                    .await
+                    .map_err(|e| EventStoreError::Backend(Box::new(e)))?;
+            }
+            tx.commit().await?;
             Ok(())
-        }
+        })
     }
 
     /// Drive `fut` to completion from a synchronous context without deadlocking the
@@ -180,50 +211,36 @@ where
         }
     }
 
-    /// Durable async append. Awaits the Postgres write; a mirror failure is logged (via
+    /// Durable async append. Awaits the Postgres write; a write failure is logged (via
     /// `tracing`) and counted so it is never silent, but the already-committed in-memory
     /// event is still returned (see [`PostgresEventStore::durability_failures`]).
-    ///
-    /// When an [`Outbox`](crate::outbox::Outbox) is attached, the event is also staged for
-    /// relay onto the event bus (see `crate::outbox`). The stage is awaited (never a detached
-    /// spawn) so a failure is visible; the [`crate::outbox::OutboxRelay`] then provides the
-    /// durable at-least-once delivery guarantee.
     pub async fn append_async(&mut self, event: Event<A>) -> StoredEvent<A> {
         let stored = self.cache.append(event);
-        if let Err(e) = self.mirror(&stored).await {
+        let result = match self.persist(&stored) {
+            Ok(fut) => fut.await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
             error!(
                 aggregate_id = %stored.aggregate_id,
                 sequence = stored.sequence,
                 error = %e,
-                "Postgres event mirror write failed"
+                "Postgres event write failed"
             );
             self.durability_failures.fetch_add(1, Ordering::SeqCst);
-        }
-        #[cfg(feature = "outbox")]
-        if let Some(outbox) = &self.outbox {
-            let subject = format!("ledger.{}", stored.event_type);
-            let payload = serde_json::to_vec(&stored.payload).unwrap_or_default();
-            if let Err(e) = outbox.stage(&subject, &payload).await {
-                error!(
-                    aggregate_id = %stored.aggregate_id,
-                    sequence = stored.sequence,
-                    error = %e,
-                    "outbox stage failed"
-                );
-            }
         }
         stored
     }
 
     /// Durable async versioned append. The Postgres write is awaited and its error is
-    /// surfaced directly, so a failed mirror never silently loses the event.
+    /// surfaced directly, so a failed write never silently loses the event.
     pub async fn append_versioned_async(
         &mut self,
         event: Event<A>,
         expected: u64,
     ) -> Result<StoredEvent<A>, EventStoreError> {
         let stored = self.cache.append_versioned(event, expected)?;
-        self.mirror(&stored).await?;
+        self.persist(&stored)?.await?;
         Ok(stored)
     }
 }
@@ -235,14 +252,17 @@ where
 {
     fn append(&mut self, event: Event<A>) -> StoredEvent<A> {
         let stored = self.cache.append(event);
-        match self.run_durable(self.mirror(&stored)) {
+        let result = self
+            .persist(&stored)
+            .and_then(|fut| self.run_durable(fut));
+        match result {
             Ok(Ok(())) => {}
             Ok(Err(e)) | Err(e) => {
                 error!(
                     aggregate_id = %stored.aggregate_id,
                     sequence = stored.sequence,
                     error = %e,
-                    "Postgres event mirror write failed"
+                    "Postgres event write failed"
                 );
                 self.durability_failures.fetch_add(1, Ordering::SeqCst);
             }
@@ -256,10 +276,9 @@ where
         expected: u64,
     ) -> Result<StoredEvent<A>, EventStoreError> {
         let stored = self.cache.append_versioned(event, expected)?;
-        match self.run_durable(self.mirror(&stored)) {
-            Ok(Ok(())) => Ok(stored),
-            Ok(Err(e)) | Err(e) => Err(e),
-        }
+        let fut = self.persist(&stored)?;
+        self.run_durable(fut)??;
+        Ok(stored)
     }
 
     fn stream(&self, aggregate_id: &A) -> Vec<&StoredEvent<A>> {
