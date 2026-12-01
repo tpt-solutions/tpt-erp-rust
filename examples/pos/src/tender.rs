@@ -9,9 +9,9 @@
 //! register recorded) against the **counted** cash a manager physically counted at
 //! shift end. The variance is the discrepancy that needs explaining.
 
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use rust_decimal::MathematicalOps;
-use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use tpt_erp_primitives::{Currency, Money, Usd};
 
@@ -196,9 +196,11 @@ mod tests {
 
     #[test]
     fn expected_cash_only_counts_cash_tenders() {
-        let tenders = [tender(TenderKind::Cash, 50),
+        let tenders = [
+            tender(TenderKind::Cash, 50),
             tender(TenderKind::Card, 30),
-            tender(TenderKind::GiftCard, 20)];
+            tender(TenderKind::GiftCard, 20),
+        ];
         let expected: Money<Usd> = tenders
             .iter()
             .filter(|t| t.kind.is_cash())

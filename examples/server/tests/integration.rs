@@ -207,3 +207,23 @@ async fn jwt_auth_populates_principal_and_gates_tenant() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// Liveness probes carry no credential, so `/health` must stay public when auth is enabled.
+/// Previously the auth layer wrapped every route and probes received 401.
+#[tokio::test]
+async fn health_is_public_when_auth_is_enabled() {
+    let app = server::app_with_auth(
+        std::sync::Arc::new(server::AppState::default()),
+        "integration-secret-at-least-32-bytes-long".into(),
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}

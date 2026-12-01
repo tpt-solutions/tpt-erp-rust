@@ -272,8 +272,9 @@ pub fn app(state: Arc<AppState>) -> Router {
 /// `AuthPolicy` checks. Use this (or set `TPT_JWT_SECRET`) for any non-dev deployment.
 pub fn app_with_auth(state: Arc<AppState>, secret: String) -> Router {
     let shared = state.clone();
-    let with_state = Router::new()
-        .route("/health", get(health))
+    // Liveness is public: orchestrators probe it without a credential. Only the API routes
+    // sit behind the auth layer. (Previously the layer wrapped /health too, so probes got 401.)
+    let protected = Router::new()
         .route("/transactions", post(post_transaction).get(journal))
         .route("/balances", get(balances))
         .layer(axum::middleware::from_fn(
@@ -284,10 +285,13 @@ pub fn app_with_auth(state: Arc<AppState>, secret: String) -> Router {
             },
         ));
     let config = std::sync::Arc::new(tpt_erp_tenant::auth::JwtConfig::new(secret));
-    with_state.layer(axum::middleware::from_fn_with_state(
+    let protected = protected.layer(axum::middleware::from_fn_with_state(
         config,
         tpt_erp_tenant::auth::auth_middleware,
-    ))
+    ));
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
 }
 
 /// Build the default app (fresh in-memory state).

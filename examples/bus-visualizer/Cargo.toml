@@ -14,9 +14,6 @@ publish = false
 
 [[bin]]
 name = "bus-visualizer"
-readme = "README.md"
-keywords = ["erp", "event-bus", "sse", "postgres", "visualization"]
-categories = ["web-programming", "asynchronous", "development-tools"]
 path = "src/main.rs"
 
 [dependencies]
