@@ -85,6 +85,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       - name: Build tpt
         run: cargo build --release -p tpt-erp-cli --target ${{ matrix.target }}
 
@@ -144,6 +147,9 @@ jobs:
 
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Publish tpt-erp-primitives
         run: cargo publish -p tpt-erp-primitives

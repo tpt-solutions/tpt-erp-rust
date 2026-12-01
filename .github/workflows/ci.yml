@@ -162,6 +162,11 @@ jobs:
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # The workflow-level RUSTC_WRAPPER=sccache applies to every job, so this job must
+      # install sccache too or `cargo metadata` fails with "could not execute process sccache".
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
       # Install a prebuilt cargo-audit binary so rustsec/audit-check does not
       # compile it from source with `cargo install` (that build failed with
       # exit 101 on the runner). The action skips its own install when the

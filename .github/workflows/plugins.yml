@@ -67,10 +67,13 @@ jobs:
       - name: Build the `tpt` CLI
         run: cargo build -p tpt-erp-cli --bin tpt
 
-      - name: Build + validate each plugin
+      # `tpt plugin build` compiles the crate and wraps the core module into a component
+      # (wit-component) before writing `<crate>/<crate>.wasm`. Validating the raw cargo
+      # output fails because a bare core module is not a `plugin` world component.
+      - name: Build + componentize + validate each plugin
         run: |
           for p in pricing routing qc tax promo dispatch; do
-            echo "== validating plugin $p =="
-            (cd "examples/plugins/$p" && cargo build --target wasm32-unknown-unknown --release)
-            ./target/debug/tpt plugin validate "examples/plugins/$p/target/wasm32-unknown-unknown/release/$p.wasm"
+            echo "== building + validating plugin $p =="
+            ./target/debug/tpt plugin build "examples/plugins/$p"
+            ./target/debug/tpt plugin validate "examples/plugins/$p/$p.wasm"
           done

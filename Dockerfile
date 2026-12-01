@@ -28,7 +28,11 @@ COPY . .
 RUN cargo build --release --bin ${BIN}
 
 # ---- Stage 3: minimal runtime -------------------------------------------
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+# The runtime must match the builder's OS: the cargo-chef image is Debian 13 (trixie, glibc 2.41),
+# and a binary built there fails on bookworm (glibc 2.36) with "GLIBC_2.38 not found".
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+# ARG does not carry across stages; re-declare it so the COPY below resolves.
+ARG BIN=server
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
