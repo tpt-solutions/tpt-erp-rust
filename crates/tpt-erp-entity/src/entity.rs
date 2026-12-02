@@ -55,6 +55,12 @@ pub trait EntityTable: Sized {
     /// Extract the primary key from an instance.
     fn id(&self) -> Self::Id;
 
+    /// The fields OpenAPI describes for this entity. The derive fills this in from the struct;
+    /// a hand-written impl that leaves it empty gets an unconstrained schema.
+    fn openapi_fields() -> Vec<crate::openapi::OpenApiField> {
+        Vec::new()
+    }
+
     /// Server-side audit stamping, run by the generated API handlers before a
     /// write. `previous` is `None` on create and the stored row on replace, so an
     /// implementation can keep the original `created_*` values. The derive overrides

@@ -169,6 +169,58 @@ fn is_audit(field: &Field) -> bool {
     field.attrs.iter().any(|a| a.path().is_ident("audit"))
 }
 
+/// The inner type of `Option<T>`, if `ty` is one.
+fn option_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(p) = ty else { return None };
+    let seg = p.path.segments.last()?;
+    if seg.ident != "Option" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+/// Map a field type to its OpenAPI `(type, format, required)`. Types without a safe mapping
+/// stay unconstrained rather than being given a wrong schema.
+fn openapi_type(ty: &Type) -> (Option<&'static str>, Option<&'static str>, bool) {
+    if let Some(inner) = option_inner(ty) {
+        let (json_type, format, _) = openapi_type(inner);
+        return (json_type, format, false);
+    }
+    let name = match ty {
+        Type::Path(p) => p
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    match name.as_str() {
+        "String" | "str" => (Some("string"), None, true),
+        "bool" => (Some("boolean"), None, true),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
+        | "u128" | "usize" => (Some("integer"), None, true),
+        "f32" | "f64" => (Some("number"), None, true),
+        "DateTime" => (Some("string"), Some("date-time"), true),
+        "Id" => (Some("string"), None, true),
+        _ => (None, None, true),
+    }
+}
+
+/// A `Option<&'static str>` as a token expression.
+fn opt_str_tokens(value: Option<&'static str>) -> TokenStream {
+    match value {
+        Some(s) => quote! { ::core::option::Option::Some(#s) },
+        None => quote! { ::core::option::Option::None },
+    }
+}
+
 /// Build the validation body for one field.
 /// Integer primitive types that `range` supports.
 fn is_integer_type(ty: &Type) -> bool {
@@ -334,11 +386,32 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
         quote! { pub per_page: ::core::option::Option<u32> },
     ];
 
+    let mut openapi_entries: Vec<TokenStream> = Vec::new();
+
     for f in named {
         let ident = f.ident.as_ref().unwrap();
         let ty = &f.ty;
         let is_id = is_id(f);
         let is_audit = is_audit(f);
+
+        // OpenAPI description of this field. Ids and audit columns are output-only, so they
+        // are never list filters.
+        {
+            let (json_type, format, required) = openapi_type(ty);
+            let name = ident.to_string();
+            let json_type = opt_str_tokens(json_type);
+            let format = opt_str_tokens(format);
+            let filterable = !is_id && !is_audit;
+            openapi_entries.push(quote! {
+                ::tpt_erp_entity::openapi::OpenApiField {
+                    name: #name,
+                    json_type: #json_type,
+                    format: #format,
+                    required: #required,
+                    filterable: #filterable,
+                }
+            });
+        }
 
         if is_id {
             id_field = Some((ident.clone(), ty.clone()));
@@ -484,6 +557,9 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             type Id = #id_ty;
             type Filter = #filter_name;
             fn id(&self) -> Self::Id { self.#id_ident }
+            fn openapi_fields() -> ::std::vec::Vec<::tpt_erp_entity::openapi::OpenApiField> {
+                ::std::vec![#(#openapi_entries),*]
+            }
             #stamp_audit_fn
         }
 

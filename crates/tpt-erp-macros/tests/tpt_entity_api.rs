@@ -309,3 +309,37 @@ async fn audit_fields_are_server_stamped() {
     assert_eq!(updated["updated_by"], "u1");
     assert_ne!(updated["updated_at"], json!(forged));
 }
+
+/// The OpenAPI document and the docs page are served beside the CRUD routes without a
+/// principal, and `/products/openapi.json` does not shadow the `/products/{id}` route.
+#[tokio::test]
+async fn openapi_document_is_served_and_does_not_shadow_item_routes() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo);
+
+    let r = request(&app, "GET", "/products/openapi.json", None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let doc: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(doc["info"]["title"], "Product API");
+    let schema = &doc["components"]["schemas"]["Product"];
+    assert_eq!(schema["properties"]["name"]["type"], "string");
+    assert_eq!(schema["properties"]["created_at"]["format"], "date-time");
+    let required = schema["required"].as_array().unwrap();
+    assert!(required.contains(&json!("name")));
+    assert!(!required.contains(&json!("created_by")), "Option fields are optional");
+    assert!(doc["paths"]["/products/{id}"]["put"].is_object());
+
+    let r = request(&app, "GET", "/products/docs", None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // An id that is not "openapi.json" still reaches the item handler, which fails closed.
+    let r = request(
+        &app,
+        "GET",
+        &format!("/products/{}", Id::<Product>::new()),
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}

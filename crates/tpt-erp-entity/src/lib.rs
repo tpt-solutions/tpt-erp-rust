@@ -23,7 +23,9 @@
 
 pub mod audit;
 pub mod auth;
+pub mod csv_io;
 pub mod entity;
+pub mod openapi;
 pub mod repository;
 pub mod validation;
 

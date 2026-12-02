@@ -84,6 +84,12 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
     let replace = Ident::new(&format!("{api}_replace"), api.span());
     let delete = Ident::new(&format!("{api}_delete"), api.span());
     let require_principal = Ident::new(&format!("{api}_require_principal"), api.span());
+    let openapi_handler = Ident::new(&format!("{api}_openapi"), api.span());
+    let docs_handler = Ident::new(&format!("{api}_docs"), api.span());
+    let path_openapi = format!("{path}/openapi.json");
+    let path_docs = format!("{path}/docs");
+    let schema_name = LitStr::new(&entity_ident.to_string(), entity_ident.span());
+    let api_title = LitStr::new(&format!("{entity_ident} API"), entity_ident.span());
 
     let expanded = quote! {
         /// Generated state shared by the CRUD handlers.
@@ -147,6 +153,24 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             }
         }
 
+        /// Serves the OpenAPI 3.0 description of this CRUD API. It lists the routes and the
+        /// entity schema but no data, so it is served without a principal.
+        #[allow(non_snake_case)]
+        async fn #openapi_handler() -> ::axum::Json<::serde_json::Value> {
+            ::axum::Json(::tpt_erp_entity::openapi::document(
+                #api_title,
+                #path,
+                #schema_name,
+                &<#entity_ty as ::tpt_erp_entity::EntityTable>::openapi_fields(),
+            ))
+        }
+
+        /// Serves a small reference page that renders `openapi.json`.
+        #[allow(non_snake_case)]
+        async fn #docs_handler() -> ::axum::response::Html<&'static str> {
+            ::axum::response::Html(::tpt_erp_entity::openapi::DOCS_HTML)
+        }
+
         impl #api {
             /// Build the CRUD router backed by `repo`, guarded by policy `A`.
             pub fn router<R, A>(repo: ::std::sync::Arc<R>) -> ::axum::Router
@@ -157,6 +181,8 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 ::axum::Router::new()
                     .route(#path, ::axum::routing::get(#list::<R, A>).post(#create::<R, A>))
                     .route(#path_id, ::axum::routing::get(#get_one::<R, A>).put(#replace::<R, A>).delete(#delete::<R, A>))
+                    .route(#path_openapi, ::axum::routing::get(#openapi_handler))
+                    .route(#path_docs, ::axum::routing::get(#docs_handler))
                     .with_state(#state_name::<R, A> { repo, _auth: ::core::marker::PhantomData })
             }
         }
