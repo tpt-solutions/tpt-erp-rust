@@ -10,6 +10,8 @@
 //! - `tpt seed-demo` — generate sample customers/products/orders for trying the platform.
 
 mod plugin;
+mod plugin_test;
+mod scaffold;
 mod seed;
 mod token;
 
@@ -30,6 +32,10 @@ enum Command {
     SeedDemo(seed::SeedCommand),
     /// Mint a JWT for local/dev use against an authenticated server.
     Token(token::TokenCommand),
+    /// Scaffold a service: `--template api`, `vertical` (with a sample entity and a test), or `plugin`.
+    New(scaffold::NewCommand),
+    /// Work with the entities of the project in the current directory.
+    Entity(scaffold::EntityCommand),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -38,5 +44,7 @@ fn main() -> anyhow::Result<()> {
         Command::Plugin(cmd) => plugin::run(cmd),
         Command::SeedDemo(cmd) => seed::run(cmd),
         Command::Token(cmd) => token::run(cmd),
+        Command::New(cmd) => scaffold::run_new(cmd),
+        Command::Entity(cmd) => scaffold::run_entity(cmd),
     }
 }

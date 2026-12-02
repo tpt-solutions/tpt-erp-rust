@@ -24,20 +24,22 @@ pub(crate) enum PluginSubcommand {
     Validate(ValidateArgs),
     /// Execute a plugin's `run` with a JSON input string.
     Run(RunArgs),
+    /// Run a plugin against recorded cases: check each output and its fuel budget.
+    Test(crate::plugin_test::TestArgs),
 }
 
 #[derive(Args)]
 pub(crate) struct NewArgs {
     /// Directory name (and crate name) of the new plugin.
-    name: PathBuf,
+    pub(crate) name: PathBuf,
     /// Overwrite an existing directory.
     #[arg(long)]
-    force: bool,
+    pub(crate) force: bool,
     /// Natural-language description of what the plugin should do. The CLI picks a
     /// domain-appropriate guest template (pricing/tax/qc/dispatch/inventory) so a
     /// developer can go from a sentence to a compiling plugin in one step.
     #[arg(long)]
-    describe: Option<String>,
+    pub(crate) describe: Option<String>,
 }
 
 #[derive(Args)]
@@ -78,12 +80,13 @@ pub(crate) fn run(cmd: PluginCommand) -> anyhow::Result<()> {
         PluginSubcommand::Build(args) => build(args),
         PluginSubcommand::Validate(args) => validate(args),
         PluginSubcommand::Run(args) => run_plugin(args),
+        PluginSubcommand::Test(args) => crate::plugin_test::run(args),
     }
 }
 
 /// A host context backed by in-memory maps, optionally loaded from JSON.
 #[derive(Clone, Default)]
-struct CliHost {
+pub(crate) struct CliHost {
     balances: std::collections::HashMap<String, Money>,
     stock: std::collections::HashMap<String, u64>,
     tenant: String,
@@ -94,6 +97,11 @@ impl CliHost {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading host data {}", path.display()))?;
         let raw: serde_json::Value = serde_json::from_str(&text)?;
+        Ok(Self::from_value(&raw, tenant))
+    }
+
+    /// Build the host from already-parsed host data (the same shape `--data` accepts).
+    pub(crate) fn from_value(raw: &serde_json::Value, tenant: String) -> Self {
         let mut host = CliHost {
             tenant,
             ..Default::default()
@@ -111,7 +119,7 @@ impl CliHost {
                 host.stock.insert(k.clone(), q);
             }
         }
-        Ok(host)
+        host
     }
 }
 
@@ -431,9 +439,9 @@ fn validate(args: ValidateArgs) -> anyhow::Result<()> {
     }
 }
 
-/// Deterministic tenant id for a slug, so `--tenant` selects the billing account. The
+/// Deterministic tenant id for a slug, so `--tenant` selects a stable isolation context. The
 /// same slug always maps to the same id (case-insensitively, like the server does).
-fn tenant_id(tenant: &str) -> tpt_erp_wasm::TenantId {
+pub(crate) fn tenant_id(tenant: &str) -> tpt_erp_wasm::TenantId {
     tpt_erp_tenant::identification::TenantSlug(tenant.to_ascii_lowercase()).to_id()
 }
 
@@ -456,13 +464,8 @@ fn run_plugin(args: RunArgs) -> anyhow::Result<()> {
         .run(&args.input)
         .map_err(|e| anyhow::anyhow!("plugin run failed: {e}"))?;
     println!("{out}");
-    // Report what this call was billed to the tenant (fuel is metered on every path,
-    // including traps), so the `--tenant` flag is visibly attributed.
-    let usage = rt.usage_meter().for_tenant(id);
-    eprintln!(
-        "usage[{}]: {} call(s), {} fuel",
-        args.tenant, usage.calls, usage.fuel_consumed
-    );
+    // Report the fuel this call spent, so a run can be sized against its budget.
+    eprintln!("fuel: {}", plugin.last_fuel_used());
     Ok(())
 }
 
@@ -471,7 +474,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tenant_flag_selects_a_stable_billing_account() {
+    fn tenant_flag_selects_a_stable_tenant_id() {
         // `--tenant` used to be ignored (a fresh random id per run).
         assert_eq!(tenant_id("acme"), tenant_id("ACME"));
         assert_ne!(tenant_id("acme"), tenant_id("globex"));

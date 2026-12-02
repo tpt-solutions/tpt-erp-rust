@@ -1,0 +1,23 @@
+{
+  "tenant": "acme",
+  "data": {
+    "accounts": {
+      "big": { "major": 20000, "minor": 0 },
+      "small": { "major": 50, "minor": 0 }
+    }
+  },
+  "cases": [
+    {
+      "name": "large balance earns 10%",
+      "input": { "account": "big", "amount": 1000 },
+      "expect": { "account": "big", "amount": 1000, "balance": 200000000, "discount_pct": 10, "final_amount": 900 },
+      "max_fuel": 2000000
+    },
+    {
+      "name": "small balance earns 2%",
+      "input": { "account": "small", "amount": 1000 },
+      "expect": { "account": "small", "amount": 1000, "balance": 500000, "discount_pct": 2, "final_amount": 980 },
+      "max_fuel": 2000000
+    }
+  ]
+}
