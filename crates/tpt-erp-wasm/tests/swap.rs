@@ -83,10 +83,8 @@ fn hot_swap_without_restart() {
     let out2 = plugin.run(r#"{"account":"acc-1","amount":10000}"#).unwrap();
     assert!(out2.contains("final_amount"));
 
-    // Fuel consumed by the two `run` calls is metered against the tenant.
-    let rec = rt.usage_meter().for_tenant(tenant);
-    assert_eq!(rec.calls, 2);
-    assert!(rec.fuel_consumed > 0, "expected some fuel to be metered");
+    // The most recent `run` reports the fuel it spent.
+    assert!(plugin.last_fuel_used() > 0, "expected the last run to report its fuel");
 
     // A non-plugin payload must be rejected by swap_module, never crash the host.
     let bad = b"(module (func (export \"run\") (result i32) (i32.const 0)))";

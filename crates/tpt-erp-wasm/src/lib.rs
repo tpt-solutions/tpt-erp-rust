@@ -35,12 +35,10 @@
 //! # Ok(()) }
 //! ```
 
-mod billing;
 pub mod host;
 mod registry;
 mod runtime;
 
-pub use billing::{BillingReport, UsageMeter, UsageRecord};
 pub use registry::{
     PluginPublisher, PluginRegistry, RegistryError, SignedPlugin, generate_signing_key,
 };

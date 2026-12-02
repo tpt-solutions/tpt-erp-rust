@@ -19,7 +19,6 @@ use wasmi::{
 
 use tpt_erp_tenant::TenantId;
 
-use crate::billing::UsageMeter;
 use crate::host::{HostContext, MAX_HOST_MESSAGE_BYTES, TptHost};
 
 /// Import module and field the guest must use for host reads.
@@ -108,18 +107,15 @@ pub struct PluginRuntime {
     engine: Engine,
     linker: Arc<Linker<TptHost>>,
     config: RuntimeConfig,
-    /// Shared per-tenant usage meter; consulted on every plugin call for billing.
-    usage: Arc<UsageMeter>,
 }
 
-/// Cheap-to-clone handles to the shared engine, linker, config and meter, held by each
+/// Cheap-to-clone handles to the shared engine, linker and config, held by each
 /// [`PluginHandle`].
 #[derive(Clone)]
 struct RuntimeRef {
     engine: Engine,
     linker: Arc<Linker<TptHost>>,
     config: RuntimeConfig,
-    usage: Arc<UsageMeter>,
 }
 
 impl PluginRuntime {
@@ -147,13 +143,7 @@ impl PluginRuntime {
             engine,
             linker: Arc::new(linker),
             config,
-            usage: Arc::new(UsageMeter::new()),
         })
-    }
-
-    /// Access the shared per-tenant usage meter (for billing rollups).
-    pub fn usage_meter(&self) -> Arc<UsageMeter> {
-        Arc::clone(&self.usage)
     }
 
     fn handle_ref(&self) -> RuntimeRef {
@@ -161,16 +151,14 @@ impl PluginRuntime {
             engine: self.engine.clone(),
             linker: Arc::clone(&self.linker),
             config: self.config.clone(),
-            usage: Arc::clone(&self.usage),
         }
     }
 
     /// Load a plugin from core Wasm module bytes (binary or text format).
     ///
-    /// `name` is an operator-facing label used in errors/logs. `tenant` is the tenant the
-    /// plugin runs on behalf of; fuel consumed by its `run` calls is metered against that
-    /// tenant via the shared [`UsageMeter`]. `ctx` is the host read-model the plugin will
-    /// query through `erp`.
+    /// `name` is an operator-facing label used in errors/logs. `tenant` identifies the tenant
+    /// the plugin runs for, which scopes its host data. `ctx` is the host read-model the plugin
+    /// will query through `erp`.
     pub fn load(
         &self,
         name: &str,
@@ -185,6 +173,7 @@ impl PluginRuntime {
             runtime: self.handle_ref(),
             module: Arc::new(module),
             ctx: Arc::from(ctx),
+            last_fuel_used: 0,
         })
     }
 }
@@ -326,11 +315,13 @@ fn guest_memory(caller: &Caller<'_, TptHost>) -> Result<Memory, wasmi::Error> {
 /// concurrent caller if true parallelism is required.
 pub struct PluginHandle {
     name: String,
-    /// The tenant this plugin is billed against.
+    /// The tenant this plugin runs for (its isolation context).
     tenant: TenantId,
     runtime: RuntimeRef,
     module: Arc<Module>,
     ctx: Arc<dyn HostContext>,
+    /// Fuel the most recent `run` consumed, set on every path including traps.
+    last_fuel_used: u64,
 }
 
 impl PluginHandle {
@@ -339,9 +330,15 @@ impl PluginHandle {
         &self.name
     }
 
-    /// The tenant this plugin is billed against.
+    /// The tenant this plugin runs for.
     pub fn tenant(&self) -> TenantId {
         self.tenant
+    }
+
+    /// Fuel consumed by the most recent `run` call, or 0 before the first call. Reported on
+    /// every path, including traps, so a failing call still shows what it spent.
+    pub fn last_fuel_used(&self) -> u64 {
+        self.last_fuel_used
     }
 
     /// Replace the running code with a freshly compiled module, preserving the plugin name,
@@ -355,8 +352,8 @@ impl PluginHandle {
     /// Invoke the plugin's `run` with a JSON `input` string and return its JSON output.
     ///
     /// Fuel is set fresh for every call, so the budget is per call, not per handle lifetime.
-    /// A budget overrun surfaces as [`RuntimeError::ResourceExhausted`]. Fuel consumed is
-    /// billed to the tenant on every path, including traps.
+    /// A budget overrun surfaces as [`RuntimeError::ResourceExhausted`]. The fuel consumed is
+    /// recorded in [`PluginHandle::last_fuel_used`] on every path, including traps.
     pub fn run(&mut self, input: &str) -> Result<String, RuntimeError> {
         check_payload("input", input.len(), self.runtime.config.max_io_bytes)?;
         let fuel_budget = self.runtime.config.fuel_per_call;
@@ -376,7 +373,7 @@ impl PluginHandle {
 
         let fuel_remaining = store.get_fuel().unwrap_or(0);
         let consumed = fuel_budget.saturating_sub(fuel_remaining);
-        self.runtime.usage.record_call(self.tenant, consumed);
+        self.last_fuel_used = consumed;
 
         match outcome? {
             Ok(output) => Ok(output),
