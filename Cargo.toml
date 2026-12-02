@@ -80,7 +80,7 @@ leptos = { version = "0.7", default-features = false }
 rayon = "1"
 rumqttc = { version = "0.25", default-features = false }
 rand = "0.10"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hmac = "0.13"
 sha2 = "0.11"
 
