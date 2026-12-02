@@ -65,12 +65,7 @@ fn filter_params(field: &OpenApiField) -> Vec<Value> {
 ///
 /// `base_path` is the collection path (for example `/products`). `schema_name` names the
 /// entity under `components/schemas`.
-pub fn document(
-    title: &str,
-    base_path: &str,
-    schema_name: &str,
-    fields: &[OpenApiField],
-) -> Value {
+pub fn document(title: &str, base_path: &str, schema_name: &str, fields: &[OpenApiField]) -> Value {
     let id_path = format!("{base_path}/{{id}}");
     let schema_ref = json!({ "$ref": format!("#/components/schemas/{schema_name}") });
 
@@ -78,7 +73,11 @@ pub fn document(
         .iter()
         .map(|f| (f.name.to_string(), field_schema(f)))
         .collect();
-    let required: Vec<&str> = fields.iter().filter(|f| f.required).map(|f| f.name).collect();
+    let required: Vec<&str> = fields
+        .iter()
+        .filter(|f| f.required)
+        .map(|f| f.name)
+        .collect();
     let mut entity_schema = json!({ "type": "object", "properties": properties });
     if !required.is_empty() {
         entity_schema["required"] = json!(required);
@@ -96,8 +95,10 @@ pub fn document(
 
     let id_param = json!({ "name": "id", "in": "path", "required": true,
                            "schema": { "type": "string" } });
-    let body = |schema: &Value| json!({ "required": true,
-        "content": { "application/json": { "schema": schema } } });
+    let body = |schema: &Value| {
+        json!({ "required": true,
+        "content": { "application/json": { "schema": schema } } })
+    };
     let response = |description: &str| json!({ "description": description });
     let auth_errors = || {
         json!({
@@ -216,7 +217,11 @@ pub fn typescript_client(doc: &Value) -> String {
             .unwrap_or_default();
         out.push_str(&format!("export interface {name} {{\n"));
         for (prop, prop_schema) in schema["properties"].as_object().into_iter().flatten() {
-            let optional = if required.contains(&prop.as_str()) { "" } else { "?" };
+            let optional = if required.contains(&prop.as_str()) {
+                ""
+            } else {
+                "?"
+            };
             out.push_str(&format!("  {prop}{optional}: {};\n", ts_type(prop_schema)));
         }
         out.push_str("}\n\n");
@@ -394,10 +399,34 @@ mod tests {
 
     fn fields() -> Vec<OpenApiField> {
         vec![
-            OpenApiField { name: "id", json_type: Some("string"), format: None, required: true, filterable: false },
-            OpenApiField { name: "name", json_type: Some("string"), format: None, required: true, filterable: true },
-            OpenApiField { name: "price", json_type: Some("integer"), format: None, required: true, filterable: true },
-            OpenApiField { name: "note", json_type: Some("string"), format: None, required: false, filterable: true },
+            OpenApiField {
+                name: "id",
+                json_type: Some("string"),
+                format: None,
+                required: true,
+                filterable: false,
+            },
+            OpenApiField {
+                name: "name",
+                json_type: Some("string"),
+                format: None,
+                required: true,
+                filterable: true,
+            },
+            OpenApiField {
+                name: "price",
+                json_type: Some("integer"),
+                format: None,
+                required: true,
+                filterable: true,
+            },
+            OpenApiField {
+                name: "note",
+                json_type: Some("string"),
+                format: None,
+                required: false,
+                filterable: true,
+            },
         ]
     }
 
@@ -424,7 +453,8 @@ mod tests {
             .collect();
         assert_eq!(required, ["id", "name", "price"]);
         assert_eq!(
-            doc["paths"]["/products"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            doc["paths"]["/products"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+                ["$ref"],
             "#/components/schemas/Product"
         );
     }
@@ -438,7 +468,16 @@ mod tests {
             .iter()
             .map(|p| p["name"].as_str().unwrap())
             .collect();
-        for expected in ["page", "per_page", "name", "name_contains", "name_prefix", "price", "price_min", "price_max"] {
+        for expected in [
+            "page",
+            "per_page",
+            "name",
+            "name_contains",
+            "name_prefix",
+            "price",
+            "price_min",
+            "price_max",
+        ] {
             assert!(names.contains(&expected), "missing {expected}: {names:?}");
         }
         assert!(!names.contains(&"id"), "ids are not list filters");
@@ -448,6 +487,9 @@ mod tests {
     fn every_operation_requires_a_bearer_token() {
         let doc = document("Products", "/products", "Product", &fields());
         assert_eq!(doc["security"][0]["bearerAuth"], json!([]));
-        assert_eq!(doc["components"]["securitySchemes"]["bearerAuth"]["scheme"], "bearer");
+        assert_eq!(
+            doc["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+            "bearer"
+        );
     }
 }

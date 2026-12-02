@@ -6,8 +6,8 @@
 //! balance / balance sheet are built by the same CQRS reporting read models — proving the
 //! UI and the API share one source of truth.
 
-use std::sync::Arc;
 use parking_lot::Mutex;
+use std::sync::Arc;
 
 use leptos::prelude::*;
 use rust_decimal::Decimal;

@@ -84,7 +84,10 @@ fn hot_swap_without_restart() {
     assert!(out2.contains("final_amount"));
 
     // The most recent `run` reports the fuel it spent.
-    assert!(plugin.last_fuel_used() > 0, "expected the last run to report its fuel");
+    assert!(
+        plugin.last_fuel_used() > 0,
+        "expected the last run to report its fuel"
+    );
 
     // A non-plugin payload must be rejected by swap_module, never crash the host.
     let bad = b"(module (func (export \"run\") (result i32) (i32.const 0)))";
@@ -112,7 +115,12 @@ fn routing_plugin_executes_end_to_end() {
 
     let rt = PluginRuntime::new(RuntimeConfig::default()).unwrap();
     let mut plugin = rt
-        .load("routing", TenantId::new(), &wasm, Box::new(Ctx { balance: None }))
+        .load(
+            "routing",
+            TenantId::new(),
+            &wasm,
+            Box::new(Ctx { balance: None }),
+        )
         .unwrap();
 
     let out = plugin

@@ -9,12 +9,13 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
   SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: "sccache"
 
 jobs:
   lint-and-test:
     name: fmt / clippy / test
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v7
 
@@ -50,6 +51,8 @@ jobs:
   ignored-tests:
     name: ignored stress / load tests
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v7
 
@@ -98,6 +101,7 @@ jobs:
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
+      RUSTC_WRAPPER: "sccache"
       TPT_REQUIRE_BACKENDS: "1"
       TPT_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
       TPT_TEST_REDIS_URL: redis://localhost:6379
@@ -140,6 +144,37 @@ jobs:
         run: |
           cargo test -p tpt-erp-macros --test tenant_postgres_api -- --ignored --test-threads=1
 
+      - name: Test list pushdown against Postgres
+        run: |
+          cargo test -p tpt-erp-macros --test list_pushdown
+
+  # Docs-as-tests: runs the Makefile targets, the README quickstart and the README's API
+  # flow (server + `tpt token mint` + a posted transaction) so the docs cannot rot silently.
+  docs:
+    name: docs as tests
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-docs-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run documented commands
+        run: bash scripts/docs-as-tests.sh
+
   # Lint and render the Helm chart. The guards on required values are checked from both sides:
   # the chart must render with valid secrets and must refuse to render without them.
   helm:
@@ -181,6 +216,8 @@ jobs:
   msrv:
     name: MSRV ${{ matrix.msrv }}
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
     strategy:
       matrix:
         msrv: ["1.97.0"]
@@ -221,14 +258,16 @@ jobs:
     permissions:
       contents: read
       checks: write
+    env:
+      RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v7
 
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # The workflow-level RUSTC_WRAPPER=sccache applies to every job, so this job must
-      # install sccache too or `cargo metadata` fails with "could not execute process sccache".
+      # RUSTC_WRAPPER=sccache is set on this job, so sccache must be installed before any
+      # cargo call or `cargo metadata` fails with "could not execute process sccache".
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.11
 

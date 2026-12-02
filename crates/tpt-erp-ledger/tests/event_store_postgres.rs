@@ -48,7 +48,10 @@ async fn database_arbitrates_sequence_conflicts_and_reload_keeps_timestamps() {
     let mut a: PostgresEventStore<String> = PostgresEventStore::new(pool.clone());
     a.create_table().await.unwrap();
     let first = a
-        .append_versioned(Event::new("es-test-1".to_string(), "Created", &"x").unwrap(), 1)
+        .append_versioned(
+            Event::new("es-test-1".to_string(), "Created", &"x").unwrap(),
+            1,
+        )
         .unwrap();
     assert_eq!(first.sequence, 1);
 
@@ -60,7 +63,13 @@ async fn database_arbitrates_sequence_conflicts_and_reload_keeps_timestamps() {
         1,
     );
     assert!(
-        matches!(refused, Err(EventStoreError::Conflict { expected: 1, current: 1 })),
+        matches!(
+            refused,
+            Err(EventStoreError::Conflict {
+                expected: 1,
+                current: 1
+            })
+        ),
         "the database must refuse the duplicate sequence, got {refused:?}"
     );
     assert_eq!(b.version(&"es-test-1".to_string()), 0);

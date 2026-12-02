@@ -96,9 +96,7 @@ fn parse_entry(entry: &Value) -> Option<(Option<String>, KeyMaterial)> {
         return None;
     }
     let kid = entry.get("kid").and_then(Value::as_str).map(str::to_string);
-    let member = |name: &str| -> Option<Vec<u8>> {
-        b64url_decode(entry.get(name)?.as_str()?).ok()
-    };
+    let member = |name: &str| -> Option<Vec<u8>> { b64url_decode(entry.get(name)?.as_str()?).ok() };
     // A declared `alg` must agree with the algorithm the key is used for.
     let alg_ok = |expected: &str| {
         entry
@@ -144,7 +142,10 @@ fn push_der_len(len: usize, out: &mut Vec<u8>) {
         out.push(len as u8);
     } else {
         let bytes = len.to_be_bytes();
-        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len() - 1);
+        let first = bytes
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(bytes.len() - 1);
         out.push(0x80 | (bytes.len() - first) as u8);
         out.extend_from_slice(&bytes[first..]);
     }
@@ -205,7 +206,12 @@ mod tests {
     }
 
     /// Build `header.payload.signature`, with `sign` producing the raw signature bytes.
-    fn token(alg: &str, kid: Option<&str>, payload: &Value, sign: impl Fn(&[u8]) -> Vec<u8>) -> String {
+    fn token(
+        alg: &str,
+        kid: Option<&str>,
+        payload: &Value,
+        sign: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> String {
         let mut header = json!({ "alg": alg, "typ": "JWT" });
         if let Some(kid) = kid {
             header["kid"] = json!(kid);
@@ -234,8 +240,8 @@ mod tests {
     fn es256_token_verifies_with_its_kid() {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
         let public = pair.public_key().as_ref().to_vec();
         let jwks = json!({ "keys": [{
             "kty": "EC", "crv": "P-256", "kid": "ec-1", "alg": "ES256",
@@ -258,11 +264,17 @@ mod tests {
         }))
         .unwrap());
         let forged = format!("{head}.{forged_payload}.{sig}");
-        assert_eq!(config.verify(&forged).unwrap_err(), JwtAuthError::InvalidSignature);
+        assert_eq!(
+            config.verify(&forged).unwrap_err(),
+            JwtAuthError::InvalidSignature
+        );
 
         // A kid the set does not contain cannot verify.
         let unknown = token("ES256", Some("nope"), &claims(), sign);
-        assert_eq!(config.verify(&unknown).unwrap_err(), JwtAuthError::InvalidSignature);
+        assert_eq!(
+            config.verify(&unknown).unwrap_err(),
+            JwtAuthError::InvalidSignature
+        );
     }
 
     #[test]
@@ -298,8 +310,8 @@ mod tests {
         // An ES256-only set must not verify an RS256 token, even with a matching kid.
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
         let public = pair.public_key().as_ref().to_vec();
         let jwks = json!({ "keys": [{
             "kty": "EC", "crv": "P-256", "kid": "ec-1",

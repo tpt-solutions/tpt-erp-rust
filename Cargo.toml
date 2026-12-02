@@ -16,6 +16,7 @@ members = [
     "crates/tpt-erp-observability",
     "examples/quickstart",
     "examples/server",
+    "examples/erp-server",
     "examples/wms",
     "examples/mes",
     "examples/gl",
@@ -66,6 +67,10 @@ tpt-erp-bus = { path = "crates/tpt-erp-bus", version = "0.1.0" }
 tpt-erp-cache = { path = "crates/tpt-erp-cache", version = "0.1.0" }
 tpt-erp-observability = { path = "crates/tpt-erp-observability", version = "0.1.0" }
 gl = { path = "examples/gl", version = "0.1.0" }
+oms = { path = "examples/oms", version = "0.1.0" }
+pos = { path = "examples/pos", version = "0.1.0" }
+tms = { path = "examples/tms", version = "0.1.0" }
+erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }
 
 # Common third-party deps

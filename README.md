@@ -27,7 +27,7 @@ of ERP projects — data corruption, customization forks, and batch bottlenecks 
 | `tpt-erp-entity` | Runtime traits for the derives + an in-memory `Repository`, validation, audit, and RBAC hooks. |
 | `tpt-erp-ledger` | Event-sourced double-entry core, append-only `EventStore`, and a CQRS projection engine. |
 | `tpt-erp-tenant` | Isolation between companies, business units or clients inside one deployment: Postgres RLS + per-request tenant context (Axum extractor/middleware). A single company can use one tenant. |
-| `tpt-erp-wasm` | `wasmtime` sandbox for safe, computation-only, hot-loadable business-logic plugins. |
+| `tpt-erp-wasm` | `wasmi` sandbox for safe, computation-only, hot-loadable business-logic plugins. |
 | `tpt-erp-bus` | Event/pub-sub + background-job transport (Postgres-backed, in-memory reference). |
 | `tpt-erp-cache` | Tenant-scoped sessions + CQRS read-model cache (Redis/Dragonfly, in-memory reference). |
 | `tpt-erp-cli` | `tpt` CLI: scaffold, build, validate, and run WIT-based WebAssembly plugins. |
@@ -54,7 +54,7 @@ review (Phases 5 & 6), and the remaining hardening items have been resolved. See
 - [x] `tpt-erp-entity` runtime traits + in-memory **and Postgres (`sqlx`)** `Repository`
 - [x] `tpt-erp-ledger` event store (in-memory + Postgres mirror), double-entry rules, CQRS projection engine
 - [x] `tpt-erp-tenant` identification + Postgres RLS + **real JWT (HS256) auth** (Axum middleware behind the `auth` feature)
-- [x] `tpt-erp-wasm` `wasmtime` sandbox (computation-only, fuel/memory limited, hot-swap)
+- [x] `tpt-erp-wasm` `wasmi` sandbox (computation-only, fuel/memory limited, hot-swap)
 - [x] `tpt-erp-bus` (in-memory + Postgres) and `tpt-erp-cache` (in-memory + Redis/Dragonfly)
 - [x] `tpt-erp-cli` plugin tooling (`plugin new|build|validate|run`, `seed-demo`, `token`) and `tpt-erp-frontend` Leptos demo
 - [x] Reference implementations: 3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS, Fleet/TMS
@@ -96,6 +96,9 @@ curl -s -X POST http://localhost:3000/transactions \
 # 4. Read the tenant's balances (cross-tenant data is structurally isolated).
 curl -s http://localhost:3000/balances -H "Authorization: Bearer $TOKEN"
 ```
+
+Balances are signed: debits are stored as negative amounts and credits as positive, so
+the two legs of a balanced transaction carry equal magnitude and opposite sign.
 
 Without Docker, run the server directly (auth is enforced when `TPT_JWT_SECRET` is
 set; otherwise it falls back to dev-only header/subdomain tenant resolution):

@@ -41,7 +41,10 @@ async fn main() {
 
     // Fail closed on metrics too: /metrics is served only with a bearer token. Without one the
     // route is not mounted, so request counts are not exposed to anyone who can reach the port.
-    let app = match std::env::var("TPT_METRICS_TOKEN").ok().filter(|t| !t.is_empty()) {
+    let app = match std::env::var("TPT_METRICS_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty())
+    {
         Some(token) => match tpt_erp_observability::metrics_router_with_token(&token) {
             Ok(metrics) => app_default().merge(metrics),
             Err(e) => {

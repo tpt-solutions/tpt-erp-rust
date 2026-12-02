@@ -3,8 +3,8 @@
 //! These require no external service and form the basis of the unit
 //! tests; they also serve as the default backend for local development.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -212,11 +212,7 @@ mod tests {
         let b = tenant("globex");
 
         let s = sessions
-            .create(
-                a,
-                serde_json::Value::Null,
-                Some(Duration::from_secs(60)),
-            )
+            .create(a, serde_json::Value::Null, Some(Duration::from_secs(60)))
             .await
             .unwrap();
         assert!(sessions.get(&s.id).await.unwrap().is_some());

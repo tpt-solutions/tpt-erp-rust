@@ -22,10 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install mdBook
+      - name: Install mdBook and the Mermaid preprocessor
         uses: taiki-e/install-action@v2
         with:
-          tool: mdbook
+          tool: mdbook,mdbook-mermaid
 
       - name: Build book
         run: mdbook build
@@ -40,6 +40,8 @@ jobs:
         run: |
           mkdir -p _site
           cp -r target/book/. _site/
+          # Draft design documents are kept out of the published site.
+          rm -rf _site/internal
           cp -r target/doc _site/api
 
       - uses: actions/upload-pages-artifact@v3

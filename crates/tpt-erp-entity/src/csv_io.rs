@@ -148,7 +148,10 @@ fn cell_value(field: &OpenApiField, cell: &str) -> Result<Value, String> {
         Some("boolean") => match cell.to_ascii_lowercase().as_str() {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
-            _ => Err(format!("`{cell}` is not true or false for `{}`", field.name)),
+            _ => Err(format!(
+                "`{cell}` is not true or false for `{}`",
+                field.name
+            )),
         },
         Some("string") => Ok(Value::String(cell.to_string())),
         // Types without a declared JSON type (for example decimals) may be written as JSON.
@@ -157,7 +160,10 @@ fn cell_value(field: &OpenApiField, cell: &str) -> Result<Value, String> {
 }
 
 /// Parse CSV text into JSON objects keyed by field name, typed by each field's declared type.
-pub fn read_csv_objects(fields: &[OpenApiField], text: &str) -> Result<Vec<Map<String, Value>>, CsvError> {
+pub fn read_csv_objects(
+    fields: &[OpenApiField],
+    text: &str,
+) -> Result<Vec<Map<String, Value>>, CsvError> {
     let records = parse_records(text)?;
     let Some((header, body)) = records.split_first() else {
         return Ok(Vec::new());
@@ -184,7 +190,8 @@ pub fn read_csv_objects(fields: &[OpenApiField], text: &str) -> Result<Vec<Map<S
         }
         let mut obj = Map::new();
         for (field, cell) in columns.iter().zip(record) {
-            let value = cell_value(field, cell).map_err(|message| CsvError::Row { row, message })?;
+            let value =
+                cell_value(field, cell).map_err(|message| CsvError::Row { row, message })?;
             obj.insert(field.name.to_string(), value);
         }
         out.push(obj);
@@ -215,11 +222,15 @@ where
         .enumerate()
         .map(|(i, obj)| {
             let row = i + 2;
-            let entity: E = serde_json::from_value(Value::Object(obj))
-                .map_err(|e| CsvError::Row { row, message: e.to_string() })?;
-            entity
-                .validate()
-                .map_err(|e| CsvError::Row { row, message: e.to_string() })?;
+            let entity: E =
+                serde_json::from_value(Value::Object(obj)).map_err(|e| CsvError::Row {
+                    row,
+                    message: e.to_string(),
+                })?;
+            entity.validate().map_err(|e| CsvError::Row {
+                row,
+                message: e.to_string(),
+            })?;
             Ok(entity)
         })
         .collect()
@@ -231,10 +242,34 @@ mod tests {
 
     fn fields() -> Vec<OpenApiField> {
         vec![
-            OpenApiField { name: "name", json_type: Some("string"), format: None, required: true, filterable: true },
-            OpenApiField { name: "qty", json_type: Some("integer"), format: None, required: true, filterable: true },
-            OpenApiField { name: "note", json_type: Some("string"), format: None, required: false, filterable: true },
-            OpenApiField { name: "ok", json_type: Some("boolean"), format: None, required: false, filterable: true },
+            OpenApiField {
+                name: "name",
+                json_type: Some("string"),
+                format: None,
+                required: true,
+                filterable: true,
+            },
+            OpenApiField {
+                name: "qty",
+                json_type: Some("integer"),
+                format: None,
+                required: true,
+                filterable: true,
+            },
+            OpenApiField {
+                name: "note",
+                json_type: Some("string"),
+                format: None,
+                required: false,
+                filterable: true,
+            },
+            OpenApiField {
+                name: "ok",
+                json_type: Some("boolean"),
+                format: None,
+                required: false,
+                filterable: true,
+            },
         ]
     }
 

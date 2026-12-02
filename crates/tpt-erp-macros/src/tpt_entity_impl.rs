@@ -242,8 +242,8 @@ fn openapi_type(ty: &Type) -> (Option<&'static str>, Option<&'static str>, bool)
     match name.as_str() {
         "String" | "str" => (Some("string"), None, true),
         "bool" => (Some("boolean"), None, true),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
-        | "u128" | "usize" => (Some("integer"), None, true),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
+        | "usize" => (Some("integer"), None, true),
         "f32" | "f64" => (Some("number"), None, true),
         "DateTime" => (Some("string"), Some("date-time"), true),
         "Id" => (Some("string"), None, true),

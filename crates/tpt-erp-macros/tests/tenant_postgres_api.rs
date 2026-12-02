@@ -23,9 +23,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use tower::ServiceExt;
 use tpt_erp_entity::postgres_repo::TenantPostgresRepository;
-use tpt_erp_entity::{
-    AllowAll, Principal, TenantRepos, TptApi, TptEntity,
-};
+use tpt_erp_entity::{AllowAll, Principal, TenantRepos, TptApi, TptEntity};
 use tpt_erp_primitives::{Entity, Id};
 
 impl Entity for Widget {}
@@ -83,7 +81,9 @@ async fn send_as(
         builder = builder.header("x-test-tenant", t);
     }
     let req = builder
-        .body(axum::body::Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .body(axum::body::Body::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        ))
         .unwrap();
     app.clone().oneshot(req).await.unwrap()
 }
@@ -173,7 +173,10 @@ async fn tenant_router_over_postgres_isolates_tenants() {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert!(has_version, "create_table must add the version column to an existing table");
+    assert!(
+        has_version,
+        "create_table must add the version column to an existing table"
+    );
 
     let app_pool = PgPool::connect_with(
         PgConnectOptions::from_str(&url)
@@ -204,7 +207,14 @@ async fn tenant_router_over_postgres_isolates_tenants() {
     let now = Utc::now();
     let id = Id::<Widget>::new();
 
-    let r = send_as(&app, "POST", "/widgets", Some("acme"), Some(sample(id, "Secret", now))).await;
+    let r = send_as(
+        &app,
+        "POST",
+        "/widgets",
+        Some("acme"),
+        Some(sample(id, "Secret", now)),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::CREATED);
 
     // Visible to acme only, through the router.
@@ -216,9 +226,23 @@ async fn tenant_router_over_postgres_isolates_tenants() {
     assert_eq!(page["total"], 0);
 
     // globex cannot overwrite or delete acme's row by id.
-    let r = send_as(&app, "PUT", &format!("/widgets/{id}"), Some("globex"), Some(sample(id, "Hijack", now))).await;
+    let r = send_as(
+        &app,
+        "PUT",
+        &format!("/widgets/{id}"),
+        Some("globex"),
+        Some(sample(id, "Hijack", now)),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let r = send_as(&app, "DELETE", &format!("/widgets/{id}"), Some("globex"), None).await;
+    let r = send_as(
+        &app,
+        "DELETE",
+        &format!("/widgets/{id}"),
+        Some("globex"),
+        None,
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     let r = send_as(&app, "GET", &format!("/widgets/{id}"), Some("acme"), None).await;
     assert_eq!(json_of(r).await["name"], "Secret");
@@ -228,10 +252,26 @@ async fn tenant_router_over_postgres_isolates_tenants() {
     let r = send_as(&app, "GET", &format!("/widgets/{id}"), Some("acme"), None).await;
     let etag = r.headers()["etag"].to_str().unwrap().to_string();
     assert_eq!(etag, "\"1\"");
-    let r = send_as_if_match(&app, "PUT", &format!("/widgets/{id}"), "acme", Some(&etag), sample(id, "Edited", now)).await;
+    let r = send_as_if_match(
+        &app,
+        "PUT",
+        &format!("/widgets/{id}"),
+        "acme",
+        Some(&etag),
+        sample(id, "Edited", now),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(r.headers()["etag"], "\"2\"");
-    let r = send_as_if_match(&app, "PUT", &format!("/widgets/{id}"), "acme", Some(&etag), sample(id, "Stale", now)).await;
+    let r = send_as_if_match(
+        &app,
+        "PUT",
+        &format!("/widgets/{id}"),
+        "acme",
+        Some(&etag),
+        sample(id, "Stale", now),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::PRECONDITION_FAILED);
     let r = send_as(&app, "GET", &format!("/widgets/{id}"), Some("acme"), None).await;
     assert_eq!(json_of(r).await["name"], "Edited");

@@ -84,7 +84,10 @@ async fn balances_as_of_excludes_later_postings() {
 
     let (status, past) = balances(&app, "acme", &format!("?as_of={cutoff}")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(past[&cash], "-100.00", "the later posting must not be replayed");
+    assert_eq!(
+        past[&cash], "-100.00",
+        "the later posting must not be replayed"
+    );
 }
 
 #[tokio::test]

@@ -5,9 +5,7 @@
 
 use chrono::NaiveDate;
 use tpt_erp_entity::postgres_repo::{PostgresRepository, TenantPostgresRepository};
-use tpt_erp_entity::{
-    ApplyFilter, InMemoryRepository, Pagination, Repository, TptEntity,
-};
+use tpt_erp_entity::{ApplyFilter, InMemoryRepository, Pagination, Repository, TptEntity};
 use tpt_erp_primitives::{Entity, Id};
 
 impl Entity for Widget {}
@@ -44,7 +42,16 @@ struct Gadget {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn widget(name: &str, qty: i64, y: i32, m: u32, d: u32, active: bool, price: f64, sku: &str) -> Widget {
+fn widget(
+    name: &str,
+    qty: i64,
+    y: i32,
+    m: u32,
+    d: u32,
+    active: bool,
+    price: f64,
+    sku: &str,
+) -> Widget {
     Widget {
         id: Id::new(),
         name: name.into(),
@@ -78,7 +85,10 @@ fn pushdown_decisions() {
         name: Some("bolt".into()),
         ..Default::default()
     };
-    assert!(name.sql_conditions().is_some(), "string equality is pushed down");
+    assert!(
+        name.sql_conditions().is_some(),
+        "string equality is pushed down"
+    );
 
     let contains = WidgetFilter {
         name_contains: Some("ol".into()),
@@ -90,19 +100,28 @@ fn pushdown_decisions() {
         shipped_min: NaiveDate::from_ymd_opt(2026, 1, 1),
         ..Default::default()
     };
-    assert!(shipped.sql_conditions().is_some(), "date ranges are pushed down");
+    assert!(
+        shipped.sql_conditions().is_some(),
+        "date ranges are pushed down"
+    );
 
     let price = WidgetFilter {
         price_min: Some(1.0),
         ..Default::default()
     };
-    assert!(price.sql_conditions().is_none(), "float ranges stay in Rust");
+    assert!(
+        price.sql_conditions().is_none(),
+        "float ranges stay in Rust"
+    );
 
     let renamed = WidgetFilter {
         sku: Some("A1".into()),
         ..Default::default()
     };
-    assert!(renamed.sql_conditions().is_none(), "renamed fields stay in Rust");
+    assert!(
+        renamed.sql_conditions().is_none(),
+        "renamed fields stay in Rust"
+    );
 
     // One non-pushable predicate sends the whole query down the in-memory path.
     let mixed = WidgetFilter {
@@ -121,12 +140,34 @@ fn pushdown_decisions() {
 
 fn filters() -> Vec<(&'static str, WidgetFilter)> {
     vec![
-        ("name equality", WidgetFilter { name: Some("bolt".into()), ..Default::default() }),
-        ("name contains", WidgetFilter { name_contains: Some("ol".into()), ..Default::default() }),
-        ("name prefix", WidgetFilter { name_prefix: Some("b".into()), ..Default::default() }),
+        (
+            "name equality",
+            WidgetFilter {
+                name: Some("bolt".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "name contains",
+            WidgetFilter {
+                name_contains: Some("ol".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "name prefix",
+            WidgetFilter {
+                name_prefix: Some("b".into()),
+                ..Default::default()
+            },
+        ),
         (
             "qty range",
-            WidgetFilter { qty_min: Some(3), qty_max: Some(12), ..Default::default() },
+            WidgetFilter {
+                qty_min: Some(3),
+                qty_max: Some(12),
+                ..Default::default()
+            },
         ),
         (
             "shipped range",
@@ -136,9 +177,27 @@ fn filters() -> Vec<(&'static str, WidgetFilter)> {
                 ..Default::default()
             },
         ),
-        ("bool equality", WidgetFilter { active: Some(true), ..Default::default() }),
-        ("float range (in Rust)", WidgetFilter { price_min: Some(2.0), ..Default::default() }),
-        ("renamed field (in Rust)", WidgetFilter { sku: Some("B2".into()), ..Default::default() }),
+        (
+            "bool equality",
+            WidgetFilter {
+                active: Some(true),
+                ..Default::default()
+            },
+        ),
+        (
+            "float range (in Rust)",
+            WidgetFilter {
+                price_min: Some(2.0),
+                ..Default::default()
+            },
+        ),
+        (
+            "renamed field (in Rust)",
+            WidgetFilter {
+                sku: Some("B2".into()),
+                ..Default::default()
+            },
+        ),
         (
             "pushed + in-Rust combined",
             WidgetFilter {
@@ -172,7 +231,13 @@ where
     R: Repository<Widget>,
 {
     let page = repo
-        .list(Pagination { page: 1, per_page: n }, filter)
+        .list(
+            Pagination {
+                page: 1,
+                per_page: n,
+            },
+            filter,
+        )
         .await
         .unwrap();
     let mut ids: Vec<String> = page.items.iter().map(|w| w.id.to_string()).collect();
@@ -201,14 +266,23 @@ async fn pushdown_matches_in_memory() {
     for (label, filter) in filters() {
         let expected = answer(&memory, filter.clone(), 100).await;
         let actual = answer(&sql, filter, 100).await;
-        assert_eq!(actual, expected, "filter `{label}` differs between SQL and in-memory");
+        assert_eq!(
+            actual, expected,
+            "filter `{label}` differs between SQL and in-memory"
+        );
     }
 
     // Pages from the SQL path cover every row exactly once.
     let mut seen = Vec::new();
     for page_no in 1..=3 {
         let page = sql
-            .list(Pagination { page: page_no, per_page: 2 }, no_filter())
+            .list(
+                Pagination {
+                    page: page_no,
+                    per_page: 2,
+                },
+                no_filter(),
+            )
             .await
             .unwrap();
         assert_eq!(page.total, 6);
@@ -263,17 +337,39 @@ async fn tenant_pushdown_is_scoped_and_matches_in_memory() {
         .unwrap();
 
     let filters = [
-        GadgetFilter { name_prefix: Some("bolt".into()), ..Default::default() },
-        GadgetFilter { qty_min: Some(4), qty_max: Some(20), ..Default::default() },
-        GadgetFilter { sku: Some("A1".into()), ..Default::default() },
+        GadgetFilter {
+            name_prefix: Some("bolt".into()),
+            ..Default::default()
+        },
+        GadgetFilter {
+            qty_min: Some(4),
+            qty_max: Some(20),
+            ..Default::default()
+        },
+        GadgetFilter {
+            sku: Some("A1".into()),
+            ..Default::default()
+        },
     ];
     for filter in filters {
         let page_mem = memory
-            .list(Pagination { page: 1, per_page: 100 }, filter.clone())
+            .list(
+                Pagination {
+                    page: 1,
+                    per_page: 100,
+                },
+                filter.clone(),
+            )
             .await
             .unwrap();
         let page_sql = acme
-            .list(Pagination { page: 1, per_page: 100 }, filter)
+            .list(
+                Pagination {
+                    page: 1,
+                    per_page: 100,
+                },
+                filter,
+            )
             .await
             .unwrap();
         let mut mem: Vec<String> = page_mem.items.iter().map(|g| g.id.to_string()).collect();

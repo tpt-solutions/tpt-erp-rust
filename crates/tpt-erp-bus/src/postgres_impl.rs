@@ -411,7 +411,13 @@ async fn fetch(state: &Cursor) -> Result<Vec<(i64, String, Vec<u8>)>, sqlx::Erro
     .fetch_all(&state.pool)
     .await?;
     rows.iter()
-        .map(|r| Ok((r.try_get("seq")?, r.try_get("subject")?, r.try_get("payload")?)))
+        .map(|r| {
+            Ok((
+                r.try_get("seq")?,
+                r.try_get("subject")?,
+                r.try_get("payload")?,
+            ))
+        })
         .collect()
 }
 
@@ -451,16 +457,17 @@ fn ack_for(state: &Cursor, seq: i64) -> AckFn {
         // Update the in-memory tracker synchronously so ordering is decided at ack time;
         // only the durable write is deferred to the returned future.
         let advanced = tracker.lock().ack(seq);
-        let fut: Pin<Box<dyn Future<Output = Result<(), BusError>> + Send>> = Box::pin(async move {
-            match advanced {
-                // A failed write is reported to the caller. The cursor is re-sent on the next
-                // ack, and an unpersisted position only means redelivery after a restart.
-                Some(cursor) => persist_cursor(&pool, &consumer, &subject, cursor)
-                    .await
-                    .map_err(backend_err),
-                None => Ok(()),
-            }
-        });
+        let fut: Pin<Box<dyn Future<Output = Result<(), BusError>> + Send>> =
+            Box::pin(async move {
+                match advanced {
+                    // A failed write is reported to the caller. The cursor is re-sent on the next
+                    // ack, and an unpersisted position only means redelivery after a restart.
+                    Some(cursor) => persist_cursor(&pool, &consumer, &subject, cursor)
+                        .await
+                        .map_err(backend_err),
+                    None => Ok(()),
+                }
+            });
         fut
     })
 }
@@ -611,7 +618,8 @@ impl JobQueue for PostgresBus {
 
     async fn subscribe_jobs(&self, job_type: &str) -> Result<MessageStream, BusError> {
         let subject = format!("jobs.{job_type}");
-        self.open(&subject, &subject, StartPosition::Beginning).await
+        self.open(&subject, &subject, StartPosition::Beginning)
+            .await
     }
 }
 
@@ -647,7 +655,11 @@ mod tracker_tests {
         let mut t = delivered(0, &[1, 2, 3]);
         assert_eq!(t.ack(3), None, "1 and 2 still outstanding");
         assert_eq!(t.ack(2), None, "1 still outstanding");
-        assert_eq!(t.ack(1), Some(3), "everything acked, cursor moves to delivered");
+        assert_eq!(
+            t.ack(1),
+            Some(3),
+            "everything acked, cursor moves to delivered"
+        );
     }
 
     #[test]
@@ -691,7 +703,9 @@ mod tests {
     async fn bus() -> PostgresBus {
         let url = std::env::var("TPT_TEST_POSTGRES_URL")
             .expect("set TPT_TEST_POSTGRES_URL to run the postgres bus tests");
-        PostgresBus::connect(&url).await.expect("connect to test database")
+        PostgresBus::connect(&url)
+            .await
+            .expect("connect to test database")
     }
 
     /// Sequence numbers of every stored row on `subject`, in publish order.
@@ -704,12 +718,14 @@ mod tests {
     }
 
     async fn stored_cursor(bus: &PostgresBus, consumer: &str, subject: &str) -> i64 {
-        sqlx::query_scalar("SELECT cursor FROM tpt_bus_cursors WHERE consumer = $1 AND subject = $2")
-            .bind(consumer)
-            .bind(subject)
-            .fetch_one(&bus.pool)
-            .await
-            .unwrap()
+        sqlx::query_scalar(
+            "SELECT cursor FROM tpt_bus_cursors WHERE consumer = $1 AND subject = $2",
+        )
+        .bind(consumer)
+        .bind(subject)
+        .fetch_one(&bus.pool)
+        .await
+        .unwrap()
     }
 
     /// Wait until the persisted cursor for `consumer` on `subject` reaches `expected`
@@ -732,7 +748,9 @@ mod tests {
         let mut exact = b.subscribe(&format!("{base}.created")).await.unwrap();
         let mut prefix = b.subscribe(&format!("{base}.>")).await.unwrap();
 
-        b.publish(&format!("{base}.created"), b"evt-1").await.unwrap();
+        b.publish(&format!("{base}.created"), b"evt-1")
+            .await
+            .unwrap();
 
         let e = exact.next().await.unwrap();
         assert_eq!(e.payload, b"evt-1");
@@ -966,7 +984,10 @@ mod tests {
             .await
             .unwrap();
         let next = tokio::time::timeout(Duration::from_millis(300), fresh.next()).await;
-        assert!(next.is_err(), "nothing should be redelivered after the cursor moved on");
+        assert!(
+            next.is_err(),
+            "nothing should be redelivered after the cursor moved on"
+        );
     }
 
     /// `try_ack` resolves only after the cursor write, so the stored position is already current when

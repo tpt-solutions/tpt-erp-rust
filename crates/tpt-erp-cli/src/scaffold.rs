@@ -89,7 +89,10 @@ impl Source {
             Source::Path(root) => {
                 let dir = root.join("crates").join(krate).display().to_string();
                 // TOML strings are read literally here, so forward slashes avoid escaping.
-                format!("{krate} = {{ path = \"{}\"{feats} }}", dir.replace('\\', "/"))
+                format!(
+                    "{krate} = {{ path = \"{}\"{feats} }}",
+                    dir.replace('\\', "/")
+                )
             }
         }
     }
@@ -172,7 +175,9 @@ pub(crate) fn validate_entity_name(name: &str) -> anyhow::Result<()> {
     let ok = name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && name.chars().all(|c| c.is_ascii_alphanumeric());
     if !ok {
-        bail!("entity name `{name}` must be PascalCase letters and digits, for example `OrderLine`");
+        bail!(
+            "entity name `{name}` must be PascalCase letters and digits, for example `OrderLine`"
+        );
     }
     Ok(())
 }
@@ -191,7 +196,9 @@ pub(crate) fn parse_field(spec: &str) -> anyhow::Result<Field> {
         "int" => Kind::Int,
         "bool" => Kind::Bool,
         "datetime" => Kind::DateTime,
-        other => bail!("field `{name}` has unknown type `{other}` (use string, int, bool, or datetime)"),
+        other => {
+            bail!("field `{name}` has unknown type `{other}` (use string, int, bool, or datetime)")
+        }
     };
     let valid_ident = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name
@@ -204,7 +211,9 @@ pub(crate) fn parse_field(spec: &str) -> anyhow::Result<Field> {
         bail!("field name `{name}` is a Rust keyword");
     }
     if RESERVED_FIELDS.contains(&name) {
-        bail!("field name `{name}` is reserved; the entity derive adds it (or its audit twin) itself");
+        bail!(
+            "field name `{name}` is reserved; the entity derive adds it (or its audit twin) itself"
+        );
     }
     Ok(Field {
         name: name.to_string(),
@@ -355,7 +364,8 @@ fn cargo_toml(name: &str, src: &Source, vertical: bool) -> String {
         "chrono = { version = \"0.4\", features = [\"serde\"] }".to_string(),
         "serde = { version = \"1\", features = [\"derive\"] }".to_string(),
         "serde_json = \"1\"".to_string(),
-        "tokio = { version = \"1\", features = [\"macros\", \"net\", \"rt-multi-thread\"] }".to_string(),
+        "tokio = { version = \"1\", features = [\"macros\", \"net\", \"rt-multi-thread\"] }"
+            .to_string(),
         src.dep("tpt-erp-entity", &[]),
         src.dep("tpt-erp-primitives", &[]),
         // `axum` brings the `auth_middleware` the generated `app` layers onto the routes.
@@ -500,7 +510,10 @@ pub(crate) fn service_files(
         ("src/lib.rs".to_string(), lib_rs(&lib)),
         ("src/main.rs".to_string(), main_rs(&lib)),
         ("README.md".to_string(), readme(name, template)),
-        (".gitignore".to_string(), "/target\nCargo.lock\n".to_string()),
+        (
+            ".gitignore".to_string(),
+            "/target\nCargo.lock\n".to_string(),
+        ),
     ];
     let snakes: Vec<String> = entities.iter().map(Entity::snake).collect();
     files.push(("src/entities/mod.rs".to_string(), entities_mod(&snakes)));
@@ -557,7 +570,10 @@ pub(crate) fn run_new(cmd: NewCommand) -> anyhow::Result<()> {
         .to_string();
     validate_project_name(&name)?;
     if cmd.name.exists() && !cmd.force {
-        bail!("{} already exists (use --force to overwrite)", cmd.name.display());
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            cmd.name.display()
+        );
     }
 
     if cmd.template == "plugin" {
@@ -610,7 +626,10 @@ pub(crate) fn run_entity(cmd: EntityCommand) -> anyhow::Result<()> {
     }
     let module_path = entities_dir.join(format!("{}.rs", entity.snake()));
     if module_path.exists() && !args.force {
-        bail!("{} already exists (use --force to overwrite)", module_path.display());
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            module_path.display()
+        );
     }
 
     std::fs::write(&module_path, entity_module(&entity))?;
@@ -676,7 +695,14 @@ mod tests {
     #[test]
     fn fields_parse_types_and_optionality() {
         let f = parse_field("note:string?").unwrap();
-        assert_eq!(f, Field { name: "note".into(), kind: Kind::Str, optional: true });
+        assert_eq!(
+            f,
+            Field {
+                name: "note".into(),
+                kind: Kind::Str,
+                optional: true
+            }
+        );
         assert_eq!(parse_field("qty:int").unwrap().kind, Kind::Int);
         assert_eq!(parse_field("paid:bool").unwrap().kind, Kind::Bool);
         assert_eq!(parse_field("due:datetime?").unwrap().kind, Kind::DateTime);
@@ -689,7 +715,10 @@ mod tests {
         assert!(parse_field("Name:string").is_err(), "not snake_case");
         assert!(parse_field("type:string").is_err(), "keyword");
         assert!(parse_field("created_at:datetime").is_err(), "reserved");
-        assert!(parse_entity("Order", &spec(&["a:int", "a:int"])).is_err(), "duplicate");
+        assert!(
+            parse_entity("Order", &spec(&["a:int", "a:int"])).is_err(),
+            "duplicate"
+        );
     }
 
     #[test]
@@ -738,7 +767,11 @@ mod tests {
         let dep = Source::Path(PathBuf::from("C:\\src\\tpt")).dep("tpt-erp-tenant", &["auth"]);
         assert!(dep.contains("path = \"C:/src/tpt/crates/tpt-erp-tenant\""));
         assert!(dep.contains("features = [\"auth\"]"));
-        assert!(Source::Git.dep("tpt-erp-entity", &[]).contains("git = \"https://"));
+        assert!(
+            Source::Git
+                .dep("tpt-erp-entity", &[])
+                .contains("git = \"https://")
+        );
     }
 
     #[test]
@@ -759,6 +792,9 @@ mod tests {
         let files = service_files("shop", "api", &Source::Git, &[]);
         assert!(!files.iter().any(|(p, _)| p == "tests/api.rs"));
         let cargo = &files.iter().find(|(p, _)| p == "Cargo.toml").unwrap().1;
-        assert!(cargo.contains("[workspace]"), "generated crates stand alone");
+        assert!(
+            cargo.contains("[workspace]"),
+            "generated crates stand alone"
+        );
     }
 }

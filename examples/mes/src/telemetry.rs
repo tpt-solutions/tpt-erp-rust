@@ -6,9 +6,9 @@
 //! the [`TelemetryStore`] trait isolates storage so a TimescaleDB backend can be dropped in
 //! later without touching the aggregation logic.
 
+use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::HashMap;
-use parking_lot::Mutex;
 
 /// A single machine telemetry sample.
 #[derive(Debug, Clone, PartialEq)]

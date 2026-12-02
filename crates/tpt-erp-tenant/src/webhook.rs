@@ -30,7 +30,8 @@ fn mac(secret: &[u8], timestamp: i64, body: &[u8]) -> Result<HmacSha256, Webhook
     if secret.is_empty() {
         return Err(WebhookError::Malformed);
     }
-    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(secret).map_err(|_| WebhookError::Malformed)?;
+    let mut mac =
+        <HmacSha256 as KeyInit>::new_from_slice(secret).map_err(|_| WebhookError::Malformed)?;
     mac.update(timestamp.to_string().as_bytes());
     mac.update(b".");
     mac.update(body);

@@ -18,12 +18,24 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   instead. `tpt plugin run` now prints `fuel: N` rather than a `usage[...]` line.
 
 ### Changed
+- **Breaking:** `OmsApp::router()` no longer injects an anonymous principal. Mounting it without
+  authentication returns `401` on the catalog.
+- `bus-visualizer` is also a library: `router(bus)` and `run_demo_loop(bus)`. The standalone binary is unchanged.
 - **Breaking:** the event/job bus is now Postgres-backed. The `nats` feature of
   `tpt-erp-bus` was replaced by `postgres`, and the `TPT_BUS_URL` and `TPT_NATS_STREAM`
   environment variables were removed. Migrate by enabling the `postgres` feature and
   setting `TPT_DATABASE_URL`.
 
 ### Added
+- `erp-server` (`examples/erp-server`): the OMS, POS and TMS verticals behind one JWT-authenticated,
+  tenant-scoped API. Each tenant gets its own vertical instances, seeded with demo products. Requires
+  `TPT_JWT_SECRET`.
+- `/admin/events` on `erp-server`: the live event-bus visualizer, gated to the `admin` role.
+- `tpt plugin restate old.wasm new.wasm fixtures.json [--fail-on-change]`: replays recorded cases through
+  two plugin versions and reports every case whose output or failure changed.
+- `scripts/docs-as-tests.sh` and a `docs` CI job: dry-run every Makefile target, run the quickstart, and
+  run the README API flow against a live server.
+- Documentation: plugin-author guide, threat model, migration guide, and Mermaid diagrams in the mdBook site.
 - `tpt-erp-observability` crate: structured `tracing` subscriber driven by `RUST_LOG`
   and a Prometheus `/metrics` endpoint, wired into the reference server.
 - WASM plugin runtime now caps module size before compilation (`max_module_bytes`),
@@ -43,6 +55,11 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   `Dockerfile` (all `1.97`).
 
 ### Fixed
+- OMS product catalog: the `StaffAuth` policy ignored the caller's roles, so any authenticated token could
+  delete products. Products now use `CatalogAuth`, and `StaffAuth` requires a `staff` or `admin` role.
+- Wasm runtime: memory-limit failures are matched on typed wasmi error kinds, not on message text.
+- Dockerfile: the builder stage now copies `vendor/`, so the `sync_wrapper` patch resolves and the image builds.
+- Documentation that named `wasmtime` and an epoch sandbox now describes the wasmi runtime.
 - Hardening pass (see `todo.md` Phase 5): RBAC principal is no longer clobbered by the
   generated router; the WASM wall-clock epoch ticker fires; OMS saga refund/await bugs
   fixed; WMS inventory floor check; NATS ack-after-process and wildcard consumer names;

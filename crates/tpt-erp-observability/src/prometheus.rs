@@ -126,13 +126,21 @@ impl Registry {
     /// Look up `key`, creating it with `make` if absent. A key already registered as a
     /// different kind gets a detached cell, so recording never panics and never corrupts
     /// the existing series.
-    fn entry(&self, key: &Key, make: impl FnOnce() -> Entry, same_kind: fn(&Entry) -> bool) -> Entry {
+    fn entry(
+        &self,
+        key: &Key,
+        make: impl FnOnce() -> Entry,
+        same_kind: fn(&Entry) -> bool,
+    ) -> Entry {
         let mut entries = lock(&self.entries);
         let existing = entries.entry(key.clone()).or_insert_with(make).clone();
         if same_kind(&existing) {
             existing
         } else {
-            tracing::warn!(metric = key.name(), "metric re-registered with a different kind");
+            tracing::warn!(
+                metric = key.name(),
+                "metric re-registered with a different kind"
+            );
             // The series already exists with another kind; hand back a detached cell.
             match existing {
                 Entry::Counter(_) => Entry::Counter(Arc::default()),
@@ -146,7 +154,13 @@ impl Registry {
     pub(crate) fn render(&self) -> String {
         let mut rows: Vec<(String, String, Entry)> = lock(&self.entries)
             .iter()
-            .map(|(key, entry)| (key.name().to_string(), label_block(key, None), entry.clone()))
+            .map(|(key, entry)| {
+                (
+                    key.name().to_string(),
+                    label_block(key, None),
+                    entry.clone(),
+                )
+            })
             .collect();
         rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
 
@@ -279,7 +293,13 @@ mod tests {
     use super::*;
 
     fn key(name: &'static str, labels: &[(&'static str, &'static str)]) -> Key {
-        Key::from_parts(name, labels.iter().map(|(k, v)| metrics::Label::new(*k, *v)).collect::<Vec<_>>())
+        Key::from_parts(
+            name,
+            labels
+                .iter()
+                .map(|(k, v)| metrics::Label::new(*k, *v))
+                .collect::<Vec<_>>(),
+        )
     }
 
     fn meta() -> Metadata<'static> {
@@ -291,7 +311,8 @@ mod tests {
         let r = Registry::default();
         r.register_counter(&key("tpt_requests_total", &[("route", "/a")]), &meta())
             .increment(3);
-        r.register_gauge(&key("tpt_queue_depth", &[]), &meta()).set(2.5);
+        r.register_gauge(&key("tpt_queue_depth", &[]), &meta())
+            .set(2.5);
         let h = r.register_histogram(&key("tpt_latency_seconds", &[]), &meta());
         h.record(0.004);
         h.record(3.0);
@@ -319,7 +340,8 @@ mod tests {
     #[test]
     fn label_values_are_escaped() {
         let r = Registry::default();
-        r.register_counter(&key("c", &[("v", "a\"b\\c\nd")]), &meta()).increment(1);
+        r.register_counter(&key("c", &[("v", "a\"b\\c\nd")]), &meta())
+            .increment(1);
         assert!(r.render().contains(r#"c{v="a\"b\\c\nd"} 1"#));
     }
 }

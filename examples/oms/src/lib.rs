@@ -25,7 +25,7 @@ pub mod returns;
 pub mod saga;
 
 pub use catalog::{
-    CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow, StaffAuth,
+    CatalogAuth, CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow, StaffAuth,
 };
 pub use checkout::{CheckoutLine, CheckoutOutcome, OmsApp, OmsError};
 pub use promo::{PromoEngine, PromoHost};

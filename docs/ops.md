@@ -73,6 +73,7 @@ The server exposes `GET /health`. The chart configures `livenessProbe` and
 - RLS keeps tenants isolated at the storage layer. Always set `app.tenant_id` per
   transaction (the `tenant_rls_middleware` does this) and never reuse a connection
   across tenants without re-issuing `SET LOCAL`.
-- WASM plugins run in a fuel/memory/epoch-sandboxed `wasmtime` runtime; cap module size
+- WASM plugins run in a fuel/memory-limited `wasmi` runtime with no WASI and no wall-clock
+  watchdog (see [Plugin authoring](plugin-authoring.md#resource-limits)); cap module size
   via `RuntimeConfig::max_module_bytes` and validate plugins against the `plugin` WIT
   world before upload (`tpt plugin validate`).

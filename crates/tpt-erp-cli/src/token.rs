@@ -55,7 +55,11 @@ pub(crate) fn run(cmd: TokenCommand) -> Result<()> {
             // No built-in default key: a guessable secret would let anyone mint valid tokens.
             let secret = m
                 .secret
-                .or_else(|| std::env::var("TPT_JWT_SECRET").ok().filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    std::env::var("TPT_JWT_SECRET")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                })
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "no signing secret: pass --secret or set TPT_JWT_SECRET (at least 32 bytes)"

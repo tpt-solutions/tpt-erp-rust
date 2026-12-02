@@ -7,9 +7,11 @@ mod common;
 use std::sync::Arc;
 
 use common::{read_frame, write_packet};
-use mqtt::control::variable_header::ConnectReturnCode;
-use mqtt::packet::{ConnackPacket, PublishPacket, QoSWithPacketIdentifier, SubackPacket, VariablePacket};
 use mqtt::TopicName;
+use mqtt::control::variable_header::ConnectReturnCode;
+use mqtt::packet::{
+    ConnackPacket, PublishPacket, QoSWithPacketIdentifier, SubackPacket, VariablePacket,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use rustls::{RootCertStore, ServerConfig};
 use tokio::net::TcpListener;
@@ -54,10 +56,16 @@ async fn subscribes_and_receives_over_tls() {
     let broker = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut sock = acceptor.accept(tcp).await.expect("TLS handshake succeeds");
-        assert!(matches!(read_frame(&mut sock).await, VariablePacket::ConnectPacket(_)));
+        assert!(matches!(
+            read_frame(&mut sock).await,
+            VariablePacket::ConnectPacket(_)
+        ));
         write_packet(
             &mut sock,
-            VariablePacket::ConnackPacket(ConnackPacket::new(false, ConnectReturnCode::ConnectionAccepted)),
+            VariablePacket::ConnackPacket(ConnackPacket::new(
+                false,
+                ConnectReturnCode::ConnectionAccepted,
+            )),
         )
         .await;
         let pid = match read_frame(&mut sock).await {
@@ -82,7 +90,9 @@ async fn subscribes_and_receives_over_tls() {
 
     let config = tls::client_config_with_roots(trusted_test_ca()).unwrap();
     let name = ServerName::try_from("localhost").unwrap();
-    let mut client = Client::connect_tls(addr, name, config, "tls-client", 30).await.unwrap();
+    let mut client = Client::connect_tls(addr, name, config, "tls-client", 30)
+        .await
+        .unwrap();
     client.subscribe("gps/#").await.unwrap();
     assert_eq!(client.next_payload().await.unwrap(), b"secure");
     broker.await.unwrap();
@@ -102,5 +112,9 @@ async fn refuses_a_broker_certificate_from_an_untrusted_ca() {
     let config = tls::client_config().unwrap();
     let name = ServerName::try_from("localhost").unwrap();
     let result = Client::connect_tls(addr, name, config, "untrusted", 30).await;
-    assert!(matches!(result, Err(tpt_erp_mqtt::MqttError::Io(_))), "got {:?}", result.err());
+    assert!(
+        matches!(result, Err(tpt_erp_mqtt::MqttError::Io(_))),
+        "got {:?}",
+        result.err()
+    );
 }

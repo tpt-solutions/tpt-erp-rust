@@ -12,8 +12,8 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use mqtt::packet::{
-    ConnectPacket, DisconnectPacket, PingreqPacket, PubackPacket, PublishPacket, SubscribePacket,
-    VariablePacket, QoSWithPacketIdentifier,
+    ConnectPacket, DisconnectPacket, PingreqPacket, PubackPacket, PublishPacket,
+    QoSWithPacketIdentifier, SubscribePacket, VariablePacket,
 };
 use mqtt::{Decodable, Encodable, QualityOfService, TopicFilter, TopicName};
 
@@ -103,7 +103,11 @@ impl Client<tokio_rustls::client::TlsStream<TcpStream>> {
 }
 
 impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
-    async fn handshake(stream: S, client_id: &str, keep_alive_secs: u16) -> Result<Self, MqttError> {
+    async fn handshake(
+        stream: S,
+        client_id: &str,
+        keep_alive_secs: u16,
+    ) -> Result<Self, MqttError> {
         let keep_alive_secs = if keep_alive_secs == 0 {
             DEFAULT_KEEP_ALIVE_SECS
         } else {
@@ -126,7 +130,10 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
         match client.read_packet().await? {
             VariablePacket::ConnackPacket(ack) => {
                 let code = ack.connect_return_code();
-                if matches!(code, mqtt::control::variable_header::ConnectReturnCode::ConnectionAccepted) {
+                if matches!(
+                    code,
+                    mqtt::control::variable_header::ConnectReturnCode::ConnectionAccepted
+                ) {
                     Ok(client)
                 } else {
                     Err(MqttError::Refused(format!("{code:?}")))
@@ -142,7 +149,8 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
         let filter = TopicFilter::new(topic).map_err(|e| MqttError::Topic(format!("{e:?}")))?;
         let id = self.packet_id();
         let subscribe = SubscribePacket::new(id, vec![(filter, QualityOfService::Level1)]);
-        self.send(VariablePacket::SubscribePacket(subscribe)).await?;
+        self.send(VariablePacket::SubscribePacket(subscribe))
+            .await?;
         loop {
             let packet = self.read_packet().await?;
             if let VariablePacket::SubackPacket(ack) = &packet
@@ -155,7 +163,11 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
     }
 
     /// Publish `payload` to `topic` at QoS 0 (fire and forget).
-    pub async fn publish(&mut self, topic: &str, payload: impl Into<Vec<u8>>) -> Result<(), MqttError> {
+    pub async fn publish(
+        &mut self,
+        topic: &str,
+        payload: impl Into<Vec<u8>>,
+    ) -> Result<(), MqttError> {
         let topic = TopicName::new(topic).map_err(|e| MqttError::Topic(format!("{e:?}")))?;
         let packet = PublishPacket::new(topic, QoSWithPacketIdentifier::Level0, payload);
         self.send(VariablePacket::PublishPacket(packet)).await
@@ -184,7 +196,8 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
 
     /// Send DISCONNECT and close the connection.
     pub async fn disconnect(mut self) -> Result<(), MqttError> {
-        self.send(VariablePacket::DisconnectPacket(DisconnectPacket::new())).await?;
+        self.send(VariablePacket::DisconnectPacket(DisconnectPacket::new()))
+            .await?;
         self.stream.shutdown().await?;
         Ok(())
     }
@@ -211,7 +224,8 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
                 match publish.qos() {
                     QoSWithPacketIdentifier::Level0 => {}
                     QoSWithPacketIdentifier::Level1(id) => {
-                        self.send(VariablePacket::PubackPacket(PubackPacket::new(id))).await?;
+                        self.send(VariablePacket::PubackPacket(PubackPacket::new(id)))
+                            .await?;
                     }
                     QoSWithPacketIdentifier::Level2(_) => {
                         return Err(MqttError::Unexpected("QoS 2 publishes are not supported"));
@@ -256,11 +270,15 @@ impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Client<S> {
                 break;
             }
             if index > 4 {
-                return Err(MqttError::Malformed("remaining length longer than 4 bytes".into()));
+                return Err(MqttError::Malformed(
+                    "remaining length longer than 4 bytes".into(),
+                ));
             }
         }
         if remaining > MAX_PACKET_BYTES {
-            return Err(MqttError::Malformed(format!("packet of {remaining} bytes exceeds the limit")));
+            return Err(MqttError::Malformed(format!(
+                "packet of {remaining} bytes exceeds the limit"
+            )));
         }
         let total = index + remaining;
         if self.inbox.len() < total {

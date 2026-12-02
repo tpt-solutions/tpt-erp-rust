@@ -10,6 +10,7 @@ a headless domain crate plus a `*-ui` Leptos frontend.
 |---------------|---------------|
 | `quickstart`  | 10-minute quickstart: a type-safe, multi-tenant CRUD API from `tpt-erp-primitives` + `TptEntity` + `TptApi` (zero hand-written routes). |
 | `server`      | Reference Axum server wiring `tpt-erp-tenant` (multi-tenancy + JWT auth) with `tpt-erp-ledger` (append-only event store, double-entry core). Run with `TPT_JWT_SECRET` to enforce real authentication. |
+| `erp-server`  | Unified reference server: OMS, POS and TMS mounted behind one JWT-authenticated, tenant-scoped API, with the bus visualizer at `/admin/events` for administrators. Run with `TPT_JWT_SECRET`. |
 
 ## Reference verticals
 
@@ -26,6 +27,7 @@ a headless domain crate plus a `*-ui` Leptos frontend.
 
 | Crate   | What it shows |
 |---------|---------------|
+| `bus-visualizer` | Live event-bus view (SSE) of the cross-vertical flow. Standalone binary, and a library mounted by `erp-server`. |
 | `flow`  | Cross-vertical reference flow: an OMS order triggers a WMS pick → TMS dispatch → GL posting, orchestrated entirely over `tpt-erp-bus`. |
 
 ## Wasm plugins

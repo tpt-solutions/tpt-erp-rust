@@ -1,0 +1,175 @@
+//! Unified reference ERP server: the OMS, POS and TMS reference verticals behind one
+//! JWT-authenticated, tenant-scoped API.
+//!
+//! Routes (every route except `/health` needs `Authorization: Bearer <JWT>`):
+//!
+//! - `GET  /health`                 liveness, unauthenticated
+//! - `GET|POST /oms/products`, `/oms/products/{id}`  catalog CRUD, RBAC from the token's roles
+//! - `GET|POST /oms/orders`, `/oms/orders/{id}`      order records (customers may not update or delete)
+//! - `POST /oms/checkout`           checkout of a basket of lines
+//! - `POST|PUT /pos/sale`           ring a sale at the register
+//! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
+//!
+//! # Tenant isolation
+//!
+//! The tenant comes from the **verified** `tenant` claim of the token, never from a header.
+//! Each tenant gets its own instances of the verticals, created on first use and seeded with
+//! demo catalog data, so products, orders, sales and dispatch state never mix between tenants.
+//! The verticals' own routers do not authenticate: this server supplies the verified
+//! [`Principal`], so the roles in the token drive the RBAC in the catalog.
+//!
+//! # Limits of this reference
+//!
+//! The verticals keep their state in memory, so it is lost on restart. The TMS dispatch route
+//! answers `503` until a dispatch plugin is loaded into the tenant's TMS instance; this server
+//! does not load one yet.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Method, Request as HttpRequest, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Router, extract::Request};
+use oms::catalog::new_product;
+use oms::checkout::OmsApp;
+use pos::PosApp;
+use rust_decimal::Decimal;
+use tms::TmsApp;
+use tokio::sync::Mutex;
+use tower::ServiceExt;
+use tpt_erp_bus::EventBus;
+use tpt_erp_bus::memory::InMemoryBus;
+use tpt_erp_entity::Principal;
+use tpt_erp_primitives::{Money, Usd};
+use tpt_erp_tenant::TenantId;
+use tpt_erp_tenant::auth::{JwtConfig, auth_middleware};
+use tpt_erp_tenant::identification::TenantContext;
+
+/// Demo catalog loaded into every new tenant: `(sku, name, price in cents, stock on hand)`.
+pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
+    ("SKU-100", "Espresso beans 1kg", 2450, 40),
+    ("SKU-200", "Ceramic mug", 900, 120),
+    ("SKU-300", "Gift card", 5000, 1000),
+];
+
+/// Build the vertical routers for one tenant, mounted under `/oms`, `/pos` and `/tms`.
+pub fn build_tenant_router(tenant: TenantId) -> Router {
+    Router::new()
+        .nest("/oms", OmsApp::new(tenant).router())
+        .nest("/pos", PosApp::new(tenant).router())
+        .nest("/tms", TmsApp::new(tenant).router())
+}
+
+/// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.
+async fn seed_tenant(router: &Router) {
+    for (sku, name, cents, stock) in SEED_PRODUCTS {
+        let price = Money::<Usd>::new(Decimal::new(*cents, 2));
+        let row = new_product(*sku, *name, price, *stock, "seed");
+        let mut req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/oms/products")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&row).expect("product row serializes"),
+            ))
+            .expect("seed request is well-formed");
+        req.extensions_mut().insert(Principal {
+            subject: Some("seed".into()),
+            tenant: None,
+            roles: vec!["admin".into()],
+        });
+        let resp = router
+            .clone()
+            .oneshot(req)
+            .await
+            .unwrap_or_else(|never| match never {});
+        assert!(
+            resp.status().is_success(),
+            "seeding {sku} failed with {}",
+            resp.status()
+        );
+    }
+}
+
+/// One router per tenant, created and seeded the first time the tenant is seen.
+#[derive(Default)]
+pub struct TenantRouters {
+    by_tenant: Mutex<HashMap<TenantId, Router>>,
+}
+
+impl TenantRouters {
+    /// An empty registry; tenants are added on first request.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The router for `tenant`. The lock is held while a new tenant is seeded, so two first
+    /// requests for the same tenant cannot both seed it.
+    pub async fn router_for(&self, tenant: TenantId) -> Router {
+        let mut map = self.by_tenant.lock().await;
+        if let Some(router) = map.get(&tenant) {
+            return router.clone();
+        }
+        let router = build_tenant_router(tenant);
+        seed_tenant(&router).await;
+        map.insert(tenant, router.clone());
+        router
+    }
+}
+
+/// Route every authenticated request to the router of the tenant named in its verified token.
+async fn dispatch(
+    axum::extract::State(tenants): axum::extract::State<Arc<TenantRouters>>,
+    TenantContext { id, .. }: TenantContext,
+    req: Request,
+) -> Response {
+    let router = tenants.router_for(id).await;
+    router
+        .oneshot(req)
+        .await
+        .unwrap_or_else(|never| match never {})
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+/// The role that may open the administrator-only event visualizer.
+pub const ADMIN_ROLE: &str = "admin";
+
+/// Allow a request through only when its verified principal holds [`ADMIN_ROLE`].
+async fn require_admin(req: Request, next: Next) -> Response {
+    let is_admin = req
+        .extensions()
+        .get::<Principal>()
+        .is_some_and(|p| p.roles.iter().any(|r| r == ADMIN_ROLE));
+    if is_admin {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "administrator role required").into_response()
+    }
+}
+
+/// Build the server with a fresh in-memory event bus. Every route except `/health` requires a
+/// JWT signed with `secret`.
+pub fn app(secret: impl Into<Vec<u8>>) -> Router {
+    app_with_bus(secret, Arc::new(InMemoryBus::new()))
+}
+
+/// Build the server over an existing event bus. The bus feeds the administrator-only event
+/// visualizer at `/admin/events`. The bus is **not tenant-isolated**, so that page shows the
+/// events of every tenant, which is why it needs the `admin` role.
+pub fn app_with_bus(secret: impl Into<Vec<u8>>, bus: Arc<dyn EventBus>) -> Router {
+    let tenants = Arc::new(TenantRouters::new());
+    let config = Arc::new(JwtConfig::new(secret));
+    let admin_events = bus_visualizer::router(bus).layer(from_fn(require_admin));
+    let protected = Router::<Arc<TenantRouters>>::new()
+        .nest_service("/admin/events", admin_events)
+        .fallback(dispatch)
+        .with_state(tenants)
+        .layer(from_fn_with_state(config, auth_middleware));
+    Router::new().route("/health", get(health)).merge(protected)
+}

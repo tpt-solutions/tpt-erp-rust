@@ -5,9 +5,9 @@
 //! tree with [rayon](https://docs.rs/rayon), giving near-linear speedups and handling very
 //! large BOMs (thousands of parts) in milliseconds.
 
+use parking_lot::Mutex;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use parking_lot::Mutex;
 use tpt_erp_primitives::{Entity, Id};
 
 /// A manufactured or purchased part.

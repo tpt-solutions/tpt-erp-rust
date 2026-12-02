@@ -18,7 +18,10 @@ fn unreachable_store() -> PostgresEventStore<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn versioned_append_surfaces_postgres_failure() {
     let mut store = unreachable_store();
-    let result = store.append_versioned(Event::new("agg1".to_string(), "Created", &"payload").unwrap(), 1);
+    let result = store.append_versioned(
+        Event::new("agg1".to_string(), "Created", &"payload").unwrap(),
+        1,
+    );
     assert!(
         matches!(result, Err(EventStoreError::Backend(_))),
         "a Postgres write failure must be surfaced, not silently dropped"

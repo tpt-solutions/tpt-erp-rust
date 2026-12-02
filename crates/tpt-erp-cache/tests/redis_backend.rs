@@ -81,7 +81,10 @@ async fn invalidate_model_does_not_widen_with_wildcards() {
     };
     let cache = RedisReadModelCache::connect(&url).await.unwrap();
     let tenant = TenantId::new();
-    cache.put(&tenant, "orders", "1", json!(1), None).await.unwrap();
+    cache
+        .put(&tenant, "orders", "1", json!(1), None)
+        .await
+        .unwrap();
     cache
         .put(&tenant, "orders*", "1", json!(2), None)
         .await

@@ -29,7 +29,9 @@ use crate::{CacheError, ReadModelCache, Session, SessionStore};
 /// Escape a user-supplied key segment so `:` and `*` cannot collide with other keys or widen a
 /// `SCAN MATCH` pattern (e.g. model `a:b` + key `c` must not equal model `a` + key `b:c`).
 fn esc(s: &str) -> String {
-    s.replace('%', "%25").replace(':', "%3A").replace('*', "%2A")
+    s.replace('%', "%25")
+        .replace(':', "%3A")
+        .replace('*', "%2A")
 }
 
 fn sess_key(id: &str) -> String {
@@ -72,7 +74,7 @@ impl SessionStore for RedisSessionStore {
         let expires_at = ttl.map(|d| now + chrono::Duration::from_std(d).unwrap_or_default());
         let session = Session {
             id: id.clone(),
-            tenant: tenant.clone(),
+            tenant,
             data,
             created_at: now,
             expires_at,
@@ -82,7 +84,7 @@ impl SessionStore for RedisSessionStore {
 
         let mut conn = self.conn.clone();
         if let Some(ttl) = ttl {
-            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX).max(1);
+            let secs = ttl.as_secs().max(1);
             let _: () = conn
                 .set_ex(sess_key(&id), json, secs)
                 .await
@@ -129,31 +131,31 @@ impl SessionStore for RedisSessionStore {
             .get(sess_key(id))
             .await
             .map_err(|e| CacheError::Backend(e.to_string()))?;
-        if let Some(json) = raw {
-            if let Ok(mut s) = serde_json::from_str::<Session>(&json) {
-                let now = Utc::now();
-                s.last_seen = now;
-                // Slide by the session's original TTL window (expires_at - created_at).
-                // Measuring the *remaining* time and adding it back left the expiry unchanged.
-                let window = s.expires_at.map(|exp| exp - s.created_at);
-                if let Some(window) = window.filter(|w| *w > chrono::Duration::zero()) {
-                    s.expires_at = Some(now + window);
-                }
-                let json = serde_json::to_string(&s)?;
-                if let Some(d) = s.expires_at {
-                    // Redis rejects a zero TTL, so round sub-second windows up to one second.
-                    let secs = (d - now).num_seconds().max(1);
-                    let secs = u64::try_from(secs).unwrap_or(1);
-                    let _: () = conn
-                        .set_ex(sess_key(id), json, secs)
-                        .await
-                        .map_err(|e| CacheError::Backend(e.to_string()))?;
-                } else {
-                    let _: () = conn
-                        .set(sess_key(id), json)
-                        .await
-                        .map_err(|e| CacheError::Backend(e.to_string()))?;
-                }
+        if let Some(json) = raw
+            && let Ok(mut s) = serde_json::from_str::<Session>(&json)
+        {
+            let now = Utc::now();
+            s.last_seen = now;
+            // Slide by the session's original TTL window (expires_at - created_at).
+            // Measuring the *remaining* time and adding it back left the expiry unchanged.
+            let window = s.expires_at.map(|exp| exp - s.created_at);
+            if let Some(window) = window.filter(|w| *w > chrono::Duration::zero()) {
+                s.expires_at = Some(now + window);
+            }
+            let json = serde_json::to_string(&s)?;
+            if let Some(d) = s.expires_at {
+                // Redis rejects a zero TTL, so round sub-second windows up to one second.
+                let secs = (d - now).num_seconds().max(1);
+                let secs = u64::try_from(secs).unwrap_or(1);
+                let _: () = conn
+                    .set_ex(sess_key(id), json, secs)
+                    .await
+                    .map_err(|e| CacheError::Backend(e.to_string()))?;
+            } else {
+                let _: () = conn
+                    .set(sess_key(id), json)
+                    .await
+                    .map_err(|e| CacheError::Backend(e.to_string()))?;
             }
         }
         Ok(())
@@ -166,11 +168,10 @@ impl SessionStore for RedisSessionStore {
             .get(sess_key(id))
             .await
             .map_err(|e| CacheError::Backend(e.to_string()))?;
-        if let Some(json) = raw {
-            if let Ok(s) = serde_json::from_str::<Session>(&json) {
-                let _: Result<(), redis::RedisError> =
-                    conn.srem(tenant_set_key(&s.tenant), id).await;
-            }
+        if let Some(json) = raw
+            && let Ok(s) = serde_json::from_str::<Session>(&json)
+        {
+            let _: Result<(), redis::RedisError> = conn.srem(tenant_set_key(&s.tenant), id).await;
         }
         let _: Result<(), redis::RedisError> = conn.del(sess_key(id)).await;
         Ok(())
@@ -237,7 +238,7 @@ impl ReadModelCache for RedisReadModelCache {
         let json = serde_json::to_string(&value)?;
         let mut conn = self.conn.clone();
         if let Some(ttl) = ttl {
-            let secs = u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX).max(1);
+            let secs = ttl.as_secs().max(1);
             let _: () = conn
                 .set_ex(model_key(tenant, model, key), json, secs)
                 .await

@@ -19,7 +19,7 @@ use tpt_erp_primitives::{Id, Money, Usd};
 use tpt_erp_tenant::TenantId;
 
 use crate::catalog::{
-    CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow, StaffAuth,
+    CatalogAuth, CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow,
 };
 use crate::promo::PromoEngine;
 use crate::reservation::ReservationEngine;
@@ -191,22 +191,19 @@ impl OmsApp {
     }
 
     /// Build the Axum router: catalog CRUD (role-differentiated RBAC) + `/checkout`.
+    ///
+    /// This router does not authenticate anyone. The caller must put a verified
+    /// [`tpt_erp_entity::Principal`] in the request extensions, as the reference `erp-server`
+    /// does from a JWT. Catalog requests without one get `401`. The demo-only anonymous
+    /// principal that used to be injected here would bypass RBAC if the router were mounted
+    /// behind real authentication, so it is no longer added.
     pub fn router(&self) -> Router {
         let products = Arc::new(InMemoryRepository::<ProductRow>::new());
         let orders = Arc::new(InMemoryRepository::<OrderRow>::new());
 
-        // DEMO ONLY: no authentication in this example, so every catalog request gets an
-        // anonymous principal. The generated routers refuse requests without one (401).
         let catalog = Router::new()
-            .merge(ProductApi::router::<_, StaffAuth>(products))
-            .merge(OrderApi::router::<_, CustomerAuth>(orders))
-            .layer(axum::middleware::from_fn(
-                |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-                    req.extensions_mut()
-                        .insert(tpt_erp_entity::Principal::default());
-                    next.run(req).await
-                },
-            ));
+            .merge(ProductApi::router::<_, CatalogAuth>(products))
+            .merge(OrderApi::router::<_, CustomerAuth>(orders));
 
         let checkout_router = Router::new()
             .route("/checkout", post(checkout_handler))

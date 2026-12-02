@@ -450,11 +450,13 @@ mod postgres {
         }
 
         async fn mark_delivered(&self, id: i64) -> Result<(), OutboxError> {
-            sqlx::query("UPDATE ledger_outbox SET delivered = TRUE, claimed_until = NULL WHERE id = $1")
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(storage)?;
+            sqlx::query(
+                "UPDATE ledger_outbox SET delivered = TRUE, claimed_until = NULL WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?;
             Ok(())
         }
 

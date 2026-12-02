@@ -286,6 +286,11 @@
        failed send instead of erroring the whole publish, so dead subscribers never block
        delivery to live ones (`crates/tpt-erp-bus/src/memory.rs`). Added test
        `dropped_subscriber_is_pruned_and_does_not_block_publish`.
+- [x] List pushdown (Postgres repositories): `ApplyFilter::sql_conditions` turns a filter into SQL when every active
+      predicate is safe to push down. Safe means string, integer, bool or date fields, with no serde rename. Count and page
+      run in SQL, ordered by the id's text (C collation). Any other predicate (Decimal, DateTime, float, renamed field) falls
+      back to the in-Rust path, so results never change. Tests: `list_pushdown.rs` (SQL vs in-memory on the same data, tenant
+      isolation, and the decision table) and the workspace suite.
 - [x] Extend generated `ApplyFilter` beyond equality (range/prefix/date-range) for list/search
        screens (`crates/tpt-erp-macros/src/tpt_entity_impl.rs:260-269`)
 - [x] Cap `Pagination::per_page` (`crates/tpt-erp-entity/src/repository.rs:43-46`)
@@ -500,7 +505,7 @@
       verified principal's tenant and fail closed (no tenant → 401, unknown tenant → 403). Tests:
       `tenant_router_isolates_tenants`, `tenant_router_fails_closed`, and the ignored Postgres test
       `tenant_router_over_postgres_isolates_tenants` (non-superuser role, RLS backstop).
-      Still open: `list` still filters in memory after RLS (pushing filters into SQL needs generated predicates).
+      DONE: `list` filters run in SQL when every active predicate is safe to push down (see the `list` pushdown item below).
 - [x] RLS migration helper: `TenantPostgresRepository::create_table` enables and forces RLS and
       creates the isolation policy (idempotent). Run it as the owner role, not the app role.
 - [x] Fix `tpt-erp-entity` `postgres` feature not compiling under sqlx 0.9: dynamic SQL now wrapped
@@ -562,9 +567,12 @@
 - [x] Bill fuel on trapped/failed calls too (fuel is recorded before the trap propagates); counters
       saturate. Verified: `counters_saturate_instead_of_wrapping` (since removed with the usage meter). The trapped-call fuel path itself
       has no test yet (needs a fuel-burning guest).
-- [~] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
-      (typed match). Memory-limit failures still use the message check, as `StoreLimits` errors are not a
-      typed trap. Done since: `max_instances`/`max_tables` in `StoreLimits`; `max_io_bytes` caps input and
+- [x] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
+      (typed match). Memory-limit failures are now typed too (verified 2026-12-03): `map_trap` matches
+      `ErrorKind::Memory(ResourceLimiterDeniedAllocation)`, `InstantiationError::FailedToInstantiateMemory`
+      and `TrapCode::GrowthOperationLimited`. No message-text matching remains. Tests
+      `declared_memory_over_the_limit_is_resource_exhausted` and `guest_growth_past_the_limit_is_denied_not_granted`.
+      The `.expect("fuel enabled")` item is gone from `runtime.rs`. Done since: `max_instances`/`max_tables` in `StoreLimits`; `max_io_bytes` caps input and
       output (`RuntimeError::PayloadTooLarge`); the epoch ticker returns `RuntimeError::Setup` instead of
       panicking. Still open: the memory-limit message check; `.expect("fuel enabled")` (an invariant, since
       fuel is always enabled). Wasm unit tests 19/19 and clippy `-D warnings` pass; no guest-level test yet.
@@ -603,8 +611,11 @@
       only `TPT_TEST_POSTGRES_URL` is used anywhere; `Tracker` has 4 pure tests (`tracker_tests`).
 - [x] Make "RLS-aware bus" claim true (tenant column + policy) or remove it from `docs/ops.md` — removed:
       `docs/ops.md` now says the bus is not tenant-isolated at the database layer. Adding tenant isolation to the bus is still future work.
-- [ ] Split unrelated dep bumps (rumqttc, hmac, wasmtime) out of the bus commit; confirm TLS via
-      `cargo tree -i rustls`
+- [x] Split unrelated dep bumps (rumqttc, hmac, wasmtime) out of the bus commit; confirm TLS via
+      `cargo tree -i rustls`. Verified 2026-12-03: the bus commit (`a149fc3`) touches no dependency
+      bumps, and the hmac bump landed earlier (`f51e42e`). The runtime is wasmi, not wasmtime, and
+      there is no rumqttc in any manifest. rustls enters only through the optional, test-only
+      `tpt-erp-mqtt` `tls` path (`tpt-crypto-rustls`, a git dependency, allow-listed in `deny.toml`).
 
 ### WS5 — Deploy / infra
 - [x] Ingestion Deployment: `TPT_DATABASE_URL` secretRef added. Verified by `helm template` (30 resources).
@@ -615,9 +626,12 @@
 - [x] Secret: password must be alphanumeric (validated at render time); `postgres.existingSecret` supported
       (verified: all references use it, no chart Secret created); cache URL derived from release name.
 - [~] Dockerfile: non-root `USER`, `.dockerignore`, CA certificates were already present. Pinned both base
-      images by digest. Removed a global `crt-static` flag that breaks proc-macro crates. **Full image build
-      NOT verified:** the Docker Desktop daemon crashed during the build (SIGBUS in rustc, probably memory).
-      An earlier build log is misleading: it ended in ERROR, despite a success-looking notification.
+      images by digest. Removed a global `crt-static` flag that breaks proc-macro crates. Verified 2026-12-03:
+      the full `docker build --build-arg BIN=server` now succeeds. The first attempt failed because the
+      builder stage never copied `vendor/`, which the `sync_wrapper` patch needs; fixed. The container starts,
+      `/health` returns 200, unauthenticated `/balances` returns 401, and it runs as the non-root `tpt` user.
+      **Still open:** the image is 131 MB, which misses the "< 20 MB" target in Phase 1 (the runtime is
+      `debian:trixie-slim`; a static musl build on `scratch` or distroless would be the route).
 - [x] (verify) `tpt-erp-cache` `redis` feature: compiles (per-call connection clone). `touch` slides by the
       original TTL window in both backends. Sub-second TTLs round up to 1 s. Keys escape `%`, `:` and `*`.
       Verified against a real Redis 7 (`tests/redis_backend.rs`, 4/4 passing).
@@ -641,9 +655,14 @@
 - [x] Fix onboarding: `make plugin-validate` now calls `plugin validate`; README documents
       `cargo install --path crates/tpt-erp-cli`; `docs/getting-started.md` uses the `tpt` binary name.
       Still open: its code snippet is not compiled (see next item).
-- [ ] Docs-as-tests CI job: run documented Makefile targets and README commands
-- [ ] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
-      and one integration test (single-command "real ERP" demo)
+- [x] Docs-as-tests CI job: run documented Makefile targets and README commands
+      (`scripts/docs-as-tests.sh`, job `docs` in `ci.yml`: dry-runs every `.PHONY` target, runs the
+      quickstart, and runs the README API flow against the live server with a minted token)
+- [~] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
+      and one integration test (single-command "real ERP" demo). Done 2026-12-03 for three of six:
+      OMS, POS and TMS mount behind one JWT API with per-tenant instances, seeded catalog, and an
+      integration test (`examples/erp-server/tests/integration.rs`). Still open: WMS, MES and GL have
+      no HTTP layer; the TMS dispatch plugin is not loaded; state is in memory.
 - [~] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
       both commands generate projects that compile against the framework (`--framework-path` for a local checkout);
       the vertical project's end-to-end test passes. Not done: the cargo-generate template (that is publishing, so it is excluded).
@@ -651,8 +670,10 @@
       served by the derive (`<path>/openapi.json`, `<path>/docs`); `tpt_erp_entity::openapi::typescript_client`
       generates the client. Tests cover the document, the route (no shadowing of `/{id}`), and the client output.
       Not yet: a `tpt openapi` CLI command, and a compile check of the generated TypeScript.
-- [ ] mdBook site: Mermaid diagrams, plugin-author guide (WIT/fuel), threat model, migration
-      guide; auto-publish via CI
+- [x] mdBook site: Mermaid diagrams, plugin-author guide (WIT/fuel), threat model, migration
+      guide; auto-publish via CI. Done: `docs/plugin-authoring.md`, `docs/threat-model.md`,
+      `docs/migration.md`, Mermaid via `mdbook-mermaid` (`book.toml`, `docs.yml` installs it), and
+      `docs/internal/` is kept out of the published site.
 - [ ] Release automation: release-plz + cargo-semver-checks, cargo-llvm-cov, `cargo doc -D warnings`,
       issue/PR templates, `SECURITY.md`; consolidate duplicate deny configs
 - [x] Moved `spec.txt` to `docs/internal/spec.txt` (no references). Decision: `todo.md` STAYS at the root
@@ -691,12 +712,13 @@
       `TPT_REQUIRE_BACKENDS` is set (CI sets it), and `ci.yml` runs the ignored tenant API test in the backend job.
 
 ### Innovative additions (forward-looking, not defects)
-- [~] Point-in-time API: `GET /balances?as_of=` DONE (Unix seconds; replays the journal up to that second;
+- [x] Point-in-time API: `GET /balances?as_of=` DONE (Unix seconds; replays the journal up to that second;
       tests in `examples/server/tests/balances_as_of.rs`). DONE: `tpt replay --database-url <url> [--journal <id>] [--until <instant>]`
       rebuilds balances from the Postgres `events` table (`tpt_erp_ledger::postgres_store::replay_balances`; an unreadable
       event fails the replay). Tests: `replay_postgres.rs` (inclusive cutoff, journal filter, loud failure) and CLI unit tests.
       Caveat: the reference server does not write to Postgres yet, so `replay` only sees journals written by a
-      `PostgresEventStore`. Not yet done: "restate under new rules" diff via plugin re-run.
+      `PostgresEventStore`. DONE (2026-12-03): `tpt plugin restate old.wasm new.wasm fixtures.json [--fail-on-change]` replays the
+      recorded cases through both plugins and reports each case whose output or failure changed.
 - [x] Per-tenant fuel metering → ledger events → usage reports, quotas, invoice lines — removed (not a goal:
       this ERP is self-hosted by one customer, not resold). Fuel stays as a per-call readout (`last_fuel_used`).
 - [ ] Signed plugin registry CLI: `tpt plugin publish|install` with capability manifests
@@ -704,4 +726,6 @@
       <wasm> <fixtures.json>` checks each case's output (compared as JSON), expected errors, and a per-case fuel
       budget. Verified against `examples/plugins/pricing` (fixture at `examples/plugins/pricing/fixtures.json`),
       and a wrong expectation exits 1. Unit tests cover the judging rules.
-- [ ] Productize `bus-visualizer` as `/admin/events` in the unified server
+- [x] Productize `bus-visualizer` as `/admin/events` in the unified server (2026-12-03): the crate is a
+      library (`router(bus)`, `run_demo_loop`), mounted at `/admin/events` behind the `admin` role. The demo
+      flow runs only with `TPT_DEMO_FLOW=1`. The bus is not tenant-isolated, so the page shows every tenant's events.

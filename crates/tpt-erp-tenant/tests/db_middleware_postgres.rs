@@ -4,13 +4,13 @@
 //! commit on 2xx, rollback on 5xx, and the tenant setting is visible inside the scoped
 //! transaction. Skipped unless `TPT_TEST_POSTGRES_URL` points at a live database.
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{Method, Request as HttpRequest, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, post};
-use axum::Router;
 use tower::ServiceExt;
 use tpt_erp_tenant::identification::TenantSlug;
 use tpt_erp_tenant::{TenantConnection, TenantContext, tenant_db_middleware};
@@ -36,7 +36,9 @@ async fn verified_tenant(mut req: Request, next: Next) -> Response {
 
 async fn insert_then(conn: TenantConnection, status: StatusCode) -> StatusCode {
     let mut guard = conn.lock().await;
-    let tx = guard.as_mut().expect("transaction is live during the handler");
+    let tx = guard
+        .as_mut()
+        .expect("transaction is live during the handler");
     sqlx::query("INSERT INTO tenant_db_probe (note) VALUES ('row')")
         .execute(&mut **tx)
         .await
@@ -54,7 +56,9 @@ async fn fail_route(conn: TenantConnection) -> StatusCode {
 
 async fn show_tenant(conn: TenantConnection) -> String {
     let mut guard = conn.lock().await;
-    let tx = guard.as_mut().expect("transaction is live during the handler");
+    let tx = guard
+        .as_mut()
+        .expect("transaction is live during the handler");
     let (value,): (String,) = sqlx::query_as("SELECT current_setting('app.tenant_id')")
         .fetch_one(&mut **tx)
         .await
@@ -103,20 +107,32 @@ async fn commits_on_success_and_rolls_back_on_error() {
     let app = app(pool.clone());
 
     // 500 response: the insert must be rolled back.
-    assert_eq!(call(&app, Method::POST, "/fail").await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        call(&app, Method::POST, "/fail").await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
     let (after_fail,): (i64,) = sqlx::query_as("SELECT count(*) FROM tenant_db_probe")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(after_fail, 0, "a failed request must not persist its writes");
+    assert_eq!(
+        after_fail, 0,
+        "a failed request must not persist its writes"
+    );
 
     // 201 response: the insert must be committed.
-    assert_eq!(call(&app, Method::POST, "/commit").await, StatusCode::CREATED);
+    assert_eq!(
+        call(&app, Method::POST, "/commit").await,
+        StatusCode::CREATED
+    );
     let (after_commit,): (i64,) = sqlx::query_as("SELECT count(*) FROM tenant_db_probe")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(after_commit, 1, "a successful request must persist its writes");
+    assert_eq!(
+        after_commit, 1,
+        "a successful request must persist its writes"
+    );
 
     sqlx::query("DROP TABLE IF EXISTS tenant_db_probe")
         .execute(&pool)
@@ -143,7 +159,9 @@ async fn tenant_setting_is_visible_inside_the_transaction() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let got = String::from_utf8(body.to_vec()).unwrap();
     assert_eq!(got, TenantSlug("acme".into()).to_id().as_str());
 }

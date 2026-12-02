@@ -54,8 +54,22 @@ struct Order {
     status: String,
 }
 
-const FIRST: &[&str] = &["Ada", "Grace", "Linus", "Margaret", "Alan", "Katherine", "Dennis", "Barbara", "Ken", "Radia"];
-const LAST: &[&str] = &["Lovelace", "Hopper", "Torvalds", "Hamilton", "Turing", "Johnson", "Ritchie", "Liskov", "Thompson", "Bentley"];
+const FIRST: &[&str] = &[
+    "Ada",
+    "Grace",
+    "Linus",
+    "Margaret",
+    "Alan",
+    "Katherine",
+    "Dennis",
+    "Barbara",
+    "Ken",
+    "Radia",
+];
+const LAST: &[&str] = &[
+    "Lovelace", "Hopper", "Torvalds", "Hamilton", "Turing", "Johnson", "Ritchie", "Liskov",
+    "Thompson", "Bentley",
+];
 
 fn product_name(i: u32) -> &'static str {
     const NAMES: &[&str] = &[
@@ -82,7 +96,11 @@ pub(crate) fn run(cmd: SeedCommand) -> anyhow::Result<()> {
             id: cid.clone(),
             tenant: cmd.tenant.clone(),
             name: format!("{first} {last}"),
-            email: format!("{}.{}@example.com", first.to_lowercase(), last.to_lowercase()),
+            email: format!(
+                "{}.{}@example.com",
+                first.to_lowercase(),
+                last.to_lowercase()
+            ),
         });
 
         let pid = format!("sku_{i:04}");

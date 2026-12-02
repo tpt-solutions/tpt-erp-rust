@@ -76,8 +76,8 @@ mod email_tests {
         for bad in [
             "",
             "ada",
-            "a@b",           // no dot in domain
-            "@example.com",  // empty local part
+            "a@b",          // no dot in domain
+            "@example.com", // empty local part
             "a b@example.com",
             "a@@example.com",
             "a@exa mple.com",

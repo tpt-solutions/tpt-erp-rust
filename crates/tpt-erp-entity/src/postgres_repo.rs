@@ -360,8 +360,7 @@ async fn list_via_sql<E>(
 where
     E: DeserializeOwned,
 {
-    let mut count =
-        QueryBuilder::<Postgres>::new(format!("SELECT COUNT(*) FROM {table}"));
+    let mut count = QueryBuilder::<Postgres>::new(format!("SELECT COUNT(*) FROM {table}"));
     push_list_where(&mut count, tenant, conds);
     let total: i64 = count
         .build_query_scalar()
@@ -369,8 +368,7 @@ where
         .await
         .map_err(backend)?;
 
-    let mut select =
-        QueryBuilder::<Postgres>::new(format!("SELECT data FROM {table}"));
+    let mut select = QueryBuilder::<Postgres>::new(format!("SELECT data FROM {table}"));
     push_list_where(&mut select, tenant, conds);
     // The C collation makes the order bytewise, matching the Rust-side fallback sort.
     select
@@ -447,7 +445,9 @@ impl<E: EntityTable> TenantPostgresRepository<E> {
                     PRIMARY KEY (tenant_id, id))"
             ),
             // Tables created before optimistic concurrency existed lack the column; add it in place.
-            format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1"),
+            format!(
+                "ALTER TABLE {table} ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1"
+            ),
             format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"),
             format!("ALTER TABLE {table} FORCE ROW LEVEL SECURITY"),
             format!("DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}"),
@@ -493,8 +493,8 @@ where
         let table = check_ident(E::table_name());
         if let Some(conds) = filter.sql_conditions() {
             let mut tx = self.begin().await?;
-            let page = list_via_sql::<E>(&mut tx, table, Some(&self.tenant), &conds, pagination)
-                .await?;
+            let page =
+                list_via_sql::<E>(&mut tx, table, Some(&self.tenant), &conds, pagination).await?;
             tx.commit().await.map_err(backend)?;
             return Ok(page);
         }
@@ -678,7 +678,6 @@ mod ident_tests {
         check_ident("orders; DROP TABLE users");
     }
 }
-
 
 /// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
 /// so a job that has its services wired cannot pass while silently testing nothing.

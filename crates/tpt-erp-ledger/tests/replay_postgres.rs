@@ -99,7 +99,9 @@ async fn replay_respects_the_inclusive_cutoff_and_the_journal_filter() {
     insert(&pool, &other, 1, first, t1).await;
 
     // Cash is debited (balance goes down), revenue is credited (balance goes up).
-    let at_t1 = replay_balances::<Usd>(&pool, Some(&journal), Some(t1)).await.unwrap();
+    let at_t1 = replay_balances::<Usd>(&pool, Some(&journal), Some(t1))
+        .await
+        .unwrap();
     assert_eq!(at_t1.balance_of(&cash), Money::from_major(-100));
     assert_eq!(at_t1.balance_of(&revenue), Money::from_major(100));
 
@@ -109,7 +111,9 @@ async fn replay_respects_the_inclusive_cutoff_and_the_journal_filter() {
         .unwrap();
     assert_eq!(before.balance_of(&cash), Money::zero());
 
-    let all = replay_balances::<Usd>(&pool, Some(&journal), None).await.unwrap();
+    let all = replay_balances::<Usd>(&pool, Some(&journal), None)
+        .await
+        .unwrap();
     assert_eq!(all.balance_of(&cash), Money::from_major(-150));
     assert_eq!(all.balance_of(&revenue), Money::from_major(150));
 
@@ -148,7 +152,10 @@ async fn unreadable_event_fails_the_replay() {
     let err = replay_balances::<Usd>(&pool, Some(&journal), None)
         .await
         .expect_err("an unreadable event must fail the replay");
-    assert!(matches!(err, ReplayError::Payload { sequence: 1, .. }), "{err:?}");
+    assert!(
+        matches!(err, ReplayError::Payload { sequence: 1, .. }),
+        "{err:?}"
+    );
 
     sqlx::query("DELETE FROM events WHERE aggregate_id = $1")
         .bind(&journal)

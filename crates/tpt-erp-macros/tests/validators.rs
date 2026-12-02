@@ -66,7 +66,10 @@ fn len_counts_characters_not_bytes() {
 fn range_rejects_out_of_range_signed_values() {
     let mut a = account();
     a.score = 101;
-    assert!(matches!(a.validate(), Err(ValidationError::Range("score", _, _, _))));
+    assert!(matches!(
+        a.validate(),
+        Err(ValidationError::Range("score", _, _, _))
+    ));
 }
 
 /// `as i128` used to wrap `u128::MAX` into -1, which fell outside the range by accident in

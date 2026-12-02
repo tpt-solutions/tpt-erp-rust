@@ -11,10 +11,10 @@
 //! writer is rejected with [`JournalError::Conflict`] and the ledger can never be left
 //! half-posted.
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hasher;
-use parking_lot::Mutex;
 use tpt_erp_cache::{CacheError, ReadModelCache};
 use tpt_erp_ledger::{
     AccountId, DoubleEntry, DoubleEntryError, EntrySide, Event, EventStore, InMemoryEventStore,
@@ -186,9 +186,7 @@ where
     /// Record the close status of an accounting period. A `Closed` or `Locked` period
     /// rejects all subsequent postings (see [`post_sync`](Self::post_sync)).
     pub fn set_period_status(&self, period: &str, status: PeriodStatus) {
-        self.period_status
-            .lock()
-            .insert(period.to_string(), status);
+        self.period_status.lock().insert(period.to_string(), status);
     }
 
     /// Mark a period as closed (no further postings allowed).

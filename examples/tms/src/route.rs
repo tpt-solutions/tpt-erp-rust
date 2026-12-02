@@ -149,12 +149,31 @@ mod tests {
         assert!(imp_len <= seed_len + 1e-9, "{imp_len} > {seed_len}");
     }
 
+    /// Deterministic scattered stops. `stops()` places every point on one diagonal line,
+    /// where the depot-first insertion order is already optimal, so no tour can be
+    /// strictly shorter than it. Scattering the points gives the optimizer real work.
+    fn scattered_stops(n: usize) -> Vec<Stop> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|i| Stop {
+                id: i,
+                pos: LatLng::new(40.0 + next() * 0.5, -73.0 + next() * 0.5),
+            })
+            .collect()
+    }
+
     /// Benchmark vs. a naive insertion-order tour: the optimized tour must be shorter.
     /// Ignored in normal CI; run with `cargo test -p tms --release -- --ignored`.
     #[test]
     #[ignore]
     fn benchmark_vs_naive() {
-        let s = stops(200);
+        let s = scattered_stops(200);
         let naive: Vec<usize> = (1..s.len()).collect();
         let naive_len = tour_distance(&s, &naive);
         let optimized = optimize(&s, 50);

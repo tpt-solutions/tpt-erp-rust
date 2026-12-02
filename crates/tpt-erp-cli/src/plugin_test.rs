@@ -86,7 +86,9 @@ pub(crate) fn check_case(
                 let got: Value = serde_json::from_str(&out)
                     .map_err(|e| format!("the output is not JSON ({e}): {out}"))?;
                 if &got != expected {
-                    return Err(format!("output {got} does not match the expected {expected}"));
+                    return Err(format!(
+                        "output {got} does not match the expected {expected}"
+                    ));
                 }
             }
         }
@@ -122,18 +124,8 @@ pub(crate) fn run(args: TestArgs) -> anyhow::Result<()> {
         validate_case(case)?;
     }
 
-    let bytes =
-        std::fs::read(&args.wasm).with_context(|| format!("reading {}", args.wasm.display()))?;
     let rt = PluginRuntime::new(RuntimeConfig::default()).context("creating plugin runtime")?;
-    let host_data = fixtures
-        .data
-        .clone()
-        .unwrap_or_else(|| Value::Object(Default::default()));
-    let host = CliHost::from_value(&host_data, fixtures.tenant.clone());
-    let id = tenant_id(&fixtures.tenant);
-    let mut plugin = rt
-        .load("test", id, &bytes, Box::new(host))
-        .map_err(|e| anyhow::anyhow!("{} is not a valid plugin: {e}", args.wasm.display()))?;
+    let mut plugin = open_plugin(&rt, &args.wasm, &fixtures)?;
 
     let mut failed = 0usize;
     for case in &fixtures.cases {
@@ -155,10 +147,148 @@ pub(crate) fn run(args: TestArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Load a plugin module with a fresh host built from the fixture's data and tenant.
+fn open_plugin(
+    rt: &PluginRuntime,
+    wasm: &std::path::Path,
+    fixtures: &Fixtures,
+) -> anyhow::Result<tpt_erp_wasm::PluginHandle> {
+    let bytes = std::fs::read(wasm).with_context(|| format!("reading {}", wasm.display()))?;
+    let host_data = fixtures
+        .data
+        .clone()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let host = CliHost::from_value(&host_data, fixtures.tenant.clone());
+    let id = tenant_id(&fixtures.tenant);
+    rt.load("test", id, &bytes, Box::new(host))
+        .map_err(|e| anyhow::anyhow!("{} is not a valid plugin: {e}", wasm.display()))
+}
+
+/// Arguments for `tpt plugin restate`.
+#[derive(Args)]
+pub(crate) struct RestateArgs {
+    /// The plugin as it runs today.
+    old: PathBuf,
+    /// The plugin under the new rules.
+    new: PathBuf,
+    /// Fixture file: the host data and the recorded cases to replay through both plugins.
+    fixtures: PathBuf,
+    /// Exit with status 1 when any case changes, so the diff can gate a release.
+    #[arg(long)]
+    fail_on_change: bool,
+}
+
+/// How a replayed case compares between the old and the new plugin.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Same,
+    Changed(String),
+}
+
+/// Compare the outcome of one case under the old and the new plugin. JSON outputs compare by
+/// value, so key order and spacing do not count as a change. Pure, so it is unit-tested directly.
+pub(crate) fn judge_change(old: &Result<String, String>, new: &Result<String, String>) -> Verdict {
+    match (old, new) {
+        (Ok(a), Ok(b)) => {
+            if a == b {
+                return Verdict::Same;
+            }
+            match (
+                serde_json::from_str::<Value>(a),
+                serde_json::from_str::<Value>(b),
+            ) {
+                (Ok(va), Ok(vb)) if va == vb => Verdict::Same,
+                _ => Verdict::Changed(format!("output {a} -> {b}")),
+            }
+        }
+        (Err(a), Err(b)) if a == b => Verdict::Same,
+        (Err(a), Err(b)) => Verdict::Changed(format!("error {a} -> {b}")),
+        (Ok(a), Err(b)) => Verdict::Changed(format!("output {a} -> now fails: {b}")),
+        (Err(a), Ok(b)) => Verdict::Changed(format!("was failing ({a}) -> output {b}")),
+    }
+}
+
+/// Replay each recorded case through the old and the new plugin, in order, against one instance
+/// of each, and report every case whose outcome changed.
+pub(crate) fn restate(args: RestateArgs) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(&args.fixtures)
+        .with_context(|| format!("reading {}", args.fixtures.display()))?;
+    let fixtures: Fixtures = serde_json::from_str(&text)
+        .with_context(|| format!("parsing {}", args.fixtures.display()))?;
+    if fixtures.cases.is_empty() {
+        bail!("{} has no cases", args.fixtures.display());
+    }
+    let rt = PluginRuntime::new(RuntimeConfig::default()).context("creating plugin runtime")?;
+    let mut old = open_plugin(&rt, &args.old, &fixtures)?;
+    let mut new = open_plugin(&rt, &args.new, &fixtures)?;
+
+    let mut changed = 0usize;
+    for case in &fixtures.cases {
+        let input = case.input.to_string();
+        let old_out = old.run(&input).map_err(|e| e.to_string());
+        let old_fuel = old.last_fuel_used();
+        let new_out = new.run(&input).map_err(|e| e.to_string());
+        let new_fuel = new.last_fuel_used();
+        match judge_change(&old_out, &new_out) {
+            Verdict::Same => println!("SAME {} (fuel {old_fuel} -> {new_fuel})", case.name),
+            Verdict::Changed(why) => {
+                changed += 1;
+                println!("CHANGED {}: {why}", case.name);
+            }
+        }
+    }
+    let total = fixtures.cases.len();
+    println!("{} of {total} case(s) unchanged", total - changed);
+    if changed > 0 && args.fail_on_change {
+        bail!("{changed} case(s) changed under the new plugin");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn restate_treats_key_order_as_unchanged() {
+        let v = judge_change(
+            &Ok(r#"{"a":1,"b":2}"#.into()),
+            &Ok(r#"{"b":2, "a":1}"#.into()),
+        );
+        assert_eq!(v, Verdict::Same);
+    }
+
+    #[test]
+    fn restate_reports_a_changed_output() {
+        let v = judge_change(
+            &Ok(r#"{"discount":5}"#.into()),
+            &Ok(r#"{"discount":7}"#.into()),
+        );
+        assert!(matches!(v, Verdict::Changed(_)), "{v:?}");
+    }
+
+    #[test]
+    fn restate_reports_a_case_that_starts_or_stops_failing() {
+        let ok: Result<String, String> = Ok("{}".into());
+        let err: Result<String, String> = Err("bad".into());
+        assert!(matches!(judge_change(&ok, &err), Verdict::Changed(_)));
+        assert!(matches!(judge_change(&err, &ok), Verdict::Changed(_)));
+    }
+
+    #[test]
+    fn restate_treats_the_same_error_as_unchanged() {
+        let err: Result<String, String> = Err("not-found".into());
+        assert_eq!(judge_change(&err, &err.clone()), Verdict::Same);
+    }
+
+    #[test]
+    fn restate_treats_a_non_json_output_by_its_text() {
+        let v = judge_change(&Ok("plain".into()), &Ok("plain".into()));
+        assert_eq!(v, Verdict::Same);
+        let v = judge_change(&Ok("plain".into()), &Ok("other".into()));
+        assert!(matches!(v, Verdict::Changed(_)));
+    }
 
     fn case(json: Value) -> Case {
         serde_json::from_value(json).unwrap()
@@ -202,7 +332,8 @@ mod tests {
         let c = case(json!({ "name": "a", "input": {}, "max_fuel": 100 }));
         assert!(check_case(&c, Ok("{}".into()), 100).is_ok());
         assert!(check_case(&c, Ok("{}".into()), 101).is_err());
-        let failing = case(json!({ "name": "a", "input": {}, "expect_error": true, "max_fuel": 100 }));
+        let failing =
+            case(json!({ "name": "a", "input": {}, "expect_error": true, "max_fuel": 100 }));
         assert!(check_case(&failing, Err(RuntimeError::ResourceExhausted), 500).is_err());
     }
 

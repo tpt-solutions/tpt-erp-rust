@@ -17,7 +17,6 @@ env:
   CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
   RUSTFLAGS: "-D warnings"
   SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: "sccache"
 
 permissions:
   contents: read
@@ -27,6 +26,8 @@ jobs:
   verify:
     name: verify (fmt / clippy / test)
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v7
 
@@ -63,6 +64,8 @@ jobs:
   binaries:
     name: tpt CLI (${{ matrix.target }})
     needs: verify
+    env:
+      RUSTC_WRAPPER: "sccache"
     strategy:
       fail-fast: false
       matrix:
@@ -142,6 +145,8 @@ jobs:
     name: publish crates
     needs: [verify]
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v7
 

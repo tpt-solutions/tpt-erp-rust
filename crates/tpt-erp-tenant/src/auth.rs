@@ -186,13 +186,13 @@ impl JwtConfig {
                     .jwks
                     .as_ref()
                     .ok_or_else(|| JwtAuthError::UnsupportedAlg(alg.into()))?;
-                let kid = match header.get("kid") {
-                    None => None,
-                    Some(v) => Some(
-                        v.as_str()
-                            .ok_or_else(|| JwtAuthError::Malformed("kid must be a string".into()))?,
-                    ),
-                };
+                let kid =
+                    match header.get("kid") {
+                        None => None,
+                        Some(v) => Some(v.as_str().ok_or_else(|| {
+                            JwtAuthError::Malformed("kid must be a string".into())
+                        })?),
+                    };
                 let signature = b64url_decode(sig_b64)?;
                 jwks.verify(alg, kid, &signing_input, &signature)?;
             }
@@ -486,7 +486,9 @@ mod tests {
     fn wrong_secret_is_rejected() {
         let cfg = config();
         let other = JwtConfig::new("different-secret-also-32-bytes-long!!");
-        let token = cfg.issue(&Claims::new("u", "acme", vec![]).with_ttl_secs(3600)).unwrap();
+        let token = cfg
+            .issue(&Claims::new("u", "acme", vec![]).with_ttl_secs(3600))
+            .unwrap();
         assert_eq!(other.verify(&token), Err(JwtAuthError::InvalidSignature));
     }
 
@@ -603,10 +605,19 @@ mod tests {
             Err(JwtAuthError::WeakSecret)
         );
         // A token minted with an empty key must not verify under a strong config either.
-        let forged = raw_token(b"", serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600 }));
-        assert_eq!(config().verify(&forged), Err(JwtAuthError::InvalidSignature));
+        let forged = raw_token(
+            b"",
+            serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() + 3600 }),
+        );
+        assert_eq!(
+            config().verify(&forged),
+            Err(JwtAuthError::InvalidSignature)
+        );
         // And verifying with a weak config is refused outright.
-        assert_eq!(JwtConfig::new("").verify(&forged), Err(JwtAuthError::WeakSecret));
+        assert_eq!(
+            JwtConfig::new("").verify(&forged),
+            Err(JwtAuthError::WeakSecret)
+        );
     }
 
     #[test]
@@ -638,7 +649,10 @@ mod tests {
             cfg.secret.as_slice(),
             serde_json::json!({ "sub": "u", "tenant": "acme", "exp": now() - 5 }),
         );
-        assert!(cfg.verify(&token).is_ok(), "clock skew within leeway must pass");
+        assert!(
+            cfg.verify(&token).is_ok(),
+            "clock skew within leeway must pass"
+        );
     }
 
     #[test]

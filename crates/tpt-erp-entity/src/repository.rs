@@ -1,7 +1,7 @@
 //! The storage abstraction the generated Axum router talks to.
 
-use std::collections::HashMap;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -303,11 +303,7 @@ where
     }
 
     async fn delete(&self, id: E::Id) -> Result<bool, RepositoryError> {
-        Ok(self
-            .store
-            .lock()
-            .remove(&id)
-            .is_some())
+        Ok(self.store.lock().remove(&id).is_some())
     }
 }
 
@@ -420,7 +416,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(replaced.name, "alice-renamed");
-        assert!(repo.replace(99, TestUser { id: 99, name: "x".into() }).await.unwrap().is_none());
+        assert!(
+            repo.replace(
+                99,
+                TestUser {
+                    id: 99,
+                    name: "x".into()
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
 
         // delete.
         assert!(repo.delete(1).await.unwrap());
@@ -445,7 +452,11 @@ mod tests {
         for i in 0..10 {
             repo.create(TestUser {
                 id: i,
-                name: if i % 2 == 0 { "even".into() } else { "odd".into() },
+                name: if i % 2 == 0 {
+                    "even".into()
+                } else {
+                    "odd".into()
+                },
             })
             .await
             .unwrap();
@@ -511,7 +522,15 @@ mod versioning_tests {
 
     #[test]
     fn malformed_if_match_is_rejected() {
-        for bad in ["7", "W/\"7\"", "\"seven\"", "\"-1\"", "\"\"", "\"7\", \"8\"", "\""] {
+        for bad in [
+            "7",
+            "W/\"7\"",
+            "\"seven\"",
+            "\"-1\"",
+            "\"\"",
+            "\"7\", \"8\"",
+            "\"",
+        ] {
             assert_eq!(parse_if_match(Some(bad)), Err(InvalidIfMatch), "{bad:?}");
         }
     }

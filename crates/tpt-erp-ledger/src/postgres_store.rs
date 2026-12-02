@@ -143,8 +143,11 @@ where
                     "events row has an unparseable aggregate id {aid_str:?}: {e}"
                 ))
             })?;
-            let sequence = u64::try_from(seq)
-                .map_err(|_| fault(format!("aggregate {aid_str:?} has a negative sequence {seq}")))?;
+            let sequence = u64::try_from(seq).map_err(|_| {
+                fault(format!(
+                    "aggregate {aid_str:?} has a negative sequence {seq}"
+                ))
+            })?;
             let expected = self.cache.version(&aggregate_id) + 1;
             if sequence != expected {
                 return Err(fault(format!(
@@ -359,7 +362,9 @@ pub enum ReplayError {
     Database(#[source] sqlx::Error),
     /// A stored event is not a ledger event this crate can read. The replay stops rather than
     /// skip it, because a skipped posting would silently change the balances.
-    #[error("event {sequence} of journal {aggregate_id:?} is not a readable ledger event: {source}")]
+    #[error(
+        "event {sequence} of journal {aggregate_id:?} is not a readable ledger event: {source}"
+    )]
     Payload {
         aggregate_id: String,
         sequence: i64,
@@ -399,14 +404,18 @@ where
 
     let mut events = Vec::with_capacity(rows.len());
     for (aggregate_id, sequence, payload) in rows {
-        let event = crate::double_entry::LedgerEvent::<C>::from_payload(&payload).map_err(|source| {
-            ReplayError::Payload {
-                aggregate_id: aggregate_id.clone(),
-                sequence,
-                source,
-            }
-        })?;
+        let event =
+            crate::double_entry::LedgerEvent::<C>::from_payload(&payload).map_err(|source| {
+                ReplayError::Payload {
+                    aggregate_id: aggregate_id.clone(),
+                    sequence,
+                    source,
+                }
+            })?;
         events.push(event);
     }
-    Ok(crate::projection::replay(crate::projection::BalanceProjection::<C>::default(), events).await?)
+    Ok(
+        crate::projection::replay(crate::projection::BalanceProjection::<C>::default(), events)
+            .await?,
+    )
 }

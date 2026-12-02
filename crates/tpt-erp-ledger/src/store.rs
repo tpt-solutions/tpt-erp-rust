@@ -102,14 +102,19 @@ where
     /// Refused with `Conflict` if the aggregate has moved past `stored.sequence - 1` since
     /// the event was prepared.
     pub(crate) fn commit(&mut self, stored: StoredEvent<A>) -> Result<(), EventStoreError> {
-        let current = self.versions.get(&stored.aggregate_id).copied().unwrap_or(0);
+        let current = self
+            .versions
+            .get(&stored.aggregate_id)
+            .copied()
+            .unwrap_or(0);
         if stored.sequence != current + 1 {
             return Err(EventStoreError::Conflict {
                 expected: stored.sequence,
                 current,
             });
         }
-        self.versions.insert(stored.aggregate_id.clone(), stored.sequence);
+        self.versions
+            .insert(stored.aggregate_id.clone(), stored.sequence);
         self.log.push(stored);
         Ok(())
     }
@@ -167,7 +172,10 @@ mod tests {
         store.commit(first).unwrap();
         assert!(matches!(
             store.commit(second),
-            Err(EventStoreError::Conflict { expected: 1, current: 1 })
+            Err(EventStoreError::Conflict {
+                expected: 1,
+                current: 1
+            })
         ));
         assert_eq!(store.version(&a), 1);
         assert_eq!(store.log().len(), 1);

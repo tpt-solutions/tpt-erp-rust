@@ -15,6 +15,7 @@ use std::sync::Arc;
 use wasmi::{
     Caller, Config, Engine, Extern, ExternType, Instance, Linker, Memory, Module, ResourceLimiter,
     Store, StoreLimitsBuilder, TrapCode, TypedFunc, ValType,
+    errors::{ErrorKind, InstantiationError, MemoryError},
 };
 
 use tpt_erp_tenant::TenantId;
@@ -462,17 +463,28 @@ where
 }
 
 /// Translate a wasmi error into the runtime's error type. Fuel exhaustion is a resource
-/// budget failure; memory exhaustion too; any other trap is a fault in the plugin.
+/// budget failure, and so is a limiter denial (a memory or table growth the `StoreLimits`
+/// refused). Every other trap is a fault in the plugin. All matches are on typed error
+/// kinds, never on message text.
 fn map_trap(e: impl Into<wasmi::Error>) -> RuntimeError {
     let e: wasmi::Error = e.into();
-    if e.as_trap_code() == Some(TrapCode::OutOfFuel) {
+    let limiter_denied = matches!(
+        e.kind(),
+        ErrorKind::Memory(MemoryError::ResourceLimiterDeniedAllocation)
+            | ErrorKind::Memory(MemoryError::OutOfSystemMemory)
+            | ErrorKind::Instantiation(InstantiationError::FailedToInstantiateMemory(
+                MemoryError::ResourceLimiterDeniedAllocation | MemoryError::OutOfSystemMemory
+            ))
+    );
+    if limiter_denied {
         return RuntimeError::ResourceExhausted;
     }
-    let msg = e.to_string();
-    if msg.contains("out of memory") {
-        RuntimeError::ResourceExhausted
-    } else {
-        RuntimeError::InvalidPlugin(msg)
+    match e.as_trap_code() {
+        // wasmi reports a denied growth on some executor paths with this trap code.
+        Some(TrapCode::OutOfFuel | TrapCode::GrowthOperationLimited) => {
+            RuntimeError::ResourceExhausted
+        }
+        _ => RuntimeError::InvalidPlugin(e.to_string()),
     }
 }
 
@@ -595,6 +607,41 @@ mod tests {
             Err(RuntimeError::PluginError(msg)) => assert_eq!(msg, "boom"),
             other => panic!("expected PluginError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn declared_memory_over_the_limit_is_resource_exhausted() {
+        // 2000 pages = 125 MiB, far above the 32 MiB default, so the limiter refuses the
+        // instance at instantiation time.
+        let wat = r#"(module
+            (memory (export "memory") 2000)
+            (func (export "alloc") (param i32) (result i32) (i32.const 0))
+            (func (export "run") (param i32 i32) (result i32) (i32.const 0)))"#;
+        let rt = runtime();
+        let mut handle = load(&rt, wat).unwrap();
+        let got = handle.run("{}");
+        assert!(
+            matches!(got, Err(RuntimeError::ResourceExhausted)),
+            "got {got:?}"
+        );
+    }
+
+    #[test]
+    fn guest_growth_past_the_limit_is_denied_not_granted() {
+        // Growing past the limit must fail the `memory.grow` instruction (-1, per the wasm
+        // spec) rather than succeed. The guest sees the -1 and reports it in its envelope.
+        let wat = r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 2048) "\00\06\00\00\00denied")
+            (data (i32.const 4096) "\00\05\00\00\00grant")
+            (func (export "alloc") (param i32) (result i32) (i32.const 0))
+            (func (export "run") (param i32 i32) (result i32)
+                (if (result i32) (i32.eq (memory.grow (i32.const 2000)) (i32.const -1))
+                    (then (i32.const 2048))
+                    (else (i32.const 4096)))))"#;
+        let rt = runtime();
+        let mut handle = load(&rt, wat).unwrap();
+        assert_eq!(handle.run("{}").unwrap(), "denied");
     }
 
     #[test]

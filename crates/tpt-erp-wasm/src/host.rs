@@ -66,8 +66,7 @@ impl TptHost {
             Err(_) => err("bad-request"),
         };
         // Serializing a `Value` built here cannot fail.
-        serde_json::to_vec(&response)
-            .unwrap_or_else(|_| b"{\"err\":\"bad-request\"}".to_vec())
+        serde_json::to_vec(&response).unwrap_or_else(|_| b"{\"err\":\"bad-request\"}".to_vec())
     }
 
     fn dispatch(&self, req: &Value) -> Value {

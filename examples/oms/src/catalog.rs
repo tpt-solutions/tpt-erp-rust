@@ -4,9 +4,9 @@
 //! * [`Product`] and [`Order`] are `#[derive(TptEntity)]` so the macro generates
 //!   table mapping, validation, audit fields, and an all-optional [`Filter`].
 //! * `#[derive(TptApi)]` turns each into a fully type-safe Axum CRUD router.
-//! * Access is gated by two [`AuthPolicy`] implementations — [`StaffAuth`] (full
-//!   access) for the back office, and [`CustomerAuth`] (no delete/update of
-//!   records) for the storefront.
+//! * Access is gated by [`AuthPolicy`] implementations that read the verified token's roles:
+//!   [`StaffAuth`] (full access, staff only), [`CatalogAuth`] (products: customers browse,
+//!   staff change), and [`CustomerAuth`] (orders: customers create and read, staff manage).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -126,7 +126,7 @@ pub struct OrderRow {
 
 /// The Axum CRUD router for products (back-office, full access).
 #[derive(TptApi)]
-#[tpt_api(entity = ProductRow, path = "/products", auth = StaffAuth)]
+#[tpt_api(entity = ProductRow, path = "/products", auth = CatalogAuth)]
 pub struct ProductApi;
 
 /// The Axum CRUD router for orders (storefront, customer policy).
@@ -136,21 +136,55 @@ pub struct OrderApi;
 
 // --- role-differentiated RBAC ---------------------------------------------
 
-/// Back-office policy: staff may perform every CRUD operation.
+/// Roles that count as back-office staff. The check reads the verified token's roles; a
+/// principal with none of these is a customer.
+pub const STAFF_ROLES: &[&str] = &["staff", "admin"];
+
+fn is_staff(principal: &tpt_erp_entity::Principal) -> bool {
+    principal
+        .roles
+        .iter()
+        .any(|r| STAFF_ROLES.contains(&r.as_str()))
+}
+
+/// Back-office policy: staff may perform every CRUD operation. Anyone else is refused.
 pub struct StaffAuth;
 
 impl AuthPolicy for StaffAuth {
-    fn authorize(_op: Operation, _principal: &tpt_erp_entity::Principal) -> Result<(), AuthError> {
-        Ok(())
+    fn authorize(op: Operation, principal: &tpt_erp_entity::Principal) -> Result<(), AuthError> {
+        if is_staff(principal) {
+            Ok(())
+        } else {
+            Err(AuthError(op))
+        }
     }
 }
 
-/// Storefront policy: customers may browse, read, and create, but never delete
-/// or mutate existing records (those are staff privileges).
+/// Catalog policy for products: staff may do everything, customers may browse (list and read)
+/// but not change the catalog.
+pub struct CatalogAuth;
+
+impl AuthPolicy for CatalogAuth {
+    fn authorize(op: Operation, principal: &tpt_erp_entity::Principal) -> Result<(), AuthError> {
+        match op {
+            Operation::List | Operation::Read => Ok(()),
+            Operation::Create | Operation::Update | Operation::Delete if is_staff(principal) => {
+                Ok(())
+            }
+            Operation::Create | Operation::Update | Operation::Delete => Err(AuthError(op)),
+        }
+    }
+}
+
+/// Storefront policy for orders: staff may perform every operation. Customers may browse, read
+/// and create their orders, but never update or delete an existing record.
 pub struct CustomerAuth;
 
 impl AuthPolicy for CustomerAuth {
-    fn authorize(op: Operation, _principal: &tpt_erp_entity::Principal) -> Result<(), AuthError> {
+    fn authorize(op: Operation, principal: &tpt_erp_entity::Principal) -> Result<(), AuthError> {
+        if is_staff(principal) {
+            return Ok(());
+        }
         match op {
             Operation::Delete | Operation::Update => Err(AuthError(op)),
             Operation::List | Operation::Read | Operation::Create => Ok(()),

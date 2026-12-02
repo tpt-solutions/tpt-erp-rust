@@ -40,9 +40,7 @@ pub use repository::{
     InMemoryRepository, InvalidIfMatch, Page, Pagination, ReplaceOutcome, Repository,
     RepositoryError, Version, Versioned, parse_if_match,
 };
-pub use tenancy::{
-    RepoSource, RepoSourceError, SharedRepo, TenantRepos, TenantRoutingError,
-};
+pub use tenancy::{RepoSource, RepoSourceError, SharedRepo, TenantRepos, TenantRoutingError};
 pub use validation::{Validatable, ValidationError};
 
 #[cfg(feature = "postgres")]

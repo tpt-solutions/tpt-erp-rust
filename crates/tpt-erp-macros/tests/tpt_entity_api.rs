@@ -222,8 +222,9 @@ fn etag_of(r: &Response) -> String {
 #[tokio::test]
 async fn optimistic_concurrency_rejects_stale_writes() {
     let repo = Arc::new(InMemoryRepository::<Product>::new());
-    let app = ProductApi::router::<_, AllowAll>(repo)
-        .layer(middleware::from_fn(|req, next| inject_principal(vec![], req, next)));
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(|req, next| {
+        inject_principal(vec![], req, next)
+    }));
     let now = Utc::now();
     let id = Id::<Product>::new();
     let uri = format!("/products/{id}");
@@ -259,8 +260,9 @@ async fn optimistic_concurrency_rejects_stale_writes() {
 #[tokio::test]
 async fn if_match_is_optional_and_validated() {
     let repo = Arc::new(InMemoryRepository::<Product>::new());
-    let app = ProductApi::router::<_, AllowAll>(repo)
-        .layer(middleware::from_fn(|req, next| inject_principal(vec![], req, next)));
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(|req, next| {
+        inject_principal(vec![], req, next)
+    }));
     let now = Utc::now();
     let id = Id::<Product>::new();
     let uri = format!("/products/{id}");
@@ -276,7 +278,11 @@ async fn if_match_is_optional_and_validated() {
 
     for bad in ["3", "W/\"3\"", "\"three\"", "\"3\", \"4\""] {
         let r = put_with_if_match(&app, &uri, sample(id, "Bad", now), Some(bad)).await;
-        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "If-Match {bad:?} should be rejected");
+        assert_eq!(
+            r.status(),
+            StatusCode::BAD_REQUEST,
+            "If-Match {bad:?} should be rejected"
+        );
     }
     // Rejected preconditions wrote nothing.
     let stored = json_of(request(&app, "GET", &uri, None).await).await;
@@ -313,7 +319,9 @@ async fn send_as(
         builder = builder.header("x-test-tenant", t);
     }
     let req = builder
-        .body(axum::body::Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .body(axum::body::Body::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        ))
         .unwrap();
     app.clone().oneshot(req).await.unwrap()
 }
@@ -327,20 +335,38 @@ async fn json_of(r: Response) -> Value {
 #[tokio::test]
 async fn tenant_router_isolates_tenants() {
     let mut repos = TenantRepos::new();
-    repos.insert("acme", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
-    repos.insert("globex", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
+    repos
+        .insert("acme", Arc::new(InMemoryRepository::<Product>::new()))
+        .unwrap();
+    repos
+        .insert("globex", Arc::new(InMemoryRepository::<Product>::new()))
+        .unwrap();
     let app = ProductApi::tenant_router::<_, AllowAll>(repos)
         .layer(middleware::from_fn(principal_from_header));
     let now = Utc::now();
     let id = Id::<Product>::new();
 
-    let r = send_as(&app, "POST", "/products", Some("acme"), Some(sample(id, "Widget", now))).await;
+    let r = send_as(
+        &app,
+        "POST",
+        "/products",
+        Some("acme"),
+        Some(sample(id, "Widget", now)),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::CREATED);
 
     // Visible to acme only.
     let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
     assert_eq!(r.status(), StatusCode::OK);
-    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("globex"), None).await;
+    let r = send_as(
+        &app,
+        "GET",
+        &format!("/products/{id}"),
+        Some("globex"),
+        None,
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
     let page = json_of(send_as(&app, "GET", "/products", Some("globex"), None).await).await;
@@ -349,17 +375,45 @@ async fn tenant_router_isolates_tenants() {
     assert_eq!(page["total"], 1);
 
     // Writes in globex cannot touch acme's row.
-    let r = send_as(&app, "PUT", &format!("/products/{id}"), Some("globex"), Some(sample(id, "Hijack", now))).await;
+    let r = send_as(
+        &app,
+        "PUT",
+        &format!("/products/{id}"),
+        Some("globex"),
+        Some(sample(id, "Hijack", now)),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let r = send_as(&app, "DELETE", &format!("/products/{id}"), Some("globex"), None).await;
+    let r = send_as(
+        &app,
+        "DELETE",
+        &format!("/products/{id}"),
+        Some("globex"),
+        None,
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
     assert_eq!(json_of(r).await["name"], "Widget");
 
     // The same id is independent per tenant.
-    let r = send_as(&app, "POST", "/products", Some("globex"), Some(sample(id, "Gadget", now))).await;
+    let r = send_as(
+        &app,
+        "POST",
+        "/products",
+        Some("globex"),
+        Some(sample(id, "Gadget", now)),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::CREATED);
-    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("globex"), None).await;
+    let r = send_as(
+        &app,
+        "GET",
+        &format!("/products/{id}"),
+        Some("globex"),
+        None,
+    )
+    .await;
     assert_eq!(json_of(r).await["name"], "Gadget");
     let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
     assert_eq!(json_of(r).await["name"], "Widget");
@@ -370,7 +424,9 @@ async fn tenant_router_isolates_tenants() {
 #[tokio::test]
 async fn tenant_router_fails_closed() {
     let mut repos = TenantRepos::new();
-    repos.insert("acme", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
+    repos
+        .insert("acme", Arc::new(InMemoryRepository::<Product>::new()))
+        .unwrap();
     let app = ProductApi::tenant_router::<_, AllowAll>(repos)
         .layer(middleware::from_fn(principal_from_header));
 
@@ -383,7 +439,14 @@ async fn tenant_router_fails_closed() {
     // Tenant this API does not serve.
     let r = send_as(&app, "GET", "/products", Some("initech"), None).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
-    let r = send_as(&app, "POST", "/products", Some("initech"), Some(sample(Id::new(), "X", Utc::now()))).await;
+    let r = send_as(
+        &app,
+        "POST",
+        "/products",
+        Some("initech"),
+        Some(sample(Id::new(), "X", Utc::now())),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
 
@@ -391,8 +454,16 @@ async fn tenant_router_fails_closed() {
 #[tokio::test]
 async fn shared_router_ignores_tenant() {
     let repo = Arc::new(InMemoryRepository::<Product>::new());
-    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(principal_from_header));
-    let r = send_as(&app, "POST", "/products", Some("acme"), Some(sample(Id::new(), "W", Utc::now()))).await;
+    let app =
+        ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(principal_from_header));
+    let r = send_as(
+        &app,
+        "POST",
+        "/products",
+        Some("acme"),
+        Some(sample(Id::new(), "W", Utc::now())),
+    )
+    .await;
     assert_eq!(r.status(), StatusCode::CREATED);
     let page = json_of(send_as(&app, "GET", "/products", Some("globex"), None).await).await;
     assert_eq!(page["total"], 1);
@@ -531,7 +602,10 @@ async fn openapi_document_is_served_and_does_not_shadow_item_routes() {
     assert_eq!(schema["properties"]["created_at"]["format"], "date-time");
     let required = schema["required"].as_array().unwrap();
     assert!(required.contains(&json!("name")));
-    assert!(!required.contains(&json!("created_by")), "Option fields are optional");
+    assert!(
+        !required.contains(&json!("created_by")),
+        "Option fields are optional"
+    );
     assert!(doc["paths"]["/products/{id}"]["put"].is_object());
 
     let r = request(&app, "GET", "/products/docs", None).await;

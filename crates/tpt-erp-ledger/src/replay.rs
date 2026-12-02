@@ -11,8 +11,8 @@
 //! per-aggregate `sequence` is derived from this same ordered log, replaying the first `n`
 //! events reproduces the entire system state at that instant deterministically.
 
-use crate::{EventStore, StoredEvent};
 use crate::projection::{ProjectionError, Projector};
+use crate::{EventStore, StoredEvent};
 
 /// Rebuild `projector` from the first `upto_index` events of `store`'s global log.
 ///
@@ -107,15 +107,25 @@ mod tests {
         };
 
         // As-of after the first transaction: only the first debit is visible (-100).
-        let p1 = replay_point_in_time(BalanceProjection::<Usd>::default(), &store, after_first, &convert)
-            .await
-            .unwrap();
+        let p1 = replay_point_in_time(
+            BalanceProjection::<Usd>::default(),
+            &store,
+            after_first,
+            &convert,
+        )
+        .await
+        .unwrap();
         assert_eq!(p1.balance_of(&d1).amount(), Decimal::from(-100));
 
         // As-of after the second: first two debits.
-        let p2 = replay_point_in_time(BalanceProjection::<Usd>::default(), &store, after_second, &convert)
-            .await
-            .unwrap();
+        let p2 = replay_point_in_time(
+            BalanceProjection::<Usd>::default(),
+            &store,
+            after_second,
+            &convert,
+        )
+        .await
+        .unwrap();
         assert_eq!(p2.balance_of(&d1).amount(), Decimal::from(-100));
         assert_eq!(p2.balance_of(&d2).amount(), Decimal::from(-50));
 
@@ -138,7 +148,9 @@ mod tests {
         let (_, _, e1) = post(10, 10);
         push(&mut store, &e1);
         let convert = |se: &StoredEvent<crate::AccountId>| {
-            Ok::<_, ProjectionError>(serde_json::from_value::<LedgerEvent<Usd>>(se.payload.clone())?)
+            Ok::<_, ProjectionError>(serde_json::from_value::<LedgerEvent<Usd>>(
+                se.payload.clone(),
+            )?)
         };
         // Asking for an index beyond the log end replays all available events.
         let proj = replay_point_in_time(BalanceProjection::<Usd>::default(), &store, 999, &convert)

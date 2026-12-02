@@ -1,0 +1,255 @@
+//! End-to-end checks of the unified server over real HTTP semantics (requests go through the
+//! full router, JWT middleware included).
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use erp_server::{SEED_PRODUCTS, app};
+use oms::catalog::new_product;
+use serde_json::Value;
+use tower::ServiceExt;
+use tpt_erp_primitives::{Id, Money, Usd};
+use tpt_erp_tenant::auth::{Claims, JwtConfig};
+
+const SECRET: &str = "erp-server-integration-secret-0123456789abcdef";
+
+fn token(tenant: &str, roles: &[&str]) -> String {
+    let claims = Claims::new(
+        "tester",
+        tenant,
+        roles.iter().map(|r| r.to_string()).collect(),
+    )
+    .with_ttl_secs(3600);
+    JwtConfig::new(SECRET).issue(&claims).expect("token issues")
+}
+
+async fn send(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(json) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, json)
+}
+
+fn product_body(sku: &str) -> Value {
+    let row = new_product(
+        sku,
+        format!("Product {sku}"),
+        Money::<Usd>::new(rust_decimal::Decimal::new(1000, 2)),
+        5,
+        "tester",
+    );
+    serde_json::to_value(row).unwrap()
+}
+
+/// Ids of the products visible to the caller, read from the list response.
+fn listed_skus(list: &Value) -> Vec<String> {
+    let items = list
+        .as_array()
+        .cloned()
+        .or_else(|| list.get("items").and_then(Value::as_array).cloned())
+        .unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|p| p.get("sku").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn unified_server_end_to_end() {
+    let server = app(SECRET.as_bytes().to_vec());
+
+    // Health is public; the API is not.
+    let (status, _) = send(&server, Method::GET, "/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&server, Method::GET, "/oms/products", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "no token must be refused");
+    let (status, _) = send(
+        &server,
+        Method::GET,
+        "/oms/products",
+        Some("not-a-jwt"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a bad token must be refused"
+    );
+
+    // Staff sees the seeded demo catalog of their tenant.
+    let staff = token("acme", &["admin"]);
+    let (status, list) = send(&server, Method::GET, "/oms/products", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let skus = listed_skus(&list);
+    for (sku, ..) in SEED_PRODUCTS {
+        assert!(
+            skus.iter().any(|s| s == sku),
+            "seeded {sku} missing from {skus:?}"
+        );
+    }
+
+    // RBAC from the token. Customers may browse the catalog but not change it.
+    let customer = token("acme", &["customer"]);
+    let (status, browse) = send(&server, Method::GET, "/oms/products", Some(&customer), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "customers must be able to browse: {browse}"
+    );
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/oms/products",
+        Some(&customer),
+        Some(product_body("SKU-CUSTOMER")),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "customer create must be refused"
+    );
+
+    // Staff create a product, customers cannot delete it, staff can.
+    let (status, created) = send(
+        &server,
+        Method::POST,
+        "/oms/products",
+        Some(&staff),
+        Some(product_body("SKU-NEW-ACME")),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "staff create failed: {status} {created}"
+    );
+    let id = created
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("create response has no id: {created}"));
+    let (status, _) = send(
+        &server,
+        Method::DELETE,
+        &format!("/oms/products/{id}"),
+        Some(&customer),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "customer delete must be refused"
+    );
+
+    // Tenant isolation: another tenant does not see acme's product.
+    let globex = token("globex", &["admin"]);
+    let (_, globex_list) = send(&server, Method::GET, "/oms/products", Some(&globex), None).await;
+    let globex_skus = listed_skus(&globex_list);
+    assert!(
+        !globex_skus.iter().any(|s| s == "SKU-NEW-ACME"),
+        "tenant globex saw acme's product: {globex_skus:?}"
+    );
+    assert!(
+        globex_skus.iter().any(|s| s == "SKU-100"),
+        "globex should be seeded with the demo catalog too"
+    );
+
+    // Staff may delete in their own tenant.
+    let (status, _) = send(
+        &server,
+        Method::DELETE,
+        &format!("/oms/products/{id}"),
+        Some(&staff),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "staff delete failed: {status}");
+
+    // POS: a sale rings up through the tenant's register.
+    let sale = serde_json::json!({
+        "lines": [{
+            "item": Id::<pos::txn::PosItem>::new(),
+            "name": "Latte",
+            "qty": 1,
+            "unit_price": 5,
+            "tax": 0
+        }],
+        "tenders": [{ "kind": "Cash", "amount": 5 }]
+    });
+    let (status, body) = send(&server, Method::POST, "/pos/sale", Some(&staff), Some(sale)).await;
+    assert_eq!(status, StatusCode::OK, "POS sale failed: {body}");
+
+    // TMS: no dispatch plugin is loaded by this server, so scoring is unavailable (503).
+    let score = serde_json::json!({ "stop": "A", "weight": 10 });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/tms/dispatch/score",
+        Some(&staff),
+        Some(score),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn admin_event_view_needs_the_admin_role() {
+    let server = app(SECRET.as_bytes().to_vec());
+
+    // No token: refused before the gate.
+    let (status, _) = send(&server, Method::GET, "/admin/events", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Staff are not administrators; the event view is refused for them.
+    let staff = token("acme", &["staff"]);
+    let (status, _) = send(&server, Method::GET, "/admin/events", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // An administrator gets the page, and the live stream is served beside it. The stream
+    // is not read to the end, since it never ends.
+    let admin = token("acme", &["admin"]);
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/events")
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = server.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/events/stream")
+        .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = server.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+}

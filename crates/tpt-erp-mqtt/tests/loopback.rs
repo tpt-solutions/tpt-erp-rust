@@ -6,22 +6,27 @@ use std::time::Duration;
 
 use common::{read_frame, write_packet};
 
-use mqtt::control::variable_header::ConnectReturnCode;
-use mqtt::packet::{
-    ConnackPacket, PublishPacket, QoSWithPacketIdentifier, SubackPacket,
-    VariablePacket,
-};
-use mqtt::packet::suback::SubscribeReturnCode;
 use mqtt::TopicName;
+use mqtt::control::variable_header::ConnectReturnCode;
+use mqtt::packet::suback::SubscribeReturnCode;
+use mqtt::packet::{
+    ConnackPacket, PublishPacket, QoSWithPacketIdentifier, SubackPacket, VariablePacket,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tpt_erp_mqtt::Client;
 
 async fn accept_connect(listener: &TcpListener) -> TcpStream {
     let (mut sock, _) = listener.accept().await.unwrap();
-    assert!(matches!(read_frame(&mut sock).await, VariablePacket::ConnectPacket(_)));
+    assert!(matches!(
+        read_frame(&mut sock).await,
+        VariablePacket::ConnectPacket(_)
+    ));
     write_packet(
         &mut sock,
-        VariablePacket::ConnackPacket(ConnackPacket::new(false, ConnectReturnCode::ConnectionAccepted)),
+        VariablePacket::ConnackPacket(ConnackPacket::new(
+            false,
+            ConnectReturnCode::ConnectionAccepted,
+        )),
     )
     .await;
     sock
@@ -40,7 +45,10 @@ async fn subscribes_receives_a_qos1_publish_and_acknowledges_it() {
         };
         write_packet(
             &mut sock,
-            VariablePacket::SubackPacket(SubackPacket::new(pid, vec![SubscribeReturnCode::MaximumQoSLevel1])),
+            VariablePacket::SubackPacket(SubackPacket::new(
+                pid,
+                vec![SubscribeReturnCode::MaximumQoSLevel1],
+            )),
         )
         .await;
         let publish = PublishPacket::new(
@@ -89,10 +97,19 @@ async fn reports_a_refused_connection() {
         let _ = read_frame(&mut sock).await;
         write_packet(
             &mut sock,
-            VariablePacket::ConnackPacket(ConnackPacket::new(false, ConnectReturnCode::NotAuthorized)),
+            VariablePacket::ConnackPacket(ConnackPacket::new(
+                false,
+                ConnectReturnCode::NotAuthorized,
+            )),
         )
         .await;
     });
-    let err = Client::connect(addr, "denied", 30).await.err().expect("connect should fail");
-    assert!(matches!(err, tpt_erp_mqtt::MqttError::Refused(_)), "got {err:?}");
+    let err = Client::connect(addr, "denied", 30)
+        .await
+        .err()
+        .expect("connect should fail");
+    assert!(
+        matches!(err, tpt_erp_mqtt::MqttError::Refused(_)),
+        "got {err:?}"
+    );
 }

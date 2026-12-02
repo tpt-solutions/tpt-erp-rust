@@ -26,6 +26,9 @@ pub(crate) enum PluginSubcommand {
     Run(RunArgs),
     /// Run a plugin against recorded cases: check each output and its fuel budget.
     Test(crate::plugin_test::TestArgs),
+    /// Replay recorded cases through an old and a new plugin and report every case whose
+    /// outcome changed (restate history under new rules before shipping them).
+    Restate(crate::plugin_test::RestateArgs),
 }
 
 #[derive(Args)]
@@ -81,6 +84,7 @@ pub(crate) fn run(cmd: PluginCommand) -> anyhow::Result<()> {
         PluginSubcommand::Validate(args) => validate(args),
         PluginSubcommand::Run(args) => run_plugin(args),
         PluginSubcommand::Test(args) => crate::plugin_test::run(args),
+        PluginSubcommand::Restate(args) => crate::plugin_test::restate(args),
     }
 }
 

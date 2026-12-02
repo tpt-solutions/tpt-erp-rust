@@ -238,7 +238,10 @@ mod tests {
             recommended_disposition(std::slice::from_ref(&major)),
             Disposition::Rework
         );
-        assert_eq!(recommended_disposition(std::slice::from_ref(&crit)), Disposition::Scrap);
+        assert_eq!(
+            recommended_disposition(std::slice::from_ref(&crit)),
+            Disposition::Scrap
+        );
         // Worst severity wins across a mix.
         assert_eq!(
             recommended_disposition(&[minor, major, crit]),

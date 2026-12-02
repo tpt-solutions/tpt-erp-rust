@@ -14,9 +14,9 @@
 //! reservations to the same SKU therefore serialize through the shard and can never
 //! allocate the same unit twice.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -301,16 +301,17 @@ impl ReservationEngine {
             }
         }
         if let Some((bo, q)) = backorder
-            && let Some(bus) = &self.bus {
-                let _ = bus
-                    .publish(
-                        "oms.backorder_placed",
-                        serde_json::json!({ "sku": sku.as_str(), "qty": q, "backorder": bo.as_str() })
-                            .to_string()
-                            .as_bytes(),
-                    )
-                    .await;
-            }
+            && let Some(bus) = &self.bus
+        {
+            let _ = bus
+                .publish(
+                    "oms.backorder_placed",
+                    serde_json::json!({ "sku": sku.as_str(), "qty": q, "backorder": bo.as_str() })
+                        .to_string()
+                        .as_bytes(),
+                )
+                .await;
+        }
 
         Ok((reserved, backorder))
     }
@@ -631,11 +632,10 @@ impl ReservationEngine {
         }
         let mut released = 0u64;
         for (sku, h) in candidates {
-            if self.is_expired(h).await
-                && self.release_internal(sku, h).await? {
-                    released += 1;
-                    self.released_jobs.fetch_add(1, Ordering::Relaxed);
-                }
+            if self.is_expired(h).await && self.release_internal(sku, h).await? {
+                released += 1;
+                self.released_jobs.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Ok(released)
     }

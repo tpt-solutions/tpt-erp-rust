@@ -23,6 +23,9 @@ ARG BIN=server
 # No global `crt-static`: it breaks proc-macro crates. The runtime is glibc-based, so a
 # dynamically linked binary runs there.
 COPY --from=planner /app/recipe.json recipe.json
+# The root `[patch.crates-io]` points `sync_wrapper` at a vendored path crate. Cargo must be
+# able to read it while cooking the dependency layer, so copy it in before `cook`.
+COPY vendor vendor
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --bin ${BIN}

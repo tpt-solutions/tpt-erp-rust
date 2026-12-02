@@ -61,13 +61,14 @@ pub(crate) fn run(cmd: ReplayCommand) -> Result<()> {
             .context("could not connect to the database")?;
         // A database without the table holds no journal. Say so, rather than report an empty
         // ledger that may just be the wrong URL.
-        let has_journal: bool =
-            sqlx::query_scalar("SELECT to_regclass('events') IS NOT NULL")
-                .fetch_one(&pool)
-                .await
-                .context("could not check for the events table")?;
+        let has_journal: bool = sqlx::query_scalar("SELECT to_regclass('events') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .context("could not check for the events table")?;
         if !has_journal {
-            bail!("this database has no `events` table, so it holds no ledger journal; check the URL");
+            bail!(
+                "this database has no `events` table, so it holds no ledger journal; check the URL"
+            );
         }
         let projection = replay_balances::<Usd>(&pool, cmd.journal.as_deref(), until)
             .await

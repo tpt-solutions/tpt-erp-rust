@@ -150,7 +150,11 @@ pub mod mqtt {
     /// the connection fails or the broker closes it.
     pub fn mqtt_source(client: tpt_erp_mqtt::Client) -> impl Stream<Item = Vec<u8>> {
         stream::unfold(client, |mut client| async move {
-            client.next_payload().await.ok().map(|payload| (payload, client))
+            client
+                .next_payload()
+                .await
+                .ok()
+                .map(|payload| (payload, client))
         })
     }
 }

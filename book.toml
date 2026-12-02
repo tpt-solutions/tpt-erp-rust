@@ -19,3 +19,9 @@ edit-url-template = "https://github.com/tpt-solutions/tpt-erp-rust/edit/master/{
 additional-css = []
 default-theme = "navy"
 preferred-dark-theme = "ayu"
+additional-js = ["mermaid.min.js", "mermaid-init.js"]
+
+[preprocessor]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"

@@ -41,8 +41,7 @@ async fn outbox_is_transactional_claimed_disjointly_and_pruned() {
         .unwrap();
 
     // 1. A versioned append stages its outbox row in the same transaction as its event.
-    let mut store: PostgresEventStore<String> =
-        PostgresEventStore::new(pool.clone()).with_outbox();
+    let mut store: PostgresEventStore<String> = PostgresEventStore::new(pool.clone()).with_outbox();
     store.create_table().await.unwrap();
     store
         .append_versioned(
@@ -60,7 +59,11 @@ async fn outbox_is_transactional_claimed_disjointly_and_pruned() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!((events, staged), (1, 1), "event and outbox row must both be written");
+    assert_eq!(
+        (events, staged),
+        (1, 1),
+        "event and outbox row must both be written"
+    );
 
     // 2. Two relays claiming concurrently never receive the same row.
     for i in 0..10 {
