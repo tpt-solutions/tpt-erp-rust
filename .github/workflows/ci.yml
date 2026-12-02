@@ -136,6 +136,46 @@ jobs:
         run: |
           cargo test -p tpt-erp-bus --features postgres -- --ignored --test-threads=1
 
+      - name: Test ignored backend tests (tenant TptApi over Postgres)
+        run: |
+          cargo test -p tpt-erp-macros --test tenant_postgres_api -- --ignored --test-threads=1
+
+  # Lint and render the Helm chart. The guards on required values are checked from both sides:
+  # the chart must render with valid secrets and must refuse to render without them.
+  helm:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.2
+
+      - name: Lint
+        run: |
+          helm lint deploy \
+            --set postgres.password=ci0123456789abcdef \
+            --set serverSecrets.jwtSecret=0123456789abcdef0123456789abcdef \
+            --set serverSecrets.metricsToken=fedcba9876543210fedcba9876543210
+
+      - name: Render with valid secrets
+        run: |
+          helm template ci deploy \
+            --set postgres.password=ci0123456789abcdef \
+            --set serverSecrets.jwtSecret=0123456789abcdef0123456789abcdef \
+            --set serverSecrets.metricsToken=fedcba9876543210fedcba9876543210 > rendered.yaml
+          grep -q "TPT_METRICS_TOKEN" rendered.yaml
+          grep -q "name: ci-server" rendered.yaml
+
+      - name: Refuse to render without server secrets
+        run: |
+          if helm template ci deploy --set postgres.password=ci0123456789abcdef >/dev/null 2>&1; then
+            echo "chart rendered without serverSecrets; the guard is missing" >&2
+            exit 1
+          fi
+
   # Pin to the declared MSRV so we notice if a dependency or language feature
   # silently raises the floor (rust-version in the root Cargo.toml).
   msrv:

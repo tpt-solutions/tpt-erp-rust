@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use tpt_erp_entity::{
     AllowAll, Auditable, AuthError, AuthPolicy, EntityTable, InMemoryRepository, Operation,
-    Principal, TptApi, TptEntity, Validatable,
+    Principal, TenantRepos, TptApi, TptEntity, Validatable,
 };
 use tpt_erp_primitives::{Entity, Id};
 
@@ -194,6 +194,210 @@ impl AuthPolicy for AdminOnly {
 
 /// Inject a `Principal` with the given roles into every request's extensions,
 /// emulating an upstream auth middleware (JWT/JTW tenant resolution).
+async fn put_with_if_match(
+    app: &axum::Router,
+    uri: &str,
+    body: Value,
+    if_match: Option<&str>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(v) = if_match {
+        builder = builder.header("if-match", v);
+    }
+    let req = builder
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+fn etag_of(r: &Response) -> String {
+    r.headers()["etag"].to_str().unwrap().to_string()
+}
+
+/// Lost-update protection: two writers read the same version, the first write wins, and the second
+/// is refused with 412 rather than silently overwriting it.
+#[tokio::test]
+async fn optimistic_concurrency_rejects_stale_writes() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo)
+        .layer(middleware::from_fn(|req, next| inject_principal(vec![], req, next)));
+    let now = Utc::now();
+    let id = Id::<Product>::new();
+    let uri = format!("/products/{id}");
+
+    let r = request(&app, "POST", "/products", Some(sample(id, "Widget", now))).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    // Both writers read the entity and see version 1.
+    let a = request(&app, "GET", &uri, None).await;
+    assert_eq!(etag_of(&a), "\"1\"");
+    let b = request(&app, "GET", &uri, None).await;
+    assert_eq!(etag_of(&b), "\"1\"");
+
+    // Writer A goes first and wins; the version moves to 2.
+    let r = put_with_if_match(&app, &uri, sample(id, "From A", now), Some("\"1\"")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(etag_of(&r), "\"2\"");
+
+    // Writer B's write, based on version 1, is refused and changes nothing.
+    let r = put_with_if_match(&app, &uri, sample(id, "From B", now), Some("\"1\"")).await;
+    assert_eq!(r.status(), StatusCode::PRECONDITION_FAILED);
+    let stored = json_of(request(&app, "GET", &uri, None).await).await;
+    assert_eq!(stored["name"], "From A");
+
+    // Writer B retries from the current version and succeeds.
+    let r = put_with_if_match(&app, &uri, sample(id, "From B", now), Some("\"2\"")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(etag_of(&r), "\"3\"");
+}
+
+/// The precondition is optional: no header means an unconditional write, as before. `*` is also
+/// unconditional. A malformed header is a client error, not a silent unconditional write.
+#[tokio::test]
+async fn if_match_is_optional_and_validated() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo)
+        .layer(middleware::from_fn(|req, next| inject_principal(vec![], req, next)));
+    let now = Utc::now();
+    let id = Id::<Product>::new();
+    let uri = format!("/products/{id}");
+    request(&app, "POST", "/products", Some(sample(id, "Widget", now))).await;
+
+    let r = put_with_if_match(&app, &uri, sample(id, "No header", now), None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(etag_of(&r), "\"2\"");
+
+    let r = put_with_if_match(&app, &uri, sample(id, "Star", now), Some("*")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(etag_of(&r), "\"3\"");
+
+    for bad in ["3", "W/\"3\"", "\"three\"", "\"3\", \"4\""] {
+        let r = put_with_if_match(&app, &uri, sample(id, "Bad", now), Some(bad)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "If-Match {bad:?} should be rejected");
+    }
+    // Rejected preconditions wrote nothing.
+    let stored = json_of(request(&app, "GET", &uri, None).await).await;
+    assert_eq!(stored["name"], "Star");
+}
+
+/// Test-only stand-in for the verified auth layer: the tenant comes from `x-test-tenant`, so one
+/// router can serve requests for several tenants. An empty value yields a principal with no tenant.
+async fn principal_from_header(req: axum::extract::Request, next: Next) -> Response {
+    let mut req = req;
+    if let Some(v) = req.headers().get("x-test-tenant") {
+        let tenant = v.to_str().unwrap_or_default().to_string();
+        req.extensions_mut().insert(Principal {
+            subject: Some("u1".into()),
+            tenant: Some(tenant).filter(|t| !t.is_empty()),
+            roles: vec![],
+        });
+    }
+    next.run(req).await
+}
+
+async fn send_as(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    tenant: Option<&str>,
+    body: Option<Value>,
+) -> Response {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(t) = tenant {
+        builder = builder.header("x-test-tenant", t);
+    }
+    let req = builder
+        .body(axum::body::Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+async fn json_of(r: Response) -> Value {
+    serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap()
+}
+
+/// Each tenant is served from its own repository: data written for one tenant is invisible to
+/// every other tenant across all CRUD operations, and the same id can exist in two tenants.
+#[tokio::test]
+async fn tenant_router_isolates_tenants() {
+    let mut repos = TenantRepos::new();
+    repos.insert("acme", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
+    repos.insert("globex", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
+    let app = ProductApi::tenant_router::<_, AllowAll>(repos)
+        .layer(middleware::from_fn(principal_from_header));
+    let now = Utc::now();
+    let id = Id::<Product>::new();
+
+    let r = send_as(&app, "POST", "/products", Some("acme"), Some(sample(id, "Widget", now))).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    // Visible to acme only.
+    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("globex"), None).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let page = json_of(send_as(&app, "GET", "/products", Some("globex"), None).await).await;
+    assert_eq!(page["total"], 0);
+    let page = json_of(send_as(&app, "GET", "/products", Some("acme"), None).await).await;
+    assert_eq!(page["total"], 1);
+
+    // Writes in globex cannot touch acme's row.
+    let r = send_as(&app, "PUT", &format!("/products/{id}"), Some("globex"), Some(sample(id, "Hijack", now))).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = send_as(&app, "DELETE", &format!("/products/{id}"), Some("globex"), None).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
+    assert_eq!(json_of(r).await["name"], "Widget");
+
+    // The same id is independent per tenant.
+    let r = send_as(&app, "POST", "/products", Some("globex"), Some(sample(id, "Gadget", now))).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("globex"), None).await;
+    assert_eq!(json_of(r).await["name"], "Gadget");
+    let r = send_as(&app, "GET", &format!("/products/{id}"), Some("acme"), None).await;
+    assert_eq!(json_of(r).await["name"], "Widget");
+}
+
+/// Fail closed: no tenant, an empty tenant, or a tenant this API does not serve are all refused,
+/// and the refusal for an unknown tenant does not reveal whether it exists.
+#[tokio::test]
+async fn tenant_router_fails_closed() {
+    let mut repos = TenantRepos::new();
+    repos.insert("acme", Arc::new(InMemoryRepository::<Product>::new())).unwrap();
+    let app = ProductApi::tenant_router::<_, AllowAll>(repos)
+        .layer(middleware::from_fn(principal_from_header));
+
+    // No principal at all.
+    let r = send_as(&app, "GET", "/products", None, None).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    // Principal with no tenant.
+    let r = send_as(&app, "GET", "/products", Some(""), None).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    // Tenant this API does not serve.
+    let r = send_as(&app, "GET", "/products", Some("initech"), None).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = send_as(&app, "POST", "/products", Some("initech"), Some(sample(Id::new(), "X", Utc::now()))).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+/// The shared `router` still serves every caller from one repository, as before.
+#[tokio::test]
+async fn shared_router_ignores_tenant() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(principal_from_header));
+    let r = send_as(&app, "POST", "/products", Some("acme"), Some(sample(Id::new(), "W", Utc::now()))).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let page = json_of(send_as(&app, "GET", "/products", Some("globex"), None).await).await;
+    assert_eq!(page["total"], 1);
+}
+
 async fn inject_principal(roles: Vec<String>, req: axum::extract::Request, next: Next) -> Response {
     let mut req = req;
     req.extensions_mut().insert(Principal {

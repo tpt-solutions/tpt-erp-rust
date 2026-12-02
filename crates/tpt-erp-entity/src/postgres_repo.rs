@@ -26,8 +26,13 @@ use serde::de::DeserializeOwned;
 use sqlx::AssertSqlSafe;
 use sqlx::postgres::PgPool;
 
-use crate::entity::{ApplyFilter, EntityId, EntityTable};
-use crate::repository::{Page, Pagination, Repository, RepositoryError};
+use sqlx::{Postgres, QueryBuilder};
+
+use crate::entity::{ApplyFilter, EntityId, EntityTable, SqlCondition};
+use crate::repository::{
+    Page, Pagination, ReplaceOutcome, Repository, RepositoryError, Version, Versioned,
+    unversioned_get, unversioned_replace,
+};
 use crate::validation::Validatable;
 
 /// Assert `name` is a safe bare SQL identifier (ASCII alphanumerics + `_`).
@@ -77,6 +82,14 @@ impl<E: EntityTable> PostgresRepository<E> {
             .execute(&self.pool)
             .await
             .map_err(|e| RepositoryError::Backend(Box::new(e)))?;
+        // Tables created before optimistic concurrency existed lack the column; add it in place.
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER TABLE {} ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1",
+            check_ident(E::table_name())
+        )))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| RepositoryError::Backend(Box::new(e)))?;
         Ok(())
     }
 
@@ -113,9 +126,21 @@ where
         pagination: Pagination,
         filter: E::Filter,
     ) -> Result<Page<E>, RepositoryError> {
+        if let Some(conds) = filter.sql_conditions() {
+            let mut conn = self.pool.acquire().await.map_err(backend)?;
+            return list_via_sql::<E>(
+                &mut conn,
+                check_ident(E::table_name()),
+                None,
+                &conds,
+                pagination,
+            )
+            .await;
+        }
         let mut matched = self.fetch_all().await?;
         matched.retain(|e| filter.matches(e));
-        matched.sort_by_key(|e| e.id());
+        // Order by the id's text form, the same order the SQL path uses.
+        matched.sort_by_cached_key(|e| e.id().to_string());
         let total = matched.len() as u64;
         let start = pagination.offset() as usize;
         let end = (start + pagination.limit() as usize).min(matched.len());
@@ -133,8 +158,18 @@ where
     }
 
     async fn get(&self, id: E::Id) -> Result<Option<E>, RepositoryError> {
-        let data: Option<serde_json::Value> = sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT data FROM {} WHERE {} = $1",
+        Ok(unversioned_get(self.get_versioned(id).await?))
+    }
+
+    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+        Ok(unversioned_replace(
+            self.replace_versioned(id, entity, None).await?,
+        ))
+    }
+
+    async fn get_versioned(&self, id: E::Id) -> Result<Option<Versioned<E>>, RepositoryError> {
+        let row: Option<(serde_json::Value, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT data, version FROM {} WHERE {} = $1",
             check_ident(E::table_name()),
             check_ident(E::id_column())
         )))
@@ -142,10 +177,12 @@ where
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| RepositoryError::Backend(Box::new(e)))?;
-        match data {
-            Some(v) => Ok(Some(
-                serde_json::from_value(v).map_err(|e| RepositoryError::Backend(Box::new(e)))?,
-            )),
+        match row {
+            Some((data, version)) => Ok(Some(Versioned {
+                entity: serde_json::from_value(data)
+                    .map_err(|e| RepositoryError::Backend(Box::new(e)))?,
+                version: version_from_db(version)?,
+            })),
             None => Ok(None),
         }
     }
@@ -173,24 +210,51 @@ where
         Ok(entity)
     }
 
-    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+    async fn replace_versioned(
+        &self,
+        id: E::Id,
+        entity: E,
+        expected: Option<Version>,
+    ) -> Result<ReplaceOutcome<E>, RepositoryError> {
         entity.validate()?;
         let data =
             serde_json::to_value(&entity).map_err(|e| RepositoryError::Backend(Box::new(e)))?;
-        let res = sqlx::query(AssertSqlSafe(format!(
-            "UPDATE {} SET data = $2, updated_at = now() WHERE {} = $1",
-            check_ident(E::table_name()),
-            check_ident(E::id_column())
+        let table = check_ident(E::table_name());
+        let id_col = check_ident(E::id_column());
+        let mut tx = self.pool.begin().await.map_err(backend)?;
+        // Check and write in one statement: the row changes only if its version still matches.
+        let updated: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "UPDATE {table} SET data = $2, updated_at = now(), version = version + 1 \
+             WHERE {id_col} = $1 AND ($3::bigint IS NULL OR version = $3) \
+             RETURNING version"
         )))
         .bind(id.to_string())
         .bind(data)
-        .execute(&self.pool)
+        .bind(expected_param(expected))
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| RepositoryError::Backend(Box::new(e)))?;
-        if res.rows_affected() == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(entity))
+        .map_err(backend)?;
+        if let Some(version) = updated {
+            tx.commit().await.map_err(backend)?;
+            return Ok(ReplaceOutcome::Replaced(Versioned {
+                entity,
+                version: version_from_db(version)?,
+            }));
+        }
+        // Nothing matched: the row is either absent or its version is stale.
+        let current: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT version FROM {table} WHERE {id_col} = $1"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        tx.commit().await.map_err(backend)?;
+        match current {
+            None => Ok(ReplaceOutcome::NotFound),
+            Some(v) => Ok(ReplaceOutcome::VersionMismatch {
+                current: version_from_db(v)?,
+            }),
         }
     }
 
@@ -213,6 +277,128 @@ pub const TENANT_GUC: &str = "app.tenant_id";
 
 fn backend(e: sqlx::Error) -> RepositoryError {
     RepositoryError::Backend(Box::new(e))
+}
+
+/// A version read from the database. Stored versions are never negative, so a negative value
+/// means the row was corrupted outside this crate.
+fn version_from_db(v: i64) -> Result<Version, RepositoryError> {
+    u64::try_from(v)
+        .map(Version)
+        .map_err(|e| RepositoryError::Backend(Box::new(e)))
+}
+
+/// Push the `WHERE` clause of a list query over the `data` JSON column. Every value is bound. Only
+/// the table name is interpolated, and it has already passed [`check_ident`].
+fn push_list_where(qb: &mut QueryBuilder<Postgres>, tenant: Option<&str>, conds: &[SqlCondition]) {
+    qb.push(" WHERE TRUE");
+    if let Some(tenant) = tenant {
+        qb.push(" AND tenant_id = ").push_bind(tenant.to_string());
+    }
+    for cond in conds {
+        match cond {
+            SqlCondition::JsonEq { key, value } => {
+                qb.push(" AND (data -> ")
+                    .push_bind(key.to_string())
+                    .push(") = ")
+                    .push_bind(value.clone())
+                    .push("::jsonb");
+            }
+            SqlCondition::JsonGe { key, value } => {
+                qb.push(" AND (data -> ")
+                    .push_bind(key.to_string())
+                    .push(") >= ")
+                    .push_bind(value.clone())
+                    .push("::jsonb");
+            }
+            SqlCondition::JsonLe { key, value } => {
+                qb.push(" AND (data -> ")
+                    .push_bind(key.to_string())
+                    .push(") <= ")
+                    .push_bind(value.clone())
+                    .push("::jsonb");
+            }
+            SqlCondition::TextContains { key, needle } => {
+                qb.push(" AND strpos((data ->> ")
+                    .push_bind(key.to_string())
+                    .push("), ")
+                    .push_bind(needle.clone())
+                    .push(") > 0");
+            }
+            SqlCondition::TextPrefix { key, prefix } => {
+                qb.push(" AND starts_with((data ->> ")
+                    .push_bind(key.to_string())
+                    .push("), ")
+                    .push_bind(prefix.clone())
+                    .push(")");
+            }
+            SqlCondition::DateGe { key, value } => {
+                qb.push(" AND (data ->> ")
+                    .push_bind(key.to_string())
+                    .push(")::date >= ")
+                    .push_bind(value.clone())
+                    .push("::date");
+            }
+            SqlCondition::DateLe { key, value } => {
+                qb.push(" AND (data ->> ")
+                    .push_bind(key.to_string())
+                    .push(")::date <= ")
+                    .push_bind(value.clone())
+                    .push("::date");
+            }
+        }
+    }
+}
+
+/// Answer a list query in SQL: one count and one page of rows. `table` must already be checked.
+async fn list_via_sql<E>(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    tenant: Option<&str>,
+    conds: &[SqlCondition],
+    pagination: Pagination,
+) -> Result<Page<E>, RepositoryError>
+where
+    E: DeserializeOwned,
+{
+    let mut count =
+        QueryBuilder::<Postgres>::new(format!("SELECT COUNT(*) FROM {table}"));
+    push_list_where(&mut count, tenant, conds);
+    let total: i64 = count
+        .build_query_scalar()
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(backend)?;
+
+    let mut select =
+        QueryBuilder::<Postgres>::new(format!("SELECT data FROM {table}"));
+    push_list_where(&mut select, tenant, conds);
+    // The C collation makes the order bytewise, matching the Rust-side fallback sort.
+    select
+        .push(" ORDER BY id COLLATE \"C\" LIMIT ")
+        .push_bind(pagination.limit() as i64)
+        .push(" OFFSET ")
+        .push_bind(pagination.offset() as i64);
+    let rows: Vec<serde_json::Value> = select
+        .build_query_scalar()
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(backend)?;
+    let items = rows
+        .into_iter()
+        .map(|v| serde_json::from_value(v).map_err(|e| RepositoryError::Backend(Box::new(e))))
+        .collect::<Result<Vec<E>, _>>()?;
+    Ok(Page {
+        items,
+        page: pagination.page.max(1),
+        per_page: pagination.per_page.max(1),
+        total: u64::try_from(total).unwrap_or(0),
+    })
+}
+
+/// An expected version as a bind parameter. A version above `i64::MAX` cannot be stored, so it is
+/// sent as `i64::MAX`, which no row holds in practice, and the compare fails as it should.
+fn expected_param(v: Option<Version>) -> Option<i64> {
+    v.map(|v| i64::try_from(v.0).unwrap_or(i64::MAX))
 }
 
 /// A tenant-scoped [`Repository`] over Postgres.
@@ -260,6 +446,8 @@ impl<E: EntityTable> TenantPostgresRepository<E> {
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), \
                     PRIMARY KEY (tenant_id, id))"
             ),
+            // Tables created before optimistic concurrency existed lack the column; add it in place.
+            format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1"),
             format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"),
             format!("ALTER TABLE {table} FORCE ROW LEVEL SECURITY"),
             format!("DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}"),
@@ -303,6 +491,13 @@ where
         filter: E::Filter,
     ) -> Result<Page<E>, RepositoryError> {
         let table = check_ident(E::table_name());
+        if let Some(conds) = filter.sql_conditions() {
+            let mut tx = self.begin().await?;
+            let page = list_via_sql::<E>(&mut tx, table, Some(&self.tenant), &conds, pagination)
+                .await?;
+            tx.commit().await.map_err(backend)?;
+            return Ok(page);
+        }
         let mut tx = self.begin().await?;
         let rows: Vec<serde_json::Value> = sqlx::query_scalar(AssertSqlSafe(format!(
             "SELECT data FROM {table} WHERE tenant_id = $1"
@@ -321,7 +516,7 @@ where
                 matched.push(e);
             }
         }
-        matched.sort_by_key(|e| e.id());
+        matched.sort_by_cached_key(|e| e.id().to_string());
         let total = matched.len() as u64;
         let start = pagination.offset() as usize;
         let end = (start + pagination.limit() as usize).min(matched.len());
@@ -339,10 +534,20 @@ where
     }
 
     async fn get(&self, id: E::Id) -> Result<Option<E>, RepositoryError> {
+        Ok(unversioned_get(self.get_versioned(id).await?))
+    }
+
+    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+        Ok(unversioned_replace(
+            self.replace_versioned(id, entity, None).await?,
+        ))
+    }
+
+    async fn get_versioned(&self, id: E::Id) -> Result<Option<Versioned<E>>, RepositoryError> {
         let table = check_ident(E::table_name());
         let mut tx = self.begin().await?;
-        let data: Option<serde_json::Value> = sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT data FROM {table} WHERE tenant_id = $1 AND id = $2"
+        let row: Option<(serde_json::Value, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT data, version FROM {table} WHERE tenant_id = $1 AND id = $2"
         )))
         .bind(&self.tenant)
         .bind(id.to_string())
@@ -350,10 +555,12 @@ where
         .await
         .map_err(backend)?;
         tx.commit().await.map_err(backend)?;
-        match data {
-            Some(v) => Ok(Some(
-                serde_json::from_value(v).map_err(|e| RepositoryError::Backend(Box::new(e)))?,
-            )),
+        match row {
+            Some((data, version)) => Ok(Some(Versioned {
+                entity: serde_json::from_value(data)
+                    .map_err(|e| RepositoryError::Backend(Box::new(e)))?,
+                version: version_from_db(version)?,
+            })),
             None => Ok(None),
         }
     }
@@ -384,26 +591,52 @@ where
         Ok(entity)
     }
 
-    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+    async fn replace_versioned(
+        &self,
+        id: E::Id,
+        entity: E,
+        expected: Option<Version>,
+    ) -> Result<ReplaceOutcome<E>, RepositoryError> {
         entity.validate()?;
         let data =
             serde_json::to_value(&entity).map_err(|e| RepositoryError::Backend(Box::new(e)))?;
         let table = check_ident(E::table_name());
         let mut tx = self.begin().await?;
-        let res = sqlx::query(AssertSqlSafe(format!(
-            "UPDATE {table} SET data = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2"
+        // Check and write in one statement: the row changes only if its version still matches.
+        let updated: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "UPDATE {table} SET data = $3, updated_at = now(), version = version + 1 \
+             WHERE tenant_id = $1 AND id = $2 AND ($4::bigint IS NULL OR version = $4) \
+             RETURNING version"
         )))
         .bind(&self.tenant)
         .bind(id.to_string())
         .bind(data)
-        .execute(&mut *tx)
+        .bind(expected_param(expected))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        if let Some(version) = updated {
+            tx.commit().await.map_err(backend)?;
+            return Ok(ReplaceOutcome::Replaced(Versioned {
+                entity,
+                version: version_from_db(version)?,
+            }));
+        }
+        // Nothing matched: the row is either absent or its version is stale.
+        let current: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT version FROM {table} WHERE tenant_id = $1 AND id = $2"
+        )))
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
         .await
         .map_err(backend)?;
         tx.commit().await.map_err(backend)?;
-        if res.rows_affected() == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(entity))
+        match current {
+            None => Ok(ReplaceOutcome::NotFound),
+            Some(v) => Ok(ReplaceOutcome::VersionMismatch {
+                current: version_from_db(v)?,
+            }),
         }
     }
 
@@ -548,6 +781,64 @@ mod tests {
 
         assert!(repo.delete(7).await.unwrap());
         assert!(!repo.delete(7).await.unwrap());
+    }
+
+    /// Compare-and-set on the shared-table repository: a write with the current version succeeds and
+    /// bumps it, a write with a stale version is refused and changes nothing, and an absent id is
+    /// reported as not found.
+    #[tokio::test]
+    async fn postgres_replace_versioned_is_compare_and_set() {
+        let Some(pool) = pool().await else {
+            skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
+            return;
+        };
+        sqlx::query("DROP TABLE IF EXISTS test_users_pg")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let repo = PostgresRepository::<TestUser>::new(pool.clone());
+        repo.create_table().await.unwrap();
+        repo.create(TestUser {
+            id: 9,
+            name: "a".into(),
+        })
+        .await
+        .unwrap();
+
+        let read = repo.get_versioned(9).await.unwrap().unwrap();
+        assert_eq!(read.version, Version::INITIAL);
+
+        let user = |name: &str| TestUser {
+            id: 9,
+            name: name.into(),
+        };
+        let out = repo
+            .replace_versioned(9, user("b"), Some(read.version))
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            ReplaceOutcome::Replaced(Versioned {
+                entity: user("b"),
+                version: Version(2),
+            })
+        );
+
+        // The first read is now stale: the write is refused and nothing changes.
+        let out = repo
+            .replace_versioned(9, user("c"), Some(Version::INITIAL))
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            ReplaceOutcome::VersionMismatch {
+                current: Version(2)
+            }
+        );
+        assert_eq!(repo.get(9).await.unwrap().unwrap().name, "b");
+
+        let out = repo.replace_versioned(99, user("x"), None).await.unwrap();
+        assert_eq!(out, ReplaceOutcome::NotFound);
     }
 
     /// Cross-tenant isolation under RLS. Connects as a non-superuser role, because Postgres

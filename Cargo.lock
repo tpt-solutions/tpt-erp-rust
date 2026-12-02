@@ -3889,6 +3889,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3912,10 +3913,15 @@ name = "tpt-erp-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
+ "tokio",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
  "tpt-erp-tenant",
  "tpt-erp-wasm",
 ]
@@ -4004,6 +4010,7 @@ dependencies = [
  "metrics",
  "thiserror 2.0.20",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

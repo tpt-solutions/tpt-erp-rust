@@ -114,6 +114,17 @@ redis:
 # ---------------------------------------------------------------------------
 # Application servers (one Deployment + Service + HPA per entry).
 # ---------------------------------------------------------------------------
+# Secrets read by every enabled application server. Required whenever a server is enabled:
+# the server refuses to start without a JWT secret (TPT_JWT_SECRET), and it serves /metrics
+# only with a bearer token (TPT_METRICS_TOKEN). Each value must be at least 32 characters;
+# generate with: openssl rand -hex 32
+# Either set jwtSecret and metricsToken here, or point existingSecret at a Secret you manage
+# that has the keys `jwtSecret` and `metricsToken`.
+serverSecrets:
+  existingSecret: ""
+  jwtSecret: ""
+  metricsToken: ""
+
 servers:
   - name: wms
     enabled: true

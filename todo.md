@@ -496,7 +496,11 @@
       that fails closed when no tenant is set (`crates/tpt-erp-entity/src/postgres_repo.rs`).
       Verified against Postgres 16: `tenant_repository_isolates_rows_between_tenants` connects as a
       non-superuser, non-BYPASSRLS role and checks cross-tenant get/list/replace/delete/create.
-      Still open: `TptApi` router does not yet use it, and `list` filters in memory after RLS.
+      The `TptApi` router now uses it: `TenantRepos` + `TptApi::tenant_router` pick the repository from the
+      verified principal's tenant and fail closed (no tenant → 401, unknown tenant → 403). Tests:
+      `tenant_router_isolates_tenants`, `tenant_router_fails_closed`, and the ignored Postgres test
+      `tenant_router_over_postgres_isolates_tenants` (non-superuser role, RLS backstop).
+      Still open: `list` still filters in memory after RLS (pushing filters into SQL needs generated predicates).
 - [x] RLS migration helper: `TenantPostgresRepository::create_table` enables and forces RLS and
       creates the isolation policy (idempotent). Run it as the owner role, not the app role.
 - [x] Fix `tpt-erp-entity` `postgres` feature not compiling under sqlx 0.9: dynamic SQL now wrapped
@@ -516,8 +520,12 @@
       is never sent to clients (generic "internal error"), and `replace` rejects a path/body id
       mismatch (400). `quickstart` and `oms` now add an explicit, DEMO-ONLY anonymous principal.
       Tests: `missing_principal_is_unauthorized`, `replace_rejects_mismatched_body_id`.
-      Still open: optimistic concurrency on update (needs a version column).
-- [x] Actually stamp `created_at/updated_at/by` audit fields — done in the generated `TptApi` handlers via `EntityTable::stamp_audit` (server-set on create; replace keeps stored `created_*`). Test `audit_fields_are_server_stamped`. Caveat: replace reads then writes without a version check, so a concurrent update can race; closes with the optimistic-concurrency item.
+      DONE (optimistic concurrency): each row has a `version` (starts at 1, bumps on every replace). `replace_versioned`
+      is a compare-and-set in one statement. `GET /:id` returns `ETag: "<n>"`; `PUT /:id` honours `If-Match`
+      (stale → 412, malformed → 400, absent or `*` → unconditional). Tests: `optimistic_concurrency_rejects_stale_writes`,
+      `if_match_is_optional_and_validated`, `postgres_replace_versioned_is_compare_and_set`, and the tenant Postgres test.
+      Caveat: `DELETE` is still unconditional, and `If-Match` is optional (requiring it would break unversioned clients).
+- [x] Actually stamp `created_at/updated_at/by` audit fields — done in the generated `TptApi` handlers via `EntityTable::stamp_audit` (server-set on create; replace keeps stored `created_*`). Test `audit_fields_are_server_stamped`. Caveat (now closed by the optimistic-concurrency item): the replace used to read, then write without a version check.
 
 ### WS2 — Money & ledger correctness
 - [x] `Money::allocate`: negatives allocated by magnitude and re-signed; sub-minor amounts
@@ -568,21 +576,31 @@
 - [x] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to the tenant id (done: `--tenant` derives a stable id via `tenant_id`; see the Macro/ergonomics entry)
 
 ### WS4 — Postgres bus (uncommitted change)
-- [ ] Key consumer cursor on `(consumer, subject)`; add durable-name API; same-subject
-      multi-subscriber test (`bus/src/postgres_impl.rs:84-109`)
-- [ ] Retention/pruning of `tpt_bus_messages`; "start at latest" option so new job workers don't
-      replay history
+- [x] Key consumer cursor on `(consumer, subject)`; add durable-name API; same-subject
+      multi-subscriber test (`bus/src/postgres_impl.rs:84-109`). DONE: cursors live in `tpt_bus_cursors`
+      (migrated from `tpt_bus_consumers`, verified idempotent); `subscribe_durable(consumer, subject, start)`;
+      one live subscription per consumer per process (a second open fails, so two streams can't share a
+      cursor). Test `same_subject_consumers_keep_independent_cursors`. Caveat: the guard is per process only.
+- [x] Retention/pruning of `tpt_bus_messages`; "start at latest" option so new job workers don't
+      replay history. DONE: `PostgresBus::prune(older_than)` deletes only messages older than the cutoff that
+      every matching consumer has acked; `StartPosition::Latest`. Tests `prune_keeps_messages_a_consumer_still_needs`,
+      `latest_start_skips_history`. Caveat: an abandoned consumer row blocks pruning of its matches; no delete-consumer API yet.
 - [x] Add `(subject, seq)` index or scanned high-water mark; max payload size check — index
       `tpt_bus_messages_subject_seq` added; `publish` refuses payloads over 1 MiB (`BusError::PayloadTooLarge`).
       Test `oversized_payload_is_refused_before_touching_the_database` passes without a database.
-- [~] Reconcile redelivery docs (`lib.rs:36-38` vs `postgres_impl.rs:15-17`) — DONE: `lib.rs` now says
-      redelivery happens when the subscription is next opened. Still open: redelivery timeout/dead-letter
-      for poison messages; `tracing` instead of `eprintln!`; async/fallible `ack`
+- [x] Reconcile redelivery docs (`lib.rs:36-38` vs `postgres_impl.rs:15-17`) — DONE: `lib.rs` now says
+      redelivery happens when the subscription is next opened. Also DONE: poison-message dead-lettering
+      (`tpt_bus_attempts` counts deliveries; past `max_deliveries` (default 5) the message moves to
+      `tpt_bus_dead_letters`, readable via `PostgresBus::dead_letters`); `Message::try_ack` returns the
+      persistence result (`ack()` remains fire-and-forget and logs failures); `eprintln!` → `tracing::warn!`.
+      Tests: `poison_message_is_dead_lettered_after_max_deliveries`, `try_ack_resolves_after_the_cursor_is_persisted`.
+      Caveat: a dead letter has no replay API yet; redelivery within a live subscription is still not implemented.
 - [x] `lock_timeout` on global advisory publish lock (5 s, `SET LOCAL`); startup DDL runs under its own
       advisory lock inside one transaction. Not yet exercised against a live Postgres.
-- [ ] Run bus Postgres tests in CI (add `-p tpt-erp-bus --features postgres` + Postgres service to
+- [x] Run bus Postgres tests in CI (add `-p tpt-erp-bus --features postgres` + Postgres service to
       `postgres-backends`); unify test env var name (`TPT_BUS_TEST_DATABASE_URL` vs `TPT_TEST_POSTGRES_URL`);
-      add pure unit tests for `Tracker`
+      add pure unit tests for `Tracker`. DONE: `ci.yml` runs `cargo test -p tpt-erp-bus --features postgres -- --ignored`;
+      only `TPT_TEST_POSTGRES_URL` is used anywhere; `Tracker` has 4 pure tests (`tracker_tests`).
 - [x] Make "RLS-aware bus" claim true (tenant column + policy) or remove it from `docs/ops.md` — removed:
       `docs/ops.md` now says the bus is not tenant-isolated at the database layer. Adding tenant isolation to the bus is still future work.
 - [ ] Split unrelated dep bumps (rumqttc, hmac, wasmtime) out of the bus commit; confirm TLS via
@@ -603,6 +621,12 @@
 - [x] (verify) `tpt-erp-cache` `redis` feature: compiles (per-call connection clone). `touch` slides by the
       original TTL window in both backends. Sub-second TTLs round up to 1 s. Keys escape `%`, `:` and `*`.
       Verified against a real Redis 7 (`tests/redis_backend.rs`, 4/4 passing).
+
+- [x] Server secrets in the chart: `TPT_JWT_SECRET` and `TPT_METRICS_TOKEN` are read from a Secret (`{{Release}}-server`,
+      or `serverSecrets.existingSecret`). Render-time guards fail when a value is missing or under 32 characters, matching the
+      Postgres password guard. This also fixes the server Deployment, which previously omitted the JWT secret and could not start.
+      NOT yet verified locally: helm is not installed on the machine where this was written. A new `helm` CI job lints the chart,
+      renders it with valid secrets, and checks that rendering fails without them. Confirm that job passes on the first run.
 
 ### WS6 — Stale docs after NATS→Postgres swap
 - [x] Remove NATS from README.md and `docs/architecture.md` (verified: no NATS references outside history)
@@ -652,20 +676,27 @@
       of "no metrics ever exported" found and fixed: observability used `metrics` 0.24 but
       `metrics-exporter-prometheus` 0.15 pulled in `metrics` 0.23, so the recorder never saw the
       counters. Upgraded the exporter to 0.16 (single `metrics` 0.24.6). Test
-      `metrics_recorder_installs_and_renders` passes. Still open: auth for `/metrics`.
+      `metrics_recorder_installs_and_renders` passes. DONE: auth for `/metrics`. `metrics_router_with_token`
+      requires `Authorization: Bearer` (constant-time compare, token ≥ 32 bytes). The reference server mounts
+      `/metrics` only when `TPT_METRICS_TOKEN` is set (otherwise 404). Verified against the running binary:
+      401 without/with a wrong token, 200 with the right one, 404 when unset. Tests: `auth_tests`.
 - [x] `tpt-erp-frontend` relabelled as groundwork: the README already describes it as a Leptos demo, and
       building real state/API flows belongs to the unified erp-server work.
 - [x] `tpt plugin run --tenant` wired to a stable tenant id: derived from the slug (was random per run), and the
       run prints the call's fuel. Tests: `tenant_flag_selects_a_stable_tenant_id`.
 - [x] Anomaly detector bounded: `MAX_ANOMALIES` (findings past the cap are counted in `dropped_anomalies()`)
       and `MAX_TRACKED_SIGNATURES`. Ledger 21/21.
-- [ ] Postgres/Redis/RLS tests skip silently when env vars are missing — make CI fail if the
-      backend job runs without them
+- [x] Postgres/Redis/RLS tests skip silently when env vars are missing — make CI fail if the
+      backend job runs without them. DONE: every backend test's `skip_or_fail` panics when
+      `TPT_REQUIRE_BACKENDS` is set (CI sets it), and `ci.yml` runs the ignored tenant API test in the backend job.
 
 ### Innovative additions (forward-looking, not defects)
 - [~] Point-in-time API: `GET /balances?as_of=` DONE (Unix seconds; replays the journal up to that second;
-      tests in `examples/server/tests/balances_as_of.rs`). Still open: `tpt replay --until`, "restate under new rules"
-      diff via plugin re-run
+      tests in `examples/server/tests/balances_as_of.rs`). DONE: `tpt replay --database-url <url> [--journal <id>] [--until <instant>]`
+      rebuilds balances from the Postgres `events` table (`tpt_erp_ledger::postgres_store::replay_balances`; an unreadable
+      event fails the replay). Tests: `replay_postgres.rs` (inclusive cutoff, journal filter, loud failure) and CLI unit tests.
+      Caveat: the reference server does not write to Postgres yet, so `replay` only sees journals written by a
+      `PostgresEventStore`. Not yet done: "restate under new rules" diff via plugin re-run.
 - [x] Per-tenant fuel metering → ledger events → usage reports, quotas, invoice lines — removed (not a goal:
       this ERP is self-hosted by one customer, not resold). Fuel stays as a per-call readout (`last_fuel_used`).
 - [ ] Signed plugin registry CLI: `tpt plugin publish|install` with capability manifests

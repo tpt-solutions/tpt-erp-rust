@@ -47,6 +47,16 @@ spec:
                 secretKeyRef:
                   name: {{ include "tpt.postgresSecret" $ }}
                   key: url
+            - name: TPT_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "tpt.serverSecret" $ }}
+                  key: jwtSecret
+            - name: TPT_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "tpt.serverSecret" $ }}
+                  key: metricsToken
           resources:
             {{- toYaml .resources | nindent 12 }}
           livenessProbe:

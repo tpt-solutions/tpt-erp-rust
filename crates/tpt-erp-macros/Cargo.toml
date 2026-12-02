@@ -22,7 +22,7 @@ proc-macro2 = { workspace = true }
 
 [dev-dependencies]
 tpt-erp-primitives = { workspace = true }
-tpt-erp-entity = { workspace = true }
+tpt-erp-entity = { workspace = true, features = ["postgres"] }
 axum = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true }

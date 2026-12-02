@@ -39,12 +39,23 @@ async fn main() {
         std::process::exit(1);
     }
 
+    // Fail closed on metrics too: /metrics is served only with a bearer token. Without one the
+    // route is not mounted, so request counts are not exposed to anyone who can reach the port.
+    let app = match std::env::var("TPT_METRICS_TOKEN").ok().filter(|t| !t.is_empty()) {
+        Some(token) => match tpt_erp_observability::metrics_router_with_token(&token) {
+            Ok(metrics) => app_default().merge(metrics),
+            Err(e) => {
+                eprintln!("refusing to start: TPT_METRICS_TOKEN is invalid: {e}");
+                std::process::exit(1);
+            }
+        },
+        None => {
+            tracing::warn!("TPT_METRICS_TOKEN is not set; /metrics is not served");
+            app_default()
+        }
+    };
+
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
     tracing::info!(%addr, "tpt-erp ledger server listening");
-    serve(
-        listener,
-        app_default().merge(tpt_erp_observability::metrics_router()),
-    )
-    .await
-    .expect("server error");
+    serve(listener, app).await.expect("server error");
 }

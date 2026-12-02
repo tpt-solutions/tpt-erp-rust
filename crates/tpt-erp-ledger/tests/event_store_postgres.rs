@@ -28,6 +28,17 @@ async fn database_arbitrates_sequence_conflicts_and_reload_keeps_timestamps() {
         skip_or_fail("TPT_TEST_POSTGRES_URL not set");
         return;
     };
+    // Create the table here rather than rely on another test having done it: this test must pass
+    // against a fresh database. The schema matches `PostgresEventStore::create_table`.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS events (\
+            aggregate_id TEXT NOT NULL, sequence BIGINT NOT NULL, event_type TEXT NOT NULL, \
+            payload JSONB NOT NULL, occurred_at TIMESTAMPTZ NOT NULL, \
+            PRIMARY KEY (aggregate_id, sequence))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM events WHERE aggregate_id = 'es-test-1'")
         .execute(&pool)
         .await

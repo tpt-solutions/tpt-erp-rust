@@ -56,9 +56,12 @@ Key values (see `deploy/values.yaml`):
 
 - **Logs / tracing:** services call `tpt_erp_observability::init_tracing()`, which reads
   `RUST_LOG`. Forward container stdout to your log stack.
-- **Metrics:** each service exposes a Prometheus `/metrics` endpoint (mounted by
-  `tpt_erp_observability::metrics_router`). Scrape it with a `ServiceMonitor` or
-  `PodMonitor`.
+- **Metrics:** each service exposes a Prometheus `/metrics` endpoint. The reference server
+  mounts it only when `TPT_METRICS_TOKEN` is set (at least 32 bytes), and it then requires
+  `Authorization: Bearer <token>`. Without the token, `/metrics` is not served. Put the token in a
+  Kubernetes Secret and have the `ServiceMonitor` or `PodMonitor` send it as a bearer credential.
+  Services that build their own router can use `tpt_erp_observability::metrics_router_with_token`.
+  The unauthenticated `metrics_router` is for networks that already restrict access.
 
 ## Health checks
 

@@ -57,7 +57,7 @@ bus.enqueue("invoice", b"job-42").await?;
 | Backend | Feature | Notes |
 |---------|---------|-------|
 | `InMemoryBus` ([`memory`](src/memory.rs)) | default (always on) | `tokio::sync::mpsc`; exact + `>`-prefix matching. No external service. |
-| `PostgresBus` ([`postgres_impl`](src/postgres_impl.rs)) | `postgres` | Durable events in `tpt_bus_messages`; per-subject consumer cursors in `tpt_bus_consumers`; ordered publish; at-least-once with ack-based cursors. Uses the ledger's Postgres database. |
+| `PostgresBus` ([`postgres_impl`](src/postgres_impl.rs)) | `postgres` | Durable events in `tpt_bus_messages`; per-consumer cursors keyed by `(consumer, subject)` in `tpt_bus_cursors` (`subscribe_durable`, with `StartPosition::Latest` to skip history; one live subscription per consumer per process); `prune` removes messages only after every matching consumer has acked them; ordered publish; at-least-once with ack-based cursors. Uses the ledger's Postgres database. |
 
 ```toml
 tpt-erp-bus = { features = ["postgres"] }

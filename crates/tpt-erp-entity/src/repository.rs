@@ -68,6 +68,87 @@ pub struct Page<T> {
     pub total: u64,
 }
 
+/// Version of a stored entity, used for optimistic concurrency. A row starts at
+/// [`Version::INITIAL`] and is bumped by every successful replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version(pub u64);
+
+impl Version {
+    /// The version of a freshly created entity.
+    pub const INITIAL: Version = Version(1);
+
+    /// The version after one more successful write.
+    pub fn next(self) -> Version {
+        Version(self.0.saturating_add(1))
+    }
+
+    /// The quoted form used in `ETag` and `If-Match` headers, e.g. `"3"`.
+    pub fn to_etag(self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
+/// An entity together with the version it was read at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Versioned<E> {
+    /// The stored entity.
+    pub entity: E,
+    /// The version of `entity` in storage.
+    pub version: Version,
+}
+
+/// Outcome of a conditional replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplaceOutcome<E> {
+    /// The write happened. `version` is the new version.
+    Replaced(Versioned<E>),
+    /// No entity has this id.
+    NotFound,
+    /// The caller's expected version is stale. Nothing was written. `current` is the stored version.
+    VersionMismatch {
+        /// The version currently stored.
+        current: Version,
+    },
+}
+
+/// The unversioned view of [`Repository::get_versioned`], for implementations of `get`.
+pub(crate) fn unversioned_get<E>(found: Option<Versioned<E>>) -> Option<E> {
+    found.map(|v| v.entity)
+}
+
+/// The unversioned view of an unconditional [`Repository::replace_versioned`], for implementations
+/// of `replace`. An unconditional replace never reports a version mismatch.
+pub(crate) fn unversioned_replace<E>(outcome: ReplaceOutcome<E>) -> Option<E> {
+    match outcome {
+        ReplaceOutcome::Replaced(v) => Some(v.entity),
+        ReplaceOutcome::NotFound | ReplaceOutcome::VersionMismatch { .. } => None,
+    }
+}
+
+/// An `If-Match` header value that is neither `*` nor a single quoted version.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("If-Match must be a single quoted version such as \"3\", or *")]
+pub struct InvalidIfMatch;
+
+/// Parse an `If-Match` header value. `None` (no header) and `*` both mean "unconditional" and
+/// return `Ok(None)`. A quoted number returns that version. Anything else is an error.
+pub fn parse_if_match(raw: Option<&str>) -> Result<Option<Version>, InvalidIfMatch> {
+    let Some(raw) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    if raw == "*" {
+        return Ok(None);
+    }
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or(InvalidIfMatch)?;
+    inner
+        .parse::<u64>()
+        .map(|n| Some(Version(n)))
+        .map_err(|_| InvalidIfMatch)
+}
+
 /// Storage contract for an [`EntityTable`].
 ///
 /// The generated Axum router depends only on this trait, so an entity can be
@@ -81,13 +162,27 @@ pub trait Repository<E: EntityTable>: Send + Sync + 'static {
         filter: E::Filter,
     ) -> Result<Page<E>, RepositoryError>;
 
+    /// Fetch a single entity by id, together with the version it was read at.
+    async fn get_versioned(&self, id: E::Id) -> Result<Option<Versioned<E>>, RepositoryError>;
+
     /// Fetch a single entity by id.
     async fn get(&self, id: E::Id) -> Result<Option<E>, RepositoryError>;
 
     /// Insert a new entity, returning the stored copy (with server-set fields).
     async fn create(&self, entity: E) -> Result<E, RepositoryError>;
 
-    /// Replace an existing entity, returning `None` if the id was absent.
+    /// Replace an entity, but only if its stored version still equals `expected`. `None` means
+    /// unconditional. A successful replace bumps the version by one. The check and the write must
+    /// be atomic, so two writers holding the same version cannot both succeed.
+    async fn replace_versioned(
+        &self,
+        id: E::Id,
+        entity: E,
+        expected: Option<Version>,
+    ) -> Result<ReplaceOutcome<E>, RepositoryError>;
+
+    /// Replace an existing entity unconditionally, returning `None` if the id was absent.
+    /// Replace an existing entity unconditionally, returning `None` if the id was absent.
     async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError>;
 
     /// Delete an entity, returning `true` if something was removed.
@@ -99,7 +194,7 @@ pub trait Repository<E: EntityTable>: Send + Sync + 'static {
 ///
 /// Filtering uses the generated [`ApplyFilter`] impl; pagination is honoured.
 pub struct InMemoryRepository<E: EntityTable> {
-    store: Mutex<HashMap<E::Id, E>>,
+    store: Mutex<HashMap<E::Id, Versioned<E>>>,
     _marker: std::marker::PhantomData<E>,
 }
 
@@ -134,8 +229,8 @@ where
         let guard = self.store.lock();
         let mut matched: Vec<E> = guard
             .values()
-            .filter(|e| filter.matches(e))
-            .cloned()
+            .filter(|v| filter.matches(&v.entity))
+            .map(|v| v.entity.clone())
             .collect();
         matched.sort_by_key(|e| e.id());
         let total = matched.len() as u64;
@@ -154,12 +249,18 @@ where
         })
     }
 
+    async fn get_versioned(&self, id: E::Id) -> Result<Option<Versioned<E>>, RepositoryError> {
+        Ok(self.store.lock().get(&id).cloned())
+    }
+
     async fn get(&self, id: E::Id) -> Result<Option<E>, RepositoryError> {
-        Ok(self
-            .store
-            .lock()
-            .get(&id)
-            .cloned())
+        Ok(unversioned_get(self.get_versioned(id).await?))
+    }
+
+    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+        Ok(unversioned_replace(
+            self.replace_versioned(id, entity, None).await?,
+        ))
     }
 
     async fn create(&self, entity: E) -> Result<E, RepositoryError> {
@@ -170,22 +271,35 @@ where
                 format!("entity {} already exists", entity.id()),
             )),
             std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(entity.clone());
+                slot.insert(Versioned {
+                    entity: entity.clone(),
+                    version: Version::INITIAL,
+                });
                 Ok(entity)
             }
         }
     }
 
-    async fn replace(&self, id: E::Id, entity: E) -> Result<Option<E>, RepositoryError> {
+    async fn replace_versioned(
+        &self,
+        id: E::Id,
+        entity: E,
+        expected: Option<Version>,
+    ) -> Result<ReplaceOutcome<E>, RepositoryError> {
         entity.validate()?;
+        // The lock is held across the check and the write, so the compare-and-set is atomic here.
         let mut guard = self.store.lock();
-        match guard.entry(id) {
-            std::collections::hash_map::Entry::Occupied(mut slot) => {
-                slot.insert(entity.clone());
-                Ok(Some(entity))
-            }
-            std::collections::hash_map::Entry::Vacant(_) => Ok(None),
+        let Some(slot) = guard.get_mut(&id) else {
+            return Ok(ReplaceOutcome::NotFound);
+        };
+        if expected.is_some_and(|e| e != slot.version) {
+            return Ok(ReplaceOutcome::VersionMismatch {
+                current: slot.version,
+            });
         }
+        slot.entity = entity;
+        slot.version = slot.version.next();
+        Ok(ReplaceOutcome::Replaced(slot.clone()))
     }
 
     async fn delete(&self, id: E::Id) -> Result<bool, RepositoryError> {
@@ -369,5 +483,36 @@ mod tests {
         assert_eq!(p1.items.len(), 2);
         assert_eq!(p1.items[0].id, 0);
         assert_eq!(p1.items[1].id, 2);
+    }
+}
+
+#[cfg(test)]
+mod versioning_tests {
+    use super::*;
+
+    #[test]
+    fn etag_is_the_quoted_version() {
+        assert_eq!(Version(3).to_etag(), "\"3\"");
+        assert_eq!(Version::INITIAL.next(), Version(2));
+    }
+
+    #[test]
+    fn absent_or_star_if_match_is_unconditional() {
+        assert_eq!(parse_if_match(None), Ok(None));
+        assert_eq!(parse_if_match(Some("*")), Ok(None));
+        assert_eq!(parse_if_match(Some(" * ")), Ok(None));
+    }
+
+    #[test]
+    fn quoted_number_if_match_is_a_version() {
+        assert_eq!(parse_if_match(Some("\"7\"")), Ok(Some(Version(7))));
+        assert_eq!(parse_if_match(Some(" \"7\" ")), Ok(Some(Version(7))));
+    }
+
+    #[test]
+    fn malformed_if_match_is_rejected() {
+        for bad in ["7", "W/\"7\"", "\"seven\"", "\"-1\"", "\"\"", "\"7\", \"8\"", "\""] {
+            assert_eq!(parse_if_match(Some(bad)), Err(InvalidIfMatch), "{bad:?}");
+        }
     }
 }

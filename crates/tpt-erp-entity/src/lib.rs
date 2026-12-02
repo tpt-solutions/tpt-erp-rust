@@ -27,6 +27,7 @@ pub mod csv_io;
 pub mod entity;
 pub mod openapi;
 pub mod repository;
+pub mod tenancy;
 pub mod validation;
 
 #[cfg(feature = "postgres")]
@@ -34,8 +35,14 @@ pub mod postgres_repo;
 
 pub use audit::{AuditFields, Auditable};
 pub use auth::{AllowAll, AuthError, AuthPolicy, Operation, Principal};
-pub use entity::{ApplyFilter, EntityTable, Filter};
-pub use repository::{InMemoryRepository, Page, Pagination, Repository, RepositoryError};
+pub use entity::{ApplyFilter, EntityTable, Filter, SqlCondition};
+pub use repository::{
+    InMemoryRepository, InvalidIfMatch, Page, Pagination, ReplaceOutcome, Repository,
+    RepositoryError, Version, Versioned, parse_if_match,
+};
+pub use tenancy::{
+    RepoSource, RepoSourceError, SharedRepo, TenantRepos, TenantRoutingError,
+};
 pub use validation::{Validatable, ValidationError};
 
 #[cfg(feature = "postgres")]

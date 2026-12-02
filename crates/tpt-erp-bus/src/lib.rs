@@ -24,11 +24,11 @@ pub mod memory;
 #[cfg(feature = "postgres")]
 pub mod postgres_impl;
 
-/// An acknowledgement callback for a delivered message. Invoked via [`Message::ack`]
-/// after the handler has finished processing; for durable backends this tells the broker
-/// the message was handled (at-least-once delivery). The boxed future is spawned so `ack`
-/// can be called without awaiting it directly.
-type AckFn = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+/// An acknowledgement callback for a delivered message. Invoked via [`Message::try_ack`] (or
+/// [`Message::ack`], which spawns it) after the handler has finished processing. For durable
+/// backends this tells the broker the message was handled (at-least-once delivery). The future
+/// reports whether the acknowledgement was persisted.
+type AckFn = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<(), BusError>> + Send>> + Send>;
 
 /// A transported message.
 ///
@@ -72,11 +72,27 @@ impl Message {
         }
     }
 
-    /// Acknowledge that this message was successfully processed. No-op for in-memory
-    /// messages; spawns the durable backend's ack future otherwise.
+    /// Acknowledge that this message was successfully processed, and wait until the
+    /// acknowledgement is persisted. Returns an error if the durable backend could not record it;
+    /// the message will then be redelivered, which at-least-once delivery already allows. No-op
+    /// (always `Ok`) for in-memory messages.
+    pub async fn try_ack(self) -> Result<(), BusError> {
+        match self.ack_fn {
+            Some(ack_fn) => ack_fn().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Acknowledge without waiting. The durable write runs in a spawned task, and a failure is
+    /// logged rather than returned. Use [`Message::try_ack`] when the caller must know. No-op for
+    /// in-memory messages.
     pub fn ack(self) {
-        if let Some(ack_fn) = self.ack_fn {
-            tokio::spawn(ack_fn());
+        if self.ack_fn.is_some() {
+            tokio::spawn(async move {
+                if let Err(e) = self.try_ack().await {
+                    tracing::warn!(error = %e, "failed to persist message acknowledgement");
+                }
+            });
         }
     }
 }

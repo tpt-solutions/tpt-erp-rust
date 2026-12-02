@@ -7,6 +7,14 @@ Uses postgres.existingSecret when set, otherwise the chart-managed secret.
 {{- end -}}
 
 {{/*
+Name of the Secret holding application-server secrets (keys: jwtSecret, metricsToken).
+Uses serverSecrets.existingSecret when set, otherwise the chart-managed secret.
+*/}}
+{{- define "tpt.serverSecret" -}}
+{{- .Values.serverSecrets.existingSecret | default (printf "%s-server" .Release.Name) -}}
+{{- end -}}
+
+{{/*
 In-cluster Redis URL. Derived from the release name so it matches the Redis Service.
 */}}
 {{- define "tpt.redisUrl" -}}

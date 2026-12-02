@@ -76,6 +76,44 @@ fn classify_filter(ty: &Type) -> FilterKind {
     FilterKind::Eq
 }
 
+/// How a filter on a field can run in SQL. Each kind is a type whose JSON form compares the same way
+/// as its Rust value. Everything else stays in Rust, because pushing it down could return different
+/// rows: `Decimal` may serialize as `"1.50"` and `"1.5"` (equal in Rust, different JSON), and
+/// `DateTime` strings do not sort lexically.
+#[derive(Clone, Copy)]
+enum Pushdown {
+    Int,
+    Bool,
+    Text,
+    Date,
+}
+
+fn pushdown_kind(ty: &Type) -> Option<Pushdown> {
+    let Type::Path(p) = ty else { return None };
+    if p.qself.is_some() {
+        return None;
+    }
+    let seg = p.path.segments.last()?;
+    if !matches!(seg.arguments, syn::PathArguments::None) {
+        return None;
+    }
+    match seg.ident.to_string().as_str() {
+        "String" => Some(Pushdown::Text),
+        "bool" => Some(Pushdown::Bool),
+        "NaiveDate" => Some(Pushdown::Date),
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => Some(Pushdown::Int),
+        _ => None,
+    }
+}
+
+/// Whether serde renames anything here. A renamed field's JSON key is not its identifier, so a
+/// SQL predicate on that key would silently match nothing. Such fields are never pushed down.
+fn has_serde_rename(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("serde") && quote!(#a).to_string().contains("rename"))
+}
+
 use crate::util::to_snake_case;
 
 /// A single `#[validate(...)]` directive attached to a field.
@@ -387,6 +425,10 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
     ];
 
     let mut openapi_entries: Vec<TokenStream> = Vec::new();
+    // SQL pushdown state: guards that force the in-Rust path, and statements that add conditions.
+    let struct_renames = has_serde_rename(&input.attrs);
+    let mut sql_guards: Vec<TokenStream> = Vec::new();
+    let mut sql_pushes: Vec<TokenStream> = Vec::new();
 
     for f in named {
         let ident = f.ident.as_ref().unwrap();
@@ -472,6 +514,112 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                     });
                 }
                 FilterKind::Eq => {}
+            }
+
+            // Every filter field of this struct field, in the order the match above declared them.
+            let mut filter_idents: Vec<Ident> = vec![ident.clone()];
+            match classify_filter(ty) {
+                FilterKind::String => {
+                    filter_idents.push(Ident::new(&format!("{ident}_contains"), ident.span()));
+                    filter_idents.push(Ident::new(&format!("{ident}_prefix"), ident.span()));
+                }
+                FilterKind::Range => {
+                    filter_idents.push(Ident::new(&format!("{ident}_min"), ident.span()));
+                    filter_idents.push(Ident::new(&format!("{ident}_max"), ident.span()));
+                }
+                FilterKind::Eq => {}
+            }
+            let key = ident.to_string();
+            let pushdown = if struct_renames || has_serde_rename(&f.attrs) {
+                None
+            } else {
+                pushdown_kind(ty)
+            };
+            match pushdown {
+                Some(kind) => {
+                    sql_pushes.push(quote! {
+                        if let ::core::option::Option::Some(v) = &self.#ident {
+                            out.push(::tpt_erp_entity::SqlCondition::JsonEq {
+                                key: #key,
+                                value: ::serde_json::to_value(v).ok()?,
+                            });
+                        }
+                    });
+                    match kind {
+                        Pushdown::Bool => {}
+                        Pushdown::Text => {
+                            let (contains, prefix) = (&filter_idents[1], &filter_idents[2]);
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#contains {
+                                    out.push(::tpt_erp_entity::SqlCondition::TextContains {
+                                        key: #key,
+                                        needle: v.clone(),
+                                    });
+                                }
+                            });
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#prefix {
+                                    out.push(::tpt_erp_entity::SqlCondition::TextPrefix {
+                                        key: #key,
+                                        prefix: v.clone(),
+                                    });
+                                }
+                            });
+                        }
+                        Pushdown::Int => {
+                            let (min, max) = (&filter_idents[1], &filter_idents[2]);
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#min {
+                                    out.push(::tpt_erp_entity::SqlCondition::JsonGe {
+                                        key: #key,
+                                        value: ::serde_json::to_value(v).ok()?,
+                                    });
+                                }
+                            });
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#max {
+                                    out.push(::tpt_erp_entity::SqlCondition::JsonLe {
+                                        key: #key,
+                                        value: ::serde_json::to_value(v).ok()?,
+                                    });
+                                }
+                            });
+                        }
+                        Pushdown::Date => {
+                            let (min, max) = (&filter_idents[1], &filter_idents[2]);
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#min {
+                                    out.push(::tpt_erp_entity::SqlCondition::DateGe {
+                                        key: #key,
+                                        value: v.to_string(),
+                                    });
+                                }
+                            });
+                            sql_pushes.push(quote! {
+                                if let ::core::option::Option::Some(v) = &self.#max {
+                                    out.push(::tpt_erp_entity::SqlCondition::DateLe {
+                                        key: #key,
+                                        value: v.to_string(),
+                                    });
+                                }
+                            });
+                        }
+                    }
+                }
+                None => {
+                    // Not expressible in SQL: when any of its filters is set, the whole query falls
+                    // back to the in-Rust path.
+                    let cond = filter_idents
+                        .iter()
+                        .map(|i| quote! { self.#i.is_some() })
+                        .reduce(|a, b| quote! { #a || #b })
+                        .unwrap_or_else(|| quote! { false });
+                    sql_guards.push(quote! {
+                        if #cond {
+                            return ::core::option::Option::None;
+                        }
+                    });
+                }
             }
         }
     }
@@ -585,6 +733,14 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             fn matches(&self, entity: &#entity) -> bool {
                 #(#apply_body)*
                 true
+            }
+
+            #[allow(unused_mut)]
+            fn sql_conditions(&self) -> ::core::option::Option<::std::vec::Vec<::tpt_erp_entity::SqlCondition>> {
+                #(#sql_guards)*
+                let mut out: ::std::vec::Vec<::tpt_erp_entity::SqlCondition> = ::std::vec::Vec::new();
+                #(#sql_pushes)*
+                ::core::option::Option::Some(out)
             }
         }
     };

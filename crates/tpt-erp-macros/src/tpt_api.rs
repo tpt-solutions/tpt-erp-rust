@@ -13,6 +13,10 @@
 //! `DELETE /:id` to a [`Repository`](tpt_erp_entity::Repository), honouring
 //! pagination + filtering and invoking an [`AuthPolicy`](tpt_erp_entity::AuthPolicy)
 //! before each operation.
+//!
+//! Optimistic concurrency: `GET /:id` returns an `ETag` carrying the entity's version, and
+//! `PUT /:id` accepts an `If-Match` header with that version. A stale `If-Match` gets `412`.
+//! Without the header the write is unconditional, so existing clients keep working.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -84,6 +88,7 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
     let replace = Ident::new(&format!("{api}_replace"), api.span());
     let delete = Ident::new(&format!("{api}_delete"), api.span());
     let require_principal = Ident::new(&format!("{api}_require_principal"), api.span());
+    let versioned_response = Ident::new(&format!("{api}_versioned_response"), api.span());
     let openapi_handler = Ident::new(&format!("{api}_openapi"), api.span());
     let docs_handler = Ident::new(&format!("{api}_docs"), api.span());
     let path_openapi = format!("{path}/openapi.json");
@@ -93,16 +98,16 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
 
     let expanded = quote! {
         /// Generated state shared by the CRUD handlers.
-        struct #state_name<R: ::tpt_erp_entity::Repository<#entity_ty> + 'static, A: ::tpt_erp_entity::AuthPolicy> {
-            repo: ::std::sync::Arc<R>,
+        struct #state_name<S: ::tpt_erp_entity::RepoSource<#entity_ty>, A: ::tpt_erp_entity::AuthPolicy> {
+            source: ::std::sync::Arc<S>,
             _auth: ::core::marker::PhantomData<A>,
         }
 
-        impl<R: ::tpt_erp_entity::Repository<#entity_ty> + 'static, A: ::tpt_erp_entity::AuthPolicy> ::core::clone::Clone
-            for #state_name<R, A>
+        impl<S: ::tpt_erp_entity::RepoSource<#entity_ty>, A: ::tpt_erp_entity::AuthPolicy> ::core::clone::Clone
+            for #state_name<S, A>
         {
             fn clone(&self) -> Self {
-                Self { repo: self.repo.clone(), _auth: ::core::marker::PhantomData }
+                Self { source: self.source.clone(), _auth: ::core::marker::PhantomData }
             }
         }
 
@@ -114,6 +119,8 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             NotFound,
             BadRequest(String),
             Conflict(String),
+            /// `If-Match` named a version that is no longer current.
+            PreconditionFailed,
             Internal(String),
         }
 
@@ -137,6 +144,16 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             }
         }
 
+        impl ::core::convert::From<::tpt_erp_entity::RepoSourceError> for #error_name {
+            fn from(e: ::tpt_erp_entity::RepoSourceError) -> Self {
+                match e {
+                    // Neither case reveals whether a tenant exists.
+                    ::tpt_erp_entity::RepoSourceError::NoTenant => #error_name::Unauthorized,
+                    ::tpt_erp_entity::RepoSourceError::UnknownTenant => #error_name::Forbidden,
+                }
+            }
+        }
+
         impl ::axum::response::IntoResponse for #error_name {
             fn into_response(self) -> ::axum::response::Response {
                 let (status, msg): (::axum::http::StatusCode, &str) = match self {
@@ -145,6 +162,10 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                     #error_name::NotFound => (::axum::http::StatusCode::NOT_FOUND, "not found"),
                     #error_name::BadRequest(ref m) => (::axum::http::StatusCode::BAD_REQUEST, m.as_str()),
                     #error_name::Conflict(ref m) => (::axum::http::StatusCode::CONFLICT, m.as_str()),
+                    #error_name::PreconditionFailed => (
+                        ::axum::http::StatusCode::PRECONDITION_FAILED,
+                        "version mismatch: the entity changed since it was read",
+                    ),
                     // Generic on purpose: backend error text is never returned to the client.
                     #error_name::Internal(_) => (::axum::http::StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
                 };
@@ -172,18 +193,43 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
         }
 
         impl #api {
-            /// Build the CRUD router backed by `repo`, guarded by policy `A`.
+            /// Build the CRUD router backed by one repository that serves every caller, guarded by
+            /// policy `A`. Use [`Self::tenant_router`] when callers belong to different tenants.
             pub fn router<R, A>(repo: ::std::sync::Arc<R>) -> ::axum::Router
             where
                 R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
                 A: ::tpt_erp_entity::AuthPolicy,
             {
+                Self::router_with_source::<::tpt_erp_entity::SharedRepo<R>, A>(
+                    ::std::sync::Arc::new(::tpt_erp_entity::SharedRepo(repo)),
+                )
+            }
+
+            /// Build the CRUD router with one repository per tenant. Each request is served from the
+            /// repository for its verified principal's tenant. A principal without a tenant, or with a
+            /// tenant that is not in `repos`, is refused.
+            pub fn tenant_router<R, A>(repos: ::tpt_erp_entity::TenantRepos<R>) -> ::axum::Router
+            where
+                R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+                A: ::tpt_erp_entity::AuthPolicy,
+            {
+                Self::router_with_source::<::tpt_erp_entity::TenantRepos<R>, A>(
+                    ::std::sync::Arc::new(repos),
+                )
+            }
+
+            /// Build the CRUD router over any [`RepoSource`](::tpt_erp_entity::RepoSource).
+            pub fn router_with_source<S, A>(source: ::std::sync::Arc<S>) -> ::axum::Router
+            where
+                S: ::tpt_erp_entity::RepoSource<#entity_ty>,
+                A: ::tpt_erp_entity::AuthPolicy,
+            {
                 ::axum::Router::new()
-                    .route(#path, ::axum::routing::get(#list::<R, A>).post(#create::<R, A>))
-                    .route(#path_id, ::axum::routing::get(#get_one::<R, A>).put(#replace::<R, A>).delete(#delete::<R, A>))
+                    .route(#path, ::axum::routing::get(#list::<S, A>).post(#create::<S, A>))
+                    .route(#path_id, ::axum::routing::get(#get_one::<S, A>).put(#replace::<S, A>).delete(#delete::<S, A>))
                     .route(#path_openapi, ::axum::routing::get(#openapi_handler))
                     .route(#path_docs, ::axum::routing::get(#docs_handler))
-                    .with_state(#state_name::<R, A> { repo, _auth: ::core::marker::PhantomData })
+                    .with_state(#state_name::<S, A> { source, _auth: ::core::marker::PhantomData })
             }
         }
 
@@ -199,14 +245,29 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 .ok_or(#error_name::Unauthorized)
         }
 
+        /// Build a response carrying the entity and its version as an `ETag`.
+        #[allow(non_snake_case, clippy::result_large_err)]
+        fn #versioned_response(
+            status: ::axum::http::StatusCode,
+            found: ::tpt_erp_entity::Versioned<#entity_ty>,
+        ) -> ::core::result::Result<::axum::response::Response, #error_name> {
+            let etag = ::axum::http::HeaderValue::from_str(&found.version.to_etag())
+                .map_err(|e| #error_name::Internal(e.to_string()))?;
+            ::core::result::Result::Ok(::axum::response::IntoResponse::into_response((
+                status,
+                [(::axum::http::header::ETAG, etag)],
+                ::axum::Json(found.entity),
+            )))
+        }
+
         #[allow(non_snake_case)]
-        async fn #list<R, A>(
-            state: ::axum::extract::State<#state_name<R, A>>,
+        async fn #list<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
             filter: ::axum::extract::Query<<#entity_ty as ::tpt_erp_entity::EntityTable>::Filter>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
         ) -> ::core::result::Result<::axum::Json<::tpt_erp_entity::Page<#entity_ty>>, #error_name>
         where
-            R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
             A: ::tpt_erp_entity::AuthPolicy,
         {
             let principal = #require_principal(principal)?;
@@ -216,42 +277,43 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 page: filter.0.page.unwrap_or(1),
                 per_page: filter.0.per_page.unwrap_or(20),
             };
-            let page = state
-                .0
-                .repo
-                .list(pagination, filter.0)
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            let page = ::tpt_erp_entity::Repository::<#entity_ty>::list(&*repo, pagination, filter.0)
                 .await
                 .map_err(#error_name::from)?;
             ::core::result::Result::Ok(::axum::Json(page))
         }
 
         #[allow(non_snake_case)]
-        async fn #get_one<R, A>(
-            state: ::axum::extract::State<#state_name<R, A>>,
+        async fn #get_one<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
             id: ::axum::extract::Path<<#entity_ty as ::tpt_erp_entity::EntityTable>::Id>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
-        ) -> ::core::result::Result<::axum::Json<#entity_ty>, #error_name>
+        ) -> ::core::result::Result<::axum::response::Response, #error_name>
         where
-            R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
             A: ::tpt_erp_entity::AuthPolicy,
         {
             let principal = #require_principal(principal)?;
             A::authorize(::tpt_erp_entity::Operation::Read, &principal)
                 .map_err(|_| #error_name::Forbidden)?;
-            match state.0.repo.get(id.0).await.map_err(#error_name::from)? {
-                ::core::option::Option::Some(e) => ::core::result::Result::Ok(::axum::Json(e)),
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            match ::tpt_erp_entity::Repository::<#entity_ty>::get_versioned(&*repo, id.0).await.map_err(#error_name::from)? {
+                ::core::option::Option::Some(found) => #versioned_response(::axum::http::StatusCode::OK, found),
                 ::core::option::Option::None => ::core::result::Result::Err(#error_name::NotFound),
             }
         }
 
         #[allow(non_snake_case)]
-        async fn #create<R, A>(
-            state: ::axum::extract::State<#state_name<R, A>>,
+        async fn #create<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
             body: ::axum::Json<#entity_ty>,
         ) -> ::core::result::Result<(::axum::http::StatusCode, ::axum::Json<#entity_ty>), #error_name>
         where
-            R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
             A: ::tpt_erp_entity::AuthPolicy,
         {
             let principal = #require_principal(principal)?;
@@ -265,19 +327,24 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 principal.subject.as_deref(),
                 ::core::option::Option::None,
             );
-            let created = state.0.repo.create(entity).await.map_err(#error_name::from)?;
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            let created = ::tpt_erp_entity::Repository::<#entity_ty>::create(&*repo, entity)
+                .await
+                .map_err(#error_name::from)?;
             ::core::result::Result::Ok((::axum::http::StatusCode::CREATED, ::axum::Json(created)))
         }
 
         #[allow(non_snake_case)]
-        async fn #replace<R, A>(
-            state: ::axum::extract::State<#state_name<R, A>>,
+        async fn #replace<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
             id: ::axum::extract::Path<<#entity_ty as ::tpt_erp_entity::EntityTable>::Id>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
+            headers: ::axum::http::HeaderMap,
             body: ::axum::Json<#entity_ty>,
-        ) -> ::core::result::Result<::axum::Json<#entity_ty>, #error_name>
+        ) -> ::core::result::Result<::axum::response::Response, #error_name>
         where
-            R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
             A: ::tpt_erp_entity::AuthPolicy,
         {
             let principal = #require_principal(principal)?;
@@ -289,8 +356,20 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                     "path id does not match body id".to_string(),
                 ));
             }
+            // Optional precondition. Absent or `*` means unconditional.
+            let if_match = match headers.get(::axum::http::header::IF_MATCH) {
+                ::core::option::Option::None => ::core::option::Option::None,
+                ::core::option::Option::Some(v) => ::core::option::Option::Some(
+                    v.to_str()
+                        .map_err(|_| #error_name::BadRequest("If-Match must be ASCII".to_string()))?,
+                ),
+            };
+            let expected = ::tpt_erp_entity::parse_if_match(if_match)
+                .map_err(|e| #error_name::BadRequest(e.to_string()))?;
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
             // Keep the stored created_* values; only updated_* move on replace.
-            let previous = match state.0.repo.get(id.0).await.map_err(#error_name::from)? {
+            let previous = match ::tpt_erp_entity::Repository::<#entity_ty>::get_versioned(&*repo, id.0).await.map_err(#error_name::from)? {
                 ::core::option::Option::Some(p) => p,
                 ::core::option::Option::None => return ::core::result::Result::Err(#error_name::NotFound),
             };
@@ -299,28 +378,36 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 &mut entity,
                 ::tpt_erp_entity::audit::now(),
                 principal.subject.as_deref(),
-                ::core::option::Option::Some(&previous),
+                ::core::option::Option::Some(&previous.entity),
             );
-            match state.0.repo.replace(id.0, entity).await.map_err(#error_name::from)? {
-                ::core::option::Option::Some(e) => ::core::result::Result::Ok(::axum::Json(e)),
-                ::core::option::Option::None => ::core::result::Result::Err(#error_name::NotFound),
+            // The compare-and-set happens in the repository, so a concurrent writer cannot slip in
+            // between the check and the write.
+            match ::tpt_erp_entity::Repository::<#entity_ty>::replace_versioned(&*repo, id.0, entity, expected)
+                .await
+                .map_err(#error_name::from)?
+            {
+                ::tpt_erp_entity::ReplaceOutcome::Replaced(v) => #versioned_response(::axum::http::StatusCode::OK, v),
+                ::tpt_erp_entity::ReplaceOutcome::NotFound => ::core::result::Result::Err(#error_name::NotFound),
+                ::tpt_erp_entity::ReplaceOutcome::VersionMismatch { .. } => ::core::result::Result::Err(#error_name::PreconditionFailed),
             }
         }
 
         #[allow(non_snake_case)]
-        async fn #delete<R, A>(
-            state: ::axum::extract::State<#state_name<R, A>>,
+        async fn #delete<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
             id: ::axum::extract::Path<<#entity_ty as ::tpt_erp_entity::EntityTable>::Id>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
         ) -> ::core::result::Result<::axum::http::StatusCode, #error_name>
         where
-            R: ::tpt_erp_entity::Repository<#entity_ty> + 'static,
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
             A: ::tpt_erp_entity::AuthPolicy,
         {
             let principal = #require_principal(principal)?;
             A::authorize(::tpt_erp_entity::Operation::Delete, &principal)
                 .map_err(|_| #error_name::Forbidden)?;
-            match state.0.repo.delete(id.0).await.map_err(#error_name::from)? {
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            match ::tpt_erp_entity::Repository::<#entity_ty>::delete(&*repo, id.0).await.map_err(#error_name::from)? {
                 true => ::core::result::Result::Ok(::axum::http::StatusCode::NO_CONTENT),
                 false => ::core::result::Result::Err(#error_name::NotFound),
             }

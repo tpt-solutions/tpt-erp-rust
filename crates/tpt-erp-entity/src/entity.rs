@@ -88,4 +88,45 @@ pub trait Filter: Default + DeserializeOwned + Send + Sync + std::fmt::Debug + C
 pub trait ApplyFilter<E>: Send + Sync {
     /// Whether `entity` satisfies this filter.
     fn matches(&self, entity: &E) -> bool;
+
+    /// The same filter as SQL conditions over a JSON `data` column, or `None` when some active
+    /// predicate cannot be expressed that way.
+    ///
+    /// `None` means the caller must fetch the rows and call [`ApplyFilter::matches`]. Returning
+    /// `Some` must agree exactly with `matches`. The derive only offers conditions for field
+    /// types whose JSON form compares the same way as the Rust value (strings, integers, booleans,
+    /// dates), and never for fields renamed with serde.
+    fn sql_conditions(&self) -> Option<Vec<SqlCondition>> {
+        None
+    }
+}
+
+/// One predicate over a stored entity's JSON, as produced by [`ApplyFilter::sql_conditions`].
+///
+/// `key` is the JSON field name, which is the struct field's identifier.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlCondition {
+    /// The field equals `value`, compared as JSON.
+    JsonEq {
+        key: &'static str,
+        value: serde_json::Value,
+    },
+    /// The field is at least `value`. Numbers compare numerically.
+    JsonGe {
+        key: &'static str,
+        value: serde_json::Value,
+    },
+    /// The field is at most `value`. Numbers compare numerically.
+    JsonLe {
+        key: &'static str,
+        value: serde_json::Value,
+    },
+    /// The text field contains `needle`, case-sensitively, like `str::contains`.
+    TextContains { key: &'static str, needle: String },
+    /// The text field starts with `prefix`, like `str::starts_with`.
+    TextPrefix { key: &'static str, prefix: String },
+    /// The date field (ISO `YYYY-MM-DD`) is on or after `value`.
+    DateGe { key: &'static str, value: String },
+    /// The date field (ISO `YYYY-MM-DD`) is on or before `value`.
+    DateLe { key: &'static str, value: String },
 }

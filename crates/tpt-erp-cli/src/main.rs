@@ -8,9 +8,11 @@
 //! - `tpt plugin validate <wasm>` — confirm it satisfies the contract.
 //! - `tpt plugin run <wasm> <input>` — execute a plugin's `run`.
 //! - `tpt seed-demo` — generate sample customers/products/orders for trying the platform.
+//! - `tpt replay [--until <instant>]` — rebuild account balances from the event journal.
 
 mod plugin;
 mod plugin_test;
+mod replay;
 mod scaffold;
 mod seed;
 mod token;
@@ -36,6 +38,8 @@ enum Command {
     New(scaffold::NewCommand),
     /// Work with the entities of the project in the current directory.
     Entity(scaffold::EntityCommand),
+    /// Rebuild account balances from the event journal, optionally as of an instant (`--until`).
+    Replay(replay::ReplayCommand),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -46,5 +50,6 @@ fn main() -> anyhow::Result<()> {
         Command::Token(cmd) => token::run(cmd),
         Command::New(cmd) => scaffold::run_new(cmd),
         Command::Entity(cmd) => scaffold::run_entity(cmd),
+        Command::Replay(cmd) => replay::run(cmd),
     }
 }

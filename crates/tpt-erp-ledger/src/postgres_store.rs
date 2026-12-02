@@ -350,3 +350,63 @@ where
         self.cache.version(aggregate_id)
     }
 }
+
+/// Why a replay from the `events` table failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayError {
+    /// The events could not be read.
+    #[error("could not read the events table: {0}")]
+    Database(#[source] sqlx::Error),
+    /// A stored event is not a ledger event this crate can read. The replay stops rather than
+    /// skip it, because a skipped posting would silently change the balances.
+    #[error("event {sequence} of journal {aggregate_id:?} is not a readable ledger event: {source}")]
+    Payload {
+        aggregate_id: String,
+        sequence: i64,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The events parsed, but applying them to the balances failed.
+    #[error("replay failed: {0}")]
+    Projection(#[from] crate::projection::ProjectionError),
+}
+
+/// Rebuild account balances from the `events` table.
+///
+/// Replays the ledger events of one journal (`aggregate_id`), or of every journal when `None`,
+/// recorded at or before `until` (inclusive) when given. Events are applied in the same order
+/// [`PostgresEventStore::load`] uses, so the result matches what the live read model would show
+/// at that point. The same code also backs the `tpt replay` command.
+pub async fn replay_balances<C>(
+    pool: &PgPool,
+    aggregate_id: Option<&str>,
+    until: Option<DateTime<Utc>>,
+) -> Result<crate::projection::BalanceProjection<C>, ReplayError>
+where
+    C: tpt_erp_primitives::Currency + serde::de::DeserializeOwned,
+{
+    let rows = sqlx::query_as::<_, (String, i64, serde_json::Value)>(
+        "SELECT aggregate_id, sequence, payload FROM events \
+         WHERE ($1::text IS NULL OR aggregate_id = $1) \
+           AND ($2::timestamptz IS NULL OR occurred_at <= $2) \
+         ORDER BY occurred_at ASC, aggregate_id ASC, sequence ASC",
+    )
+    .bind(aggregate_id)
+    .bind(until)
+    .fetch_all(pool)
+    .await
+    .map_err(ReplayError::Database)?;
+
+    let mut events = Vec::with_capacity(rows.len());
+    for (aggregate_id, sequence, payload) in rows {
+        let event = crate::double_entry::LedgerEvent::<C>::from_payload(&payload).map_err(|source| {
+            ReplayError::Payload {
+                aggregate_id: aggregate_id.clone(),
+                sequence,
+                source,
+            }
+        })?;
+        events.push(event);
+    }
+    Ok(crate::projection::replay(crate::projection::BalanceProjection::<C>::default(), events).await?)
+}

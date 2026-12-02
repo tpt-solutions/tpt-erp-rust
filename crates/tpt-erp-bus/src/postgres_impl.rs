@@ -1,9 +1,9 @@
 //! PostgreSQL-backed [`EventBus`] + [`JobQueue`].
 //!
 //! Enable with the `postgres` feature. Events are appended to the
-//! `tpt_bus_messages` table. Each subscription is a durable consumer whose
-//! position is stored in `tpt_bus_consumers`, keyed by the subscribed subject,
-//! so the same database already used for ledger state also carries the bus.
+//! `tpt_bus_messages` table. Each durable consumer's position is stored in
+//! `tpt_bus_cursors`, keyed by `(consumer, subject)`, so the same database already
+//! used for ledger state also carries the bus.
 //!
 //! ## Guarantees
 //!
@@ -12,13 +12,33 @@
 //!   that commits later with a lower sequence number.
 //! - **At-least-once.** A consumer's stored position only advances past a message
 //!   once that message is acknowledged. Messages that were delivered but not
-//!   acknowledged are redelivered the next time a subscription on the same subject
-//!   is opened (for example after a restart). Redelivery *within* a live
-//!   subscription is not implemented.
-//! - **Fan-out.** Every subscription receives every matching message. Competing
-//!   workers for one job type are not load-balanced yet.
+//!   acknowledged are redelivered the next time the same consumer is subscribed
+//!   (for example after a restart). Redelivery *within* a live subscription is not
+//!   implemented.
+//! - **Poison messages.** Every delivery is counted per consumer. Once a message has been
+//!   delivered `max_deliveries` times without being acknowledged, the next attempt moves it to
+//!   `tpt_bus_dead_letters` (see [`PostgresBus::dead_letters`]) and the consumer moves on, so one
+//!   bad message cannot hold a cursor back forever.
+//! - **Durable acks.** [`crate::Message::try_ack`] reports whether the acknowledgement was
+//!   persisted. A failed write leaves the message to be redelivered.
+//! - **Independent consumers.** Each consumer name keeps its own cursor, so two
+//!   consumers on the same subject each receive every message and each advances
+//!   only on its own acks. A consumer name may have **one live subscription** per
+//!   process; a second open fails with [`BusError::Subscribe`] until the first is
+//!   dropped. This prevents two streams from sharing one cursor.
+//! - **Fan-out.** Every consumer receives every matching message. Competing workers
+//!   for one job type are not load-balanced yet.
+//! - **Retention.** [`PostgresBus::prune`] deletes messages older than a cutoff *only
+//!   once every existing consumer that matches them has acknowledged them*.
+//!
+//! ## Known limits
+//!
+//! - The one-live-subscription rule is enforced per process. Two processes that open
+//!   the same consumer name at once are not blocked.
+//! - A consumer that is abandoned but still has a cursor row holds back pruning of
+//!   the messages it matches. There is no API to delete a consumer yet.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -40,7 +60,20 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const ERROR_BACKOFF: Duration = Duration::from_secs(1);
 /// Maximum rows fetched per poll.
 const BATCH_SIZE: i64 = 128;
+/// Deliveries a message may receive unacknowledged before it is dead-lettered by default.
+pub const DEFAULT_MAX_DELIVERIES: u32 = 5;
 
+/// Count one more delivery of a message for a consumer and return the new total.
+const BUMP_ATTEMPTS_SQL: &str = "
+INSERT INTO tpt_bus_attempts (consumer, subject, seq, deliveries) VALUES ($1, $2, $3, 1)
+ON CONFLICT (consumer, subject, seq)
+DO UPDATE SET deliveries = tpt_bus_attempts.deliveries + 1
+RETURNING deliveries
+";
+
+/// Schema for the bus. `tpt_bus_consumers` is the table from the first bus release, keyed by
+/// subject alone. It is only read, once, to copy its rows into `tpt_bus_cursors`; the copy is
+/// idempotent, and the old table is left in place so the migration never destroys data.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tpt_bus_messages (
     seq          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -53,19 +86,113 @@ CREATE TABLE IF NOT EXISTS tpt_bus_consumers (
     name   TEXT PRIMARY KEY,
     cursor BIGINT NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS tpt_bus_cursors (
+    consumer TEXT NOT NULL,
+    subject  TEXT NOT NULL,
+    cursor   BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (consumer, subject)
+);
+CREATE TABLE IF NOT EXISTS tpt_bus_attempts (
+    consumer   TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    seq        BIGINT NOT NULL,
+    deliveries INTEGER NOT NULL,
+    PRIMARY KEY (consumer, subject, seq)
+);
+CREATE TABLE IF NOT EXISTS tpt_bus_dead_letters (
+    consumer        TEXT NOT NULL,
+    subject         TEXT NOT NULL,
+    seq             BIGINT NOT NULL,
+    message_subject TEXT NOT NULL,
+    payload         BYTEA NOT NULL,
+    deliveries      INTEGER NOT NULL,
+    dead_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (consumer, subject, seq)
+);
+INSERT INTO tpt_bus_cursors (consumer, subject, cursor)
+SELECT name, name, cursor FROM tpt_bus_consumers
+ON CONFLICT DO NOTHING;
+";
+
+/// Deletes messages that are older than the cutoff and that no existing matching consumer
+/// still needs. A consumer needs a message when its cursor is below the message's `seq` and its
+/// subject either equals the message's subject or is a `prefix.>` pattern that covers it.
+const PRUNE_SQL: &str = "
+DELETE FROM tpt_bus_messages m
+WHERE m.published_at < now() - make_interval(secs => $1::float8)
+  AND NOT EXISTS (
+    SELECT 1 FROM tpt_bus_cursors c
+    WHERE c.cursor < m.seq
+      AND (c.subject = m.subject
+           OR (right(c.subject, 1) = '>' AND starts_with(m.subject, left(c.subject, -1))))
+  )
 ";
 
 /// Largest payload `publish` accepts. Bigger messages are refused before a row is written, so
 /// one oversized message cannot bloat the table or the poll batches that carry it.
 pub const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+/// Where a durable consumer starts when it has no stored position yet. A consumer that already
+/// has a position resumes from it regardless of this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPosition {
+    /// Replay every message still stored on the subject.
+    Beginning,
+    /// Skip history: start after the newest message stored when the consumer is first opened.
+    Latest,
+}
+
 fn backend_err(e: impl std::fmt::Display) -> BusError {
     BusError::Backend(e.to_string())
+}
+
+/// Consumer names that currently have a live subscription in this process.
+type LiveSet = Arc<Mutex<HashSet<(String, String)>>>;
+
+/// Holds a consumer's place in the live set. Dropping the subscription releases it.
+struct LiveGuard {
+    live: LiveSet,
+    key: (String, String),
+}
+
+impl LiveGuard {
+    fn acquire(live: &LiveSet, consumer: &str, subject: &str) -> Option<Self> {
+        let key = (consumer.to_string(), subject.to_string());
+        if live.lock().insert(key.clone()) {
+            Some(Self {
+                live: live.clone(),
+                key,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        self.live.lock().remove(&self.key);
+    }
 }
 
 /// PostgreSQL-backed bus. Cheap to clone the pool handle; share via `Arc` as needed.
 pub struct PostgresBus {
     pool: PgPool,
+    live: LiveSet,
+    max_deliveries: u32,
+}
+
+/// A message that exceeded its delivery limit and was moved aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadLetter {
+    /// Sequence number of the message in `tpt_bus_messages`.
+    pub seq: i64,
+    /// The subject the message was published on.
+    pub subject: String,
+    /// The payload as published.
+    pub payload: Vec<u8>,
+    /// How many times it was delivered before being dead-lettered.
+    pub deliveries: i32,
 }
 
 impl PostgresBus {
@@ -90,26 +217,111 @@ impl PostgresBus {
             .await
             .map_err(backend_err)?;
         tx.commit().await.map_err(backend_err)?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            live: Arc::default(),
+            max_deliveries: DEFAULT_MAX_DELIVERIES,
+        })
     }
 
-    /// Open a durable subscription on `subject` (exact, or `prefix.>`).
-    async fn open(&self, subject: &str) -> Result<MessageStream, BusError> {
-        let sub_err = |e: sqlx::Error| BusError::Subscribe(e.to_string());
-        sqlx::query(
-            "INSERT INTO tpt_bus_consumers (name, cursor) VALUES ($1, 0) \
-             ON CONFLICT (name) DO NOTHING",
+    /// Set how many unacknowledged deliveries a message gets before it is dead-lettered. Values
+    /// below 1 are raised to 1.
+    pub fn with_max_deliveries(mut self, max_deliveries: u32) -> Self {
+        self.max_deliveries = max_deliveries.max(1);
+        self
+    }
+
+    /// Dead-lettered messages for a durable consumer on `subject`, oldest first.
+    pub async fn dead_letters(
+        &self,
+        consumer: &str,
+        subject: &str,
+    ) -> Result<Vec<DeadLetter>, BusError> {
+        let rows = sqlx::query(
+            "SELECT seq, message_subject, payload, deliveries FROM tpt_bus_dead_letters \
+             WHERE consumer = $1 AND subject = $2 ORDER BY seq",
         )
+        .bind(consumer)
         .bind(subject)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(backend_err)?;
+        rows.iter()
+            .map(|r| {
+                Ok(DeadLetter {
+                    seq: r.try_get("seq").map_err(backend_err)?,
+                    subject: r.try_get("message_subject").map_err(backend_err)?,
+                    payload: r.try_get("payload").map_err(backend_err)?,
+                    deliveries: r.try_get("deliveries").map_err(backend_err)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Open a durable consumer named `consumer` on `subject` (exact, or `prefix.>`).
+    ///
+    /// The consumer resumes from its stored position. If it has none yet, `start` decides where
+    /// it begins. Fails if this process already has a live subscription under the same name.
+    pub async fn subscribe_durable(
+        &self,
+        consumer: &str,
+        subject: &str,
+        start: StartPosition,
+    ) -> Result<MessageStream, BusError> {
+        self.open(consumer, subject, start).await
+    }
+
+    /// Delete messages older than `older_than` that every existing matching consumer has
+    /// acknowledged. Messages that some matching consumer still needs are kept however old they
+    /// are. Returns the number of rows deleted. The age is measured in whole seconds.
+    pub async fn prune(&self, older_than: Duration) -> Result<u64, BusError> {
+        let secs = i64::try_from(older_than.as_secs()).unwrap_or(i64::MAX);
+        let result = sqlx::query(PRUNE_SQL)
+            .bind(secs)
+            .execute(&self.pool)
+            .await
+            .map_err(backend_err)?;
+        Ok(result.rows_affected())
+    }
+
+    async fn open(
+        &self,
+        consumer: &str,
+        subject: &str,
+        start: StartPosition,
+    ) -> Result<MessageStream, BusError> {
+        let sub_err = |e: sqlx::Error| BusError::Subscribe(e.to_string());
+        let guard = LiveGuard::acquire(&self.live, consumer, subject).ok_or_else(|| {
+            BusError::Subscribe(format!(
+                "consumer {consumer:?} already has a live subscription to {subject:?}"
+            ))
+        })?;
+
+        let insert = match start {
+            StartPosition::Beginning => sqlx::query(
+                "INSERT INTO tpt_bus_cursors (consumer, subject, cursor) VALUES ($1, $2, 0) \
+                 ON CONFLICT DO NOTHING",
+            ),
+            StartPosition::Latest => sqlx::query(
+                "INSERT INTO tpt_bus_cursors (consumer, subject, cursor) \
+                 VALUES ($1, $2, COALESCE((SELECT max(seq) FROM tpt_bus_messages), 0)) \
+                 ON CONFLICT DO NOTHING",
+            ),
+        };
+        insert
+            .bind(consumer)
+            .bind(subject)
+            .execute(&self.pool)
+            .await
+            .map_err(sub_err)?;
+        let cursor: i64 = sqlx::query_scalar(
+            "SELECT cursor FROM tpt_bus_cursors WHERE consumer = $1 AND subject = $2",
+        )
+        .bind(consumer)
+        .bind(subject)
+        .fetch_one(&self.pool)
         .await
         .map_err(sub_err)?;
-        let cursor: i64 =
-            sqlx::query_scalar("SELECT cursor FROM tpt_bus_consumers WHERE name = $1")
-                .bind(subject)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(sub_err)?;
 
         let (exact, prefix) = match subject.strip_suffix('>') {
             Some(p) => (p.to_string(), true),
@@ -122,12 +334,15 @@ impl PostgresBus {
         };
         let state = Cursor {
             pool: self.pool.clone(),
-            name: subject.to_string(),
+            consumer: consumer.to_string(),
+            subject: subject.to_string(),
             exact,
             prefix,
             from: cursor,
             buffer: VecDeque::new(),
             tracker: Arc::new(Mutex::new(tracker)),
+            max_deliveries: i32::try_from(self.max_deliveries).unwrap_or(i32::MAX),
+            _guard: guard,
         };
         Ok(run(state))
     }
@@ -167,13 +382,19 @@ impl Tracker {
 /// Per-subscription state driven by the message stream.
 struct Cursor {
     pool: PgPool,
-    name: String,
+    consumer: String,
+    /// The subject as the caller gave it, including any trailing `>`.
+    subject: String,
     exact: String,
     prefix: bool,
     /// Last sequence number fetched from the database.
     from: i64,
     buffer: VecDeque<(i64, String, Vec<u8>)>,
     tracker: Arc<Mutex<Tracker>>,
+    /// Deliveries allowed before a message is dead-lettered.
+    max_deliveries: i32,
+    /// Releases the consumer's live-subscription slot when the stream is dropped.
+    _guard: LiveGuard,
 }
 
 async fn fetch(state: &Cursor) -> Result<Vec<(i64, String, Vec<u8>)>, sqlx::Error> {
@@ -194,50 +415,137 @@ async fn fetch(state: &Cursor) -> Result<Vec<(i64, String, Vec<u8>)>, sqlx::Erro
         .collect()
 }
 
+/// Store the consumer's position. The cursor only moves forward (`cursor < $3`), so writes that
+/// complete out of order cannot move it back. The attempt counts it covers are cleared with it.
+async fn persist_cursor(
+    pool: &PgPool,
+    consumer: &str,
+    subject: &str,
+    cursor: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE tpt_bus_cursors SET cursor = $3 \
+         WHERE consumer = $1 AND subject = $2 AND cursor < $3",
+    )
+    .bind(consumer)
+    .bind(subject)
+    .bind(cursor)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM tpt_bus_attempts WHERE consumer = $1 AND subject = $2 AND seq <= $3")
+        .bind(consumer)
+        .bind(subject)
+        .bind(cursor)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Build the acknowledgement callback for one delivered message.
-fn ack_for(tracker: Arc<Mutex<Tracker>>, pool: PgPool, name: String, seq: i64) -> AckFn {
+fn ack_for(state: &Cursor, seq: i64) -> AckFn {
+    let tracker = state.tracker.clone();
+    let pool = state.pool.clone();
+    let consumer = state.consumer.clone();
+    let subject = state.subject.clone();
     Box::new(move || {
         // Update the in-memory tracker synchronously so ordering is decided at ack time;
         // only the durable write is deferred to the returned future.
         let advanced = tracker.lock().ack(seq);
-        let fut: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            if let Some(cursor) = advanced {
-                // `cursor < $2` keeps the stored position monotonic even if acks
-                // complete out of order.
-                let result = sqlx::query(
-                    "UPDATE tpt_bus_consumers SET cursor = $2 \
-                     WHERE name = $1 AND cursor < $2",
-                )
-                .bind(&name)
-                .bind(cursor)
-                .execute(&pool)
-                .await;
-                if let Err(e) = result {
-                    // The message was processed; a failed cursor write only means it may be
-                    // redelivered after a restart, which at-least-once already permits.
-                    eprintln!("tpt-erp-bus: failed to persist cursor for {name}: {e}");
-                }
+        let fut: Pin<Box<dyn Future<Output = Result<(), BusError>> + Send>> = Box::pin(async move {
+            match advanced {
+                // A failed write is reported to the caller. The cursor is re-sent on the next
+                // ack, and an unpersisted position only means redelivery after a restart.
+                Some(cursor) => persist_cursor(&pool, &consumer, &subject, cursor)
+                    .await
+                    .map_err(backend_err),
+                None => Ok(()),
             }
         });
         fut
     })
 }
 
+/// Count a delivery of `seq`, returning the total so far.
+async fn bump_attempts(state: &Cursor, seq: i64) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(BUMP_ATTEMPTS_SQL)
+        .bind(&state.consumer)
+        .bind(&state.subject)
+        .bind(seq)
+        .fetch_one(&state.pool)
+        .await
+}
+
+/// Move a message that exceeded its delivery limit into the dead-letter table, then step the
+/// cursor past it. The insert is idempotent, so a retry after a partial failure is harmless.
+async fn dead_letter(
+    state: &Cursor,
+    seq: i64,
+    message_subject: &str,
+    payload: &[u8],
+    deliveries: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tpt_bus_dead_letters \
+         (consumer, subject, seq, message_subject, payload, deliveries) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (consumer, subject, seq) DO NOTHING",
+    )
+    .bind(&state.consumer)
+    .bind(&state.subject)
+    .bind(seq)
+    .bind(message_subject)
+    .bind(payload)
+    .bind(deliveries)
+    .execute(&state.pool)
+    .await?;
+    // The dead letter stands in for the message, so it counts as handled.
+    let cursor = {
+        let mut t = state.tracker.lock();
+        t.delivered = seq;
+        t.outstanding.insert(seq);
+        t.ack(seq);
+        t.committed
+    };
+    persist_cursor(&state.pool, &state.consumer, &state.subject, cursor).await
+}
+
 fn run(state: Cursor) -> MessageStream {
     Box::pin(stream::unfold(state, |mut state| async move {
         loop {
             if let Some((seq, subject, payload)) = state.buffer.pop_front() {
+                // Count this delivery. If the count is already over the limit, the message is
+                // poison: dead-letter it and carry on with the next one.
+                let deliveries = match bump_attempts(&state, seq).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        tracing::warn!(consumer = %state.consumer, seq, error = %e,
+                            "could not record delivery attempt; retrying");
+                        state.buffer.push_front((seq, subject, payload));
+                        tokio::time::sleep(ERROR_BACKOFF).await;
+                        continue;
+                    }
+                };
+                if deliveries > state.max_deliveries {
+                    match dead_letter(&state, seq, &subject, &payload, deliveries).await {
+                        Ok(()) => {
+                            tracing::warn!(consumer = %state.consumer, seq, deliveries,
+                                "message exceeded its delivery limit and was dead-lettered");
+                        }
+                        Err(e) => {
+                            tracing::warn!(consumer = %state.consumer, seq, error = %e,
+                                "could not dead-letter message; retrying");
+                            state.buffer.push_front((seq, subject, payload));
+                            tokio::time::sleep(ERROR_BACKOFF).await;
+                        }
+                    }
+                    continue;
+                }
                 {
                     let mut t = state.tracker.lock();
                     t.delivered = seq;
                     t.outstanding.insert(seq);
                 }
-                let ack = ack_for(
-                    state.tracker.clone(),
-                    state.pool.clone(),
-                    state.name.clone(),
-                    seq,
-                );
+                let ack = ack_for(&state, seq);
                 return Some((Message::with_ack(subject, payload, ack), state));
             }
             match fetch(&state).await {
@@ -249,7 +557,7 @@ fn run(state: Cursor) -> MessageStream {
                     state.buffer.extend(rows);
                 }
                 Err(e) => {
-                    eprintln!("tpt-erp-bus: poll failed for {}: {e}", state.name);
+                    tracing::warn!(consumer = %state.consumer, error = %e, "bus poll failed; retrying");
                     tokio::time::sleep(ERROR_BACKOFF).await;
                 }
             }
@@ -289,8 +597,9 @@ impl EventBus for PostgresBus {
         tx.commit().await.map_err(backend_err)
     }
 
+    /// Opens the durable consumer named after the subject, starting from the beginning.
     async fn subscribe(&self, subject: &str) -> Result<MessageStream, BusError> {
-        self.open(subject).await
+        self.open(subject, subject, StartPosition::Beginning).await
     }
 }
 
@@ -301,7 +610,60 @@ impl JobQueue for PostgresBus {
     }
 
     async fn subscribe_jobs(&self, job_type: &str) -> Result<MessageStream, BusError> {
-        self.open(&format!("jobs.{job_type}")).await
+        let subject = format!("jobs.{job_type}");
+        self.open(&subject, &subject, StartPosition::Beginning).await
+    }
+}
+
+/// Pure tests for acknowledgement tracking. They need no database.
+#[cfg(test)]
+mod tracker_tests {
+    use super::Tracker;
+
+    /// A tracker that has handed out `seqs` in order and nothing else.
+    fn delivered(committed: i64, seqs: &[i64]) -> Tracker {
+        let mut t = Tracker {
+            committed,
+            delivered: committed,
+            outstanding: Default::default(),
+        };
+        for &s in seqs {
+            t.delivered = s;
+            t.outstanding.insert(s);
+        }
+        t
+    }
+
+    #[test]
+    fn in_order_acks_advance_to_each_seq() {
+        let mut t = delivered(0, &[1, 2, 3]);
+        assert_eq!(t.ack(1), Some(1));
+        assert_eq!(t.ack(2), Some(2));
+        assert_eq!(t.ack(3), Some(3));
+    }
+
+    #[test]
+    fn out_of_order_acks_wait_for_the_lowest_outstanding() {
+        let mut t = delivered(0, &[1, 2, 3]);
+        assert_eq!(t.ack(3), None, "1 and 2 still outstanding");
+        assert_eq!(t.ack(2), None, "1 still outstanding");
+        assert_eq!(t.ack(1), Some(3), "everything acked, cursor moves to delivered");
+    }
+
+    #[test]
+    fn cursor_stops_just_below_a_gap() {
+        let mut t = delivered(0, &[1, 2, 3]);
+        assert_eq!(t.ack(1), Some(1), "2 and 3 outstanding, so cursor is 1");
+        assert_eq!(t.ack(3), None, "2 still outstanding, cursor stays at 1");
+        assert_eq!(t.ack(2), Some(3));
+    }
+
+    #[test]
+    fn duplicate_and_stale_acks_never_move_the_cursor_back() {
+        let mut t = delivered(5, &[6]);
+        assert_eq!(t.ack(6), Some(6));
+        assert_eq!(t.ack(6), None, "second ack of the same message is a no-op");
+        assert_eq!(t.ack(4), None, "an ack below the cursor is a no-op");
     }
 }
 
@@ -341,20 +703,25 @@ mod tests {
             .unwrap()
     }
 
-    /// Wait until the persisted cursor for `name` reaches `expected` (acks are async).
-    async fn wait_for_cursor(bus: &PostgresBus, name: &str, expected: i64) {
+    async fn stored_cursor(bus: &PostgresBus, consumer: &str, subject: &str) -> i64 {
+        sqlx::query_scalar("SELECT cursor FROM tpt_bus_cursors WHERE consumer = $1 AND subject = $2")
+            .bind(consumer)
+            .bind(subject)
+            .fetch_one(&bus.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Wait until the persisted cursor for `consumer` on `subject` reaches `expected`
+    /// (acks are async).
+    async fn wait_for_cursor(bus: &PostgresBus, consumer: &str, subject: &str, expected: i64) {
         for _ in 0..100 {
-            let cursor: i64 = sqlx::query_scalar("SELECT cursor FROM tpt_bus_consumers WHERE name = $1")
-                .bind(name)
-                .fetch_one(&bus.pool)
-                .await
-                .unwrap();
-            if cursor == expected {
+            if stored_cursor(bus, consumer, subject).await == expected {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("cursor for {name} never reached {expected}");
+        panic!("cursor for {consumer} on {subject} never reached {expected}");
     }
 
     #[tokio::test]
@@ -408,7 +775,7 @@ mod tests {
         m3.ack();
         // Only "a" sits below the unacked "b", so the durable cursor must stop at a's seq.
         let seqs = seqs_of(&b, &subject).await;
-        wait_for_cursor(&b, &subject, seqs[0]).await;
+        wait_for_cursor(&b, &subject, &subject, seqs[0]).await;
         drop(m2);
         drop(s);
 
@@ -427,7 +794,7 @@ mod tests {
         let m = s.next().await.unwrap();
         m.ack();
         let seqs = seqs_of(&b, &subject).await;
-        wait_for_cursor(&b, &subject, seqs[0]).await;
+        wait_for_cursor(&b, &subject, &subject, seqs[0]).await;
         drop(s);
 
         // Reopening must start after "only", so the next thing received is "next".
@@ -449,6 +816,177 @@ mod tests {
         m.ack();
     }
 
+    /// Two durable consumers on the same subject each receive every message, and each cursor
+    /// moves only on its own acks.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn same_subject_consumers_keep_independent_cursors() {
+        let b = bus().await;
+        let subject = unique("pgtest.fanout");
+        let mut billing = b
+            .subscribe_durable("billing", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        let mut warehouse = b
+            .subscribe_durable("warehouse", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        b.publish(&subject, b"1").await.unwrap();
+        b.publish(&subject, b"2").await.unwrap();
+
+        for expected in [b"1", b"2"] {
+            let m = billing.next().await.unwrap();
+            assert_eq!(m.payload, expected);
+            m.ack();
+            let w = warehouse.next().await.unwrap();
+            assert_eq!(w.payload, expected, "warehouse must see every message too");
+            // warehouse never acks
+        }
+
+        let seqs = seqs_of(&b, &subject).await;
+        wait_for_cursor(&b, "billing", &subject, seqs[1]).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            stored_cursor(&b, "warehouse", &subject).await,
+            0,
+            "an unacked consumer must not be advanced by another consumer's acks"
+        );
+    }
+
+    /// A consumer name may hold only one live subscription at a time, so two streams can never
+    /// share one cursor. The slot is free again once the first stream is dropped.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn one_live_subscription_per_consumer() {
+        let b = bus().await;
+        let subject = unique("pgtest.single");
+        let first = b
+            .subscribe_durable("worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        match b
+            .subscribe_durable("worker", &subject, StartPosition::Beginning)
+            .await
+        {
+            Err(BusError::Subscribe(_)) => {}
+            Err(e) => panic!("expected a Subscribe error, got {e:?}"),
+            Ok(_) => panic!("second live subscription under the same consumer was allowed"),
+        }
+        drop(first);
+        let _reopened = b
+            .subscribe_durable("worker", &subject, StartPosition::Beginning)
+            .await
+            .expect("consumer slot should be free after the first stream is dropped");
+    }
+
+    /// `Latest` skips history that was stored before the consumer was first opened.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn latest_start_skips_history() {
+        let b = bus().await;
+        let subject = unique("pgtest.latest");
+        b.publish(&subject, b"old").await.unwrap();
+        let mut s = b
+            .subscribe_durable("fresh", &subject, StartPosition::Latest)
+            .await
+            .unwrap();
+        b.publish(&subject, b"new").await.unwrap();
+        assert_eq!(s.next().await.unwrap().payload, b"new");
+    }
+
+    /// Prune removes acknowledged messages and keeps any message a matching consumer still
+    /// needs, however old it is.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn prune_keeps_messages_a_consumer_still_needs() {
+        let b = bus().await;
+        let subject = unique("pgtest.prune");
+        let mut s = b
+            .subscribe_durable("pruner", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        b.publish(&subject, b"acked").await.unwrap();
+        b.publish(&subject, b"pending").await.unwrap();
+        let first = s.next().await.unwrap();
+        first.ack();
+        let _pending = s.next().await.unwrap(); // delivered, never acked
+
+        let seqs = seqs_of(&b, &subject).await;
+        wait_for_cursor(&b, "pruner", &subject, seqs[0]).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        b.prune(Duration::ZERO).await.unwrap();
+
+        assert_eq!(seqs_of(&b, &subject).await, vec![seqs[1]]);
+    }
+
+    /// A message that is never acknowledged is delivered `max_deliveries` times, then moved to the
+    /// dead-letter table. The consumer then receives the next message and its cursor moves past
+    /// the poison one, so it no longer blocks the queue.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn poison_message_is_dead_lettered_after_max_deliveries() {
+        let b = bus().await.with_max_deliveries(2);
+        let subject = unique("pgtest.poison");
+        b.publish(&subject, b"bad").await.unwrap();
+        b.publish(&subject, b"good").await.unwrap();
+
+        // Two deliveries of "bad", never acknowledged.
+        for _ in 0..2 {
+            let mut s = b
+                .subscribe_durable("poison-worker", &subject, StartPosition::Beginning)
+                .await
+                .unwrap();
+            let m = s.next().await.unwrap();
+            assert_eq!(m.payload, b"bad");
+            drop(m);
+            drop(s);
+        }
+
+        // Third attempt: "bad" is over the limit, so it is dead-lettered and "good" arrives.
+        let mut s = b
+            .subscribe_durable("poison-worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        let m = s.next().await.unwrap();
+        assert_eq!(m.payload, b"good");
+        m.try_ack().await.expect("ack should persist");
+
+        let dead = b.dead_letters("poison-worker", &subject).await.unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].payload, b"bad");
+        assert_eq!(dead[0].subject, subject);
+        assert_eq!(dead[0].deliveries, 3);
+
+        // The cursor reached "good", so a fresh subscription has nothing left to receive.
+        let seqs = seqs_of(&b, &subject).await;
+        assert_eq!(stored_cursor(&b, "poison-worker", &subject).await, seqs[1]);
+        drop(s);
+        let mut fresh = b
+            .subscribe_durable("poison-worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_millis(300), fresh.next()).await;
+        assert!(next.is_err(), "nothing should be redelivered after the cursor moved on");
+    }
+
+    /// `try_ack` resolves only after the cursor write, so the stored position is already current when
+    /// it returns.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn try_ack_resolves_after_the_cursor_is_persisted() {
+        let b = bus().await;
+        let subject = unique("pgtest.tryack");
+        let mut s = b
+            .subscribe_durable("acker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        b.publish(&subject, b"one").await.unwrap();
+        let m = s.next().await.unwrap();
+        m.try_ack().await.unwrap();
+        let seqs = seqs_of(&b, &subject).await;
+        assert_eq!(stored_cursor(&b, "acker", &subject).await, seqs[0]);
+    }
+
     /// The size check runs before any connection is used, so a lazy pool that points nowhere
     /// is enough to prove an oversized payload is refused without a write.
     #[tokio::test]
@@ -456,7 +994,11 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://nouser:nopass@127.0.0.1:1/none")
             .expect("lazy pool build should not connect");
-        let bus = PostgresBus { pool };
+        let bus = PostgresBus {
+            pool,
+            live: Arc::default(),
+            max_deliveries: DEFAULT_MAX_DELIVERIES,
+        };
         let too_big = vec![0u8; MAX_PAYLOAD_BYTES + 1];
         let err = bus.publish("orders.created", &too_big).await.unwrap_err();
         assert!(matches!(
