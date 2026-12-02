@@ -24,7 +24,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-wit-component = "0.255"
+wit-component = "0.263"
 
 [dev-dependencies]
 tempfile = "3"
