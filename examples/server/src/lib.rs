@@ -11,7 +11,7 @@
 //! - `GET  /transactions` — the caller's tenant journal.
 //! - `GET  /health`       — liveness probe.
 
-use axum::extract::{Extension, Request};
+use axum::extract::{Extension, Query, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::IntoResponse;
@@ -75,8 +75,9 @@ impl AppState {
         Ok(entry.store.append(event).sequence)
     }
 
-    /// Rebuild the tenant's balances from its journal.
-    async fn balances(&self, tenant: &TenantIdKey) -> HashMap<String, String> {
+    /// Rebuild the tenant's balances from its journal. With `as_of` (Unix seconds), only events
+    /// recorded at or before that second are replayed, giving the balances at that point in time.
+    async fn balances(&self, tenant: &TenantIdKey, as_of: Option<i64>) -> HashMap<String, String> {
         // Collect events while holding the lock; drop the guard before `.await` so the
         // future stays `Send` (required by axum handlers).
         let events: Vec<LedgerEvent<Usd>> = {
@@ -89,6 +90,7 @@ impl AppState {
                 .log()
                 .iter()
                 .filter(|e| e.aggregate_id == entry.journal)
+                .filter(|e| as_of.is_none_or(|t| e.occurred_at.timestamp() <= t))
                 .filter_map(|e| LedgerEvent::<Usd>::from_payload(&e.payload).ok())
                 .collect()
         };
@@ -217,11 +219,20 @@ async fn post_transaction(
     ))
 }
 
+/// Query for `GET /balances`.
+#[derive(Deserialize)]
+struct BalancesQuery {
+    /// Unix seconds. When given, balances are rebuilt from the journal as it stood at that
+    /// second, so a past period can be reported without the later postings.
+    as_of: Option<i64>,
+}
+
 async fn balances(
     Extension(state): Extension<Arc<AppState>>,
     TenantContext { id, .. }: TenantContext,
+    Query(query): Query<BalancesQuery>,
 ) -> Json<Value> {
-    let map = state.balances(&id).await;
+    let map = state.balances(&id, query.as_of).await;
     Json(serde_json::to_value(&map).expect("balances are serializable"))
 }
 
