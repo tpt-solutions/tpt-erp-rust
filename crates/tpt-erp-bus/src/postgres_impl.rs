@@ -311,7 +311,7 @@ mod tests {
     //! plain `cargo test` never needs a database. Run them with:
     //!
     //! ```text
-    //! TPT_BUS_TEST_DATABASE_URL=postgres://... cargo test -p tpt-erp-bus --features postgres -- --ignored
+    //! TPT_TEST_POSTGRES_URL=postgres://... cargo test -p tpt-erp-bus --features postgres -- --ignored
     //! ```
 
     use super::*;
@@ -327,8 +327,8 @@ mod tests {
     }
 
     async fn bus() -> PostgresBus {
-        let url = std::env::var("TPT_BUS_TEST_DATABASE_URL")
-            .expect("set TPT_BUS_TEST_DATABASE_URL to run the postgres bus tests");
+        let url = std::env::var("TPT_TEST_POSTGRES_URL")
+            .expect("set TPT_TEST_POSTGRES_URL to run the postgres bus tests");
         PostgresBus::connect(&url).await.expect("connect to test database")
     }
 
@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TPT_BUS_TEST_DATABASE_URL"]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn exact_and_prefix_subscribers_both_receive() {
         let b = bus().await;
         let base = unique("pgtest.orders");
@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TPT_BUS_TEST_DATABASE_URL"]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn events_arrive_in_publish_order() {
         let b = bus().await;
         let subject = unique("pgtest.order");
@@ -392,7 +392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TPT_BUS_TEST_DATABASE_URL"]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn unacked_message_is_redelivered_after_reopen() {
         let b = bus().await;
         let subject = unique("pgtest.redeliver");
@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TPT_BUS_TEST_DATABASE_URL"]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn acked_messages_are_not_redelivered() {
         let b = bus().await;
         let subject = unique("pgtest.acked");
@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires TPT_BUS_TEST_DATABASE_URL"]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn jobs_are_messages_on_jobs_subject() {
         let b = bus().await;
         let job_type = unique("invoice");

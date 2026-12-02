@@ -71,7 +71,7 @@ let bus = tpt_erp_bus::postgres_impl::PostgresBus::connect("postgres://tpt:…@l
 
 Early development (0.1.0). The in-memory implementation is fully tested. The PostgreSQL
 backend (`postgres` feature) has integration tests that need a live database, run with
-`TPT_BUS_TEST_DATABASE_URL=... cargo test -p tpt-erp-bus --features postgres -- --ignored`.
+`TPT_TEST_POSTGRES_URL=... cargo test -p tpt-erp-bus --features postgres -- --ignored`.
 APIs may change between releases.
 
 ## License
