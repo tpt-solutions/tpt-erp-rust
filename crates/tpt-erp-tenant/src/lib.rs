@@ -41,6 +41,14 @@ pub mod web;
 #[cfg(feature = "auth")]
 pub mod auth;
 
+/// RS256 / ES256 key sets parsed from JWKS documents; see [`auth::JwtConfig::with_jwks`].
+#[cfg(feature = "auth")]
+pub mod jwks;
+
+/// Signed webhook payloads (HMAC-SHA256 with a timestamp), for outbound events.
+#[cfg(feature = "auth")]
+pub mod webhook;
+
 #[cfg(feature = "sqlx")]
 pub mod db;
 

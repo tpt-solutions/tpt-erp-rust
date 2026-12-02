@@ -11,9 +11,10 @@
 //!   *verified* `tenant` claim, never from the raw request, so tenant selection
 //!   is gated behind a verified credential rather than a spoofable header.
 //!
-//! Verification uses HS256 (HMAC-SHA256). For asymmetric keys (RS256/ES256), swap
-//! the signing primitive here — the [`JwtConfig`]/`VerifiedClaims` surface is
-//! unchanged.
+//! Tokens are verified with HS256 (HMAC-SHA256) using [`JwtConfig::secret`], or with RS256 /
+//! ES256 using a JWKS key set attached via [`JwtConfig::with_jwks`]. Tokens are issued with
+//! HS256 only. The algorithm in a token's header selects the verifier, so a token cannot switch
+//! an asymmetric key set into an HMAC check.
 
 use base64::Engine;
 use chrono::Utc;
@@ -74,6 +75,8 @@ pub struct JwtConfig {
     pub tenant_claim: String,
     /// Claim key that carries the role list (default `"roles"`).
     pub roles_claim: String,
+    /// Public keys for RS256 / ES256 tokens. `None` means only HS256 tokens are accepted.
+    pub jwks: Option<crate::jwks::JwkSet>,
 }
 
 impl Default for JwtConfig {
@@ -84,6 +87,7 @@ impl Default for JwtConfig {
             audience: None,
             tenant_claim: "tenant".into(),
             roles_claim: "roles".into(),
+            jwks: None,
         }
     }
 }
@@ -106,6 +110,13 @@ impl JwtConfig {
     /// Set the expected audience and return `self` (builder style).
     pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(audience.into());
+        self
+    }
+
+    /// Accept RS256 / ES256 tokens verified against `keys` (builder style). Tokens whose `kid`
+    /// is not in the set are rejected.
+    pub fn with_jwks(mut self, keys: crate::jwks::JwkSet) -> Self {
+        self.jwks = Some(keys);
         self
     }
 
@@ -154,7 +165,6 @@ impl JwtConfig {
     /// and return the validated claims. Rejects bad signatures, expired tokens,
     /// and issuer/audience mismatches.
     pub fn verify(&self, token: &str) -> Result<VerifiedClaims, JwtAuthError> {
-        self.check_secret()?;
         let (header_b64, payload_b64, sig_b64) = split_token(token)?;
 
         let header: serde_json::Value = serde_json::from_slice(&b64url_decode(header_b64)?)
@@ -163,12 +173,31 @@ impl JwtConfig {
             .get("alg")
             .and_then(|v| v.as_str())
             .ok_or_else(|| JwtAuthError::Malformed("missing alg".into()))?;
-        if alg != "HS256" {
-            return Err(JwtAuthError::UnsupportedAlg(alg.into()));
-        }
-
+        // The header's algorithm picks the verifier. A key set is only ever checked with its own
+        // algorithms, and an HMAC secret is only ever checked with HS256.
         let signing_input = format!("{header_b64}.{payload_b64}");
-        verify_signature(&signing_input, &self.secret, sig_b64)?;
+        match alg {
+            "HS256" => {
+                self.check_secret()?;
+                verify_signature(&signing_input, &self.secret, sig_b64)?;
+            }
+            "RS256" | "ES256" => {
+                let jwks = self
+                    .jwks
+                    .as_ref()
+                    .ok_or_else(|| JwtAuthError::UnsupportedAlg(alg.into()))?;
+                let kid = match header.get("kid") {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .ok_or_else(|| JwtAuthError::Malformed("kid must be a string".into()))?,
+                    ),
+                };
+                let signature = b64url_decode(sig_b64)?;
+                jwks.verify(alg, kid, &signing_input, &signature)?;
+            }
+            other => return Err(JwtAuthError::UnsupportedAlg(other.into())),
+        }
 
         let payload: serde_json::Value = serde_json::from_slice(&b64url_decode(payload_b64)?)
             .map_err(|e| JwtAuthError::Malformed(e.to_string()))?;
@@ -313,7 +342,7 @@ fn b64url_encode(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
-fn b64url_decode(s: &str) -> Result<Vec<u8>, JwtAuthError> {
+pub(crate) fn b64url_decode(s: &str) -> Result<Vec<u8>, JwtAuthError> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s)
         .map_err(|e| JwtAuthError::Malformed(e.to_string()))

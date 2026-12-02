@@ -26,6 +26,8 @@ tpt-erp-entity = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
+# RS256 / ES256 verification against a JWKS document (see `jwks`).
+ring = { version = "0.17", optional = true }
 
 # Optional web integration: Axum extractor + resolver middleware.
 axum = { workspace = true, optional = true }
@@ -36,7 +38,7 @@ sqlx = { workspace = true, optional = true }
 [features]
 # Real JWT verification (HS256) for issuing/verifying bearer tokens. Verification
 # is independent of the web layer; the Axum middleware lives behind `axum`.
-auth = ["dep:tpt-erp-entity", "dep:hmac", "dep:sha2", "dep:chrono"]
+auth = ["dep:tpt-erp-entity", "dep:hmac", "dep:sha2", "dep:chrono", "dep:ring"]
 # Enables `TenantContext` Axum extractor + resolver layer + auth middleware.
 axum = ["dep:axum", "auth"]
 # Enables a real Postgres connection that executes `SET LOCAL app.tenant_id`
