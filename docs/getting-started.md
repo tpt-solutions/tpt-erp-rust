@@ -1,6 +1,6 @@
 # Getting Started
 
-This tutorial builds a type-safe, multi-tenant CRUD API in under ten minutes using the
+This tutorial builds a type-safe CRUD API in under ten minutes using the
 `#[derive(TptEntity)]` and `#[derive(TptApi)]` macros. It mirrors `examples/quickstart`.
 
 ## 1. Prerequisites

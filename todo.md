@@ -328,7 +328,8 @@
 ### Innovative additions (forward-looking, not defects)
 - [x] Point-in-time replay as a first-class API/UI feature, built on the CQRS projector's
       existing replay-from-scratch capability
-- [x] Per-tenant usage billing driven by the wasm runtime's existing fuel metering
+- [x] ~~Per-tenant usage billing driven by the wasm runtime's existing fuel metering~~ — removed: the
+      product is self-hosted by one customer, so per-tenant billing does not apply. Fuel is still reported per call.
 - [x] Natural-language-to-plugin scaffolding extending `tpt plugin new`
 - [x] Signed plugin registry/marketplace built on the existing sandbox + hot-swap mechanism
 - [x] One reference flow stitching two verticals end-to-end over `tpt-erp-bus` (e.g. OMS
@@ -551,7 +552,7 @@
 - [x] Wall-clock limit: 10 ms epoch tick with deadline = ceil(wall/tick) (`EPOCH_TICK`,
       `wall_clock_ticks`). Code only: no test yet, because it needs a guest that spins on demand.
 - [x] Bill fuel on trapped/failed calls too (fuel is recorded before the trap propagates); counters
-      saturate. Verified: `counters_saturate_instead_of_wrapping`. The trapped-call billing path itself
+      saturate. Verified: `counters_saturate_instead_of_wrapping` (since removed with the usage meter). The trapped-call fuel path itself
       has no test yet (needs a fuel-burning guest).
 - [~] Downcast `wasmtime::Trap` instead of string-matching in `map_trap`: DONE for fuel and interrupt
       (typed match). Memory-limit failures still use the message check, as `StoreLimits` errors are not a
@@ -564,7 +565,7 @@
       (`registry_refuses_rollback_and_equal_versions`); `revoke_publisher` withdraws a publisher's plugins
       (`revoking_a_publisher_withdraws_its_plugins`); `load_verified` is the production path that re-verifies
       before loading. Not yet tested: `load_verified` end-to-end (needs a compiled guest).
-- [x] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to billing (done: `--tenant` derives the billing account via `tenant_id`; see the Macro/ergonomics entry)
+- [x] `tpt plugin run --tenant` currently ignored (`cli/src/plugin.rs:447`) — wire to the tenant id (done: `--tenant` derives a stable id via `tenant_id`; see the Macro/ergonomics entry)
 
 ### WS4 — Postgres bus (uncommitted change)
 - [ ] Key consumer cursor on `(consumer, subject)`; add durable-name API; same-subject
@@ -619,17 +620,24 @@
 - [ ] Docs-as-tests CI job: run documented Makefile targets and README commands
 - [ ] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
       and one integration test (single-command "real ERP" demo)
-- [ ] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx
-      migration); publish a cargo-generate template
-- [ ] OpenAPI emission from `TptApi` (`/openapi.json` + `/docs`), then generated TypeScript client
+- [~] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
+      both commands generate projects that compile against the framework (`--framework-path` for a local checkout);
+      the vertical project's end-to-end test passes. Not done: the cargo-generate template (that is publishing, so it is excluded).
+- [x] OpenAPI emission from `TptApi` (`/openapi.json` + `/docs`), then generated TypeScript client — routes
+      served by the derive (`<path>/openapi.json`, `<path>/docs`); `tpt_erp_entity::openapi::typescript_client`
+      generates the client. Tests cover the document, the route (no shadowing of `/{id}`), and the client output.
+      Not yet: a `tpt openapi` CLI command, and a compile check of the generated TypeScript.
 - [ ] mdBook site: Mermaid diagrams, plugin-author guide (WIT/fuel), threat model, migration
       guide; auto-publish via CI
 - [ ] Release automation: release-plz + cargo-semver-checks, cargo-llvm-cov, `cargo doc -D warnings`,
       issue/PR templates, `SECURITY.md`; consolidate duplicate deny configs
 - [x] Moved `spec.txt` to `docs/internal/spec.txt` (no references). Decision: `todo.md` STAYS at the root
       as the public roadmap, because README, CONTRIBUTING, architecture.md and the issue template link to it.
-- [ ] OIDC/JWKS (RS256/ES256) auth alongside HS256; signed outbound webhooks on bus events;
-      CSV import/export on `TptEntity`; entity-metadata-driven admin UI
+- [~] OIDC/JWKS (RS256/ES256) auth alongside HS256 — DONE for verification: `tpt-erp-tenant::jwks` parses a
+      JWKS document and verifies RS256/ES256 with `ring`; the algorithm in the token header selects the verifier.
+      Still open: fetching `jwks_uri`/discovery over HTTP and refreshing keys (no HTTP client in this crate); signed outbound webhooks on bus events (signing and verification with a replay window are DONE in `tpt-erp-tenant::webhook`; delivery over HTTP is still open);
+      entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
+      `import_csv`, RFC 4180 parsing, typed cells, validation per row). Not yet: HTTP endpoints for it.
 
 ### Macro / ergonomics (lower priority)
 - [x] `TptEntity` validators: a validator that does not apply to the field type is a compile error
@@ -647,18 +655,22 @@
       `metrics_recorder_installs_and_renders` passes. Still open: auth for `/metrics`.
 - [x] `tpt-erp-frontend` relabelled as groundwork: the README already describes it as a Leptos demo, and
       building real state/API flows belongs to the unified erp-server work.
-- [x] `tpt plugin run --tenant` wired to billing: tenant id derived from the slug (was random per run), and the
-      run prints the tenant's usage. Tests: `tenant_flag_selects_a_stable_billing_account` (cli 8/8).
+- [x] `tpt plugin run --tenant` wired to a stable tenant id: derived from the slug (was random per run), and the
+      run prints the call's fuel. Tests: `tenant_flag_selects_a_stable_tenant_id`.
 - [x] Anomaly detector bounded: `MAX_ANOMALIES` (findings past the cap are counted in `dropped_anomalies()`)
       and `MAX_TRACKED_SIGNATURES`. Ledger 21/21.
 - [ ] Postgres/Redis/RLS tests skip silently when env vars are missing — make CI fail if the
       backend job runs without them
 
 ### Innovative additions (forward-looking, not defects)
-- [ ] Point-in-time API: `GET /balances?as_of=`, `tpt replay --until`, "restate under new rules"
+- [~] Point-in-time API: `GET /balances?as_of=` DONE (Unix seconds; replays the journal up to that second;
+      tests in `examples/server/tests/balances_as_of.rs`). Still open: `tpt replay --until`, "restate under new rules"
       diff via plugin re-run
-- [ ] Per-tenant fuel metering → ledger events → usage reports, quotas, invoice lines (after WS3
-      billing fixes)
+- [x] Per-tenant fuel metering → ledger events → usage reports, quotas, invoice lines — removed (not a goal:
+      this ERP is self-hosted by one customer, not resold). Fuel stays as a per-call readout (`last_fuel_used`).
 - [ ] Signed plugin registry CLI: `tpt plugin publish|install` with capability manifests
-- [ ] `tpt plugin test`: run plugins against recorded event fixtures with fuel assertions
+- [x] `tpt plugin test`: run plugins against recorded event fixtures with fuel assertions — `tpt plugin test
+      <wasm> <fixtures.json>` checks each case's output (compared as JSON), expected errors, and a per-case fuel
+      budget. Verified against `examples/plugins/pricing` (fixture at `examples/plugins/pricing/fixtures.json`),
+      and a wrong expectation exits 1. Unit tests cover the judging rules.
 - [ ] Productize `bus-visualizer` as `/admin/events` in the unified server

@@ -11,6 +11,12 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 
 ## [Unreleased]
 
+### Removed
+- **Breaking:** the per-tenant usage billing API in `tpt-erp-wasm` (`UsageMeter`, `UsageRecord`,
+  `BillingReport`, `PluginRuntime::usage_meter`). The product is self-hosted by one customer, so
+  per-tenant billing does not apply. Read a call's fuel from `PluginHandle::last_fuel_used()`
+  instead. `tpt plugin run` now prints `fuel: N` rather than a `usage[...]` line.
+
 ### Changed
 - **Breaking:** the event/job bus is now Postgres-backed. The `nats` feature of
   `tpt-erp-bus` was replaced by `postgres`, and the `TPT_BUS_URL` and `TPT_NATS_STREAM`

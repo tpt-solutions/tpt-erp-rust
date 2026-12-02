@@ -26,7 +26,7 @@ of ERP projects — data corruption, customization forks, and batch bottlenecks 
 | `tpt-erp-macros` | Proc-macros: `#[derive(StateMachine)]`, `#[derive(TptEntity)]`, `#[derive(TptApi)]`. |
 | `tpt-erp-entity` | Runtime traits for the derives + an in-memory `Repository`, validation, audit, and RBAC hooks. |
 | `tpt-erp-ledger` | Event-sourced double-entry core, append-only `EventStore`, and a CQRS projection engine. |
-| `tpt-erp-tenant` | Multi-tenancy via Postgres RLS + per-request tenant context (Axum extractor/middleware). |
+| `tpt-erp-tenant` | Isolation between companies, business units or clients inside one deployment: Postgres RLS + per-request tenant context (Axum extractor/middleware). A single company can use one tenant. |
 | `tpt-erp-wasm` | `wasmtime` sandbox for safe, computation-only, hot-loadable business-logic plugins. |
 | `tpt-erp-bus` | Event/pub-sub + background-job transport (Postgres-backed, in-memory reference). |
 | `tpt-erp-cache` | Tenant-scoped sessions + CQRS read-model cache (Redis/Dragonfly, in-memory reference). |
