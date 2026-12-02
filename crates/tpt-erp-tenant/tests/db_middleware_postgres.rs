@@ -88,7 +88,7 @@ async fn call(app: &Router, method: Method, uri: &str) -> StatusCode {
 #[tokio::test]
 async fn commits_on_success_and_rolls_back_on_error() {
     let Some(pool) = test_pool().await else {
-        eprintln!("skipping: TPT_TEST_POSTGRES_URL not set / unreachable");
+        skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
         return;
     };
     sqlx::query("DROP TABLE IF EXISTS tenant_db_probe")
@@ -127,7 +127,7 @@ async fn commits_on_success_and_rolls_back_on_error() {
 #[tokio::test]
 async fn tenant_setting_is_visible_inside_the_transaction() {
     let Some(pool) = test_pool().await else {
-        eprintln!("skipping: TPT_TEST_POSTGRES_URL not set / unreachable");
+        skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
         return;
     };
     let app = app(pool);
@@ -146,4 +146,14 @@ async fn tenant_setting_is_visible_inside_the_transaction() {
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let got = String::from_utf8(body.to_vec()).unwrap();
     assert_eq!(got, TenantSlug("acme".into()).to_id().as_str());
+}
+
+/// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
+/// so a job that has its services wired cannot pass while silently testing nothing.
+#[cfg(test)]
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
 }

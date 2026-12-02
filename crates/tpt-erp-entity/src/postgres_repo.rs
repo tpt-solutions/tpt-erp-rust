@@ -446,6 +446,16 @@ mod ident_tests {
     }
 }
 
+
+/// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
+/// so a job that has its services wired cannot pass while silently testing nothing.
+#[cfg(test)]
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
+}
 #[cfg(test)]
 #[cfg(feature = "postgres")]
 mod tests {
@@ -503,7 +513,7 @@ mod tests {
     #[tokio::test]
     async fn postgres_crud_roundtrip() {
         let Some(pool) = pool().await else {
-            eprintln!("skipping: TPT_TEST_POSTGRES_URL not set / unreachable");
+            skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
             return;
         };
         // Start from a clean table so the test is repeatable.
@@ -548,11 +558,11 @@ mod tests {
         use std::str::FromStr;
 
         let Ok(url) = std::env::var("TPT_TEST_POSTGRES_URL") else {
-            eprintln!("skipping: TPT_TEST_POSTGRES_URL not set");
+            skip_or_fail("TPT_TEST_POSTGRES_URL not set");
             return;
         };
         let Ok(owner) = PgPool::connect(&url).await else {
-            eprintln!("skipping: TPT_TEST_POSTGRES_URL unreachable");
+            skip_or_fail("TPT_TEST_POSTGRES_URL unreachable");
             return;
         };
 

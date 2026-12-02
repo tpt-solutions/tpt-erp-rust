@@ -18,7 +18,7 @@ async fn url() -> Option<String> {
 #[tokio::test]
 async fn sub_second_session_ttl_is_accepted() {
     let Some(url) = url().await else {
-        eprintln!("skipping: TPT_TEST_REDIS_URL not set");
+        skip_or_fail("TPT_TEST_REDIS_URL not set");
         return;
     };
     let store = RedisSessionStore::connect(&url).await.unwrap();
@@ -33,7 +33,7 @@ async fn sub_second_session_ttl_is_accepted() {
 #[tokio::test]
 async fn touch_slides_the_session_expiry() {
     let Some(url) = url().await else {
-        eprintln!("skipping: TPT_TEST_REDIS_URL not set");
+        skip_or_fail("TPT_TEST_REDIS_URL not set");
         return;
     };
     let store = RedisSessionStore::connect(&url).await.unwrap();
@@ -52,7 +52,7 @@ async fn touch_slides_the_session_expiry() {
 #[tokio::test]
 async fn colon_in_model_and_key_do_not_collide() {
     let Some(url) = url().await else {
-        eprintln!("skipping: TPT_TEST_REDIS_URL not set");
+        skip_or_fail("TPT_TEST_REDIS_URL not set");
         return;
     };
     let cache = RedisReadModelCache::connect(&url).await.unwrap();
@@ -76,7 +76,7 @@ async fn colon_in_model_and_key_do_not_collide() {
 #[tokio::test]
 async fn invalidate_model_does_not_widen_with_wildcards() {
     let Some(url) = url().await else {
-        eprintln!("skipping: TPT_TEST_REDIS_URL not set");
+        skip_or_fail("TPT_TEST_REDIS_URL not set");
         return;
     };
     let cache = RedisReadModelCache::connect(&url).await.unwrap();
@@ -93,4 +93,14 @@ async fn invalidate_model_does_not_widen_with_wildcards() {
         cache.get(&tenant, "orders*", "1").await.unwrap(),
         Some(json!(2))
     );
+}
+
+/// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
+/// so a job that has its services wired cannot pass while silently testing nothing.
+#[cfg(test)]
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
 }

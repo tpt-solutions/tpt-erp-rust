@@ -16,7 +16,7 @@ async fn pool() -> Option<sqlx::PgPool> {
     {
         Ok(p) => Some(p),
         Err(_) => {
-            eprintln!("skipping: TPT_TEST_POSTGRES_URL unreachable");
+            skip_or_fail("TPT_TEST_POSTGRES_URL unreachable");
             None
         }
     }
@@ -25,7 +25,7 @@ async fn pool() -> Option<sqlx::PgPool> {
 #[tokio::test(flavor = "multi_thread")]
 async fn database_arbitrates_sequence_conflicts_and_reload_keeps_timestamps() {
     let Some(pool) = pool().await else {
-        eprintln!("skipping: TPT_TEST_POSTGRES_URL not set");
+        skip_or_fail("TPT_TEST_POSTGRES_URL not set");
         return;
     };
     sqlx::query("DELETE FROM events WHERE aggregate_id = 'es-test-1'")
@@ -66,4 +66,14 @@ async fn database_arbitrates_sequence_conflicts_and_reload_keeps_timestamps() {
         loaded[0].occurred_at.timestamp_micros(),
         first.occurred_at.timestamp_micros()
     );
+}
+
+/// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
+/// so a job that has its services wired cannot pass while silently testing nothing.
+#[cfg(test)]
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
 }

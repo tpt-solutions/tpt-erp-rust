@@ -23,7 +23,7 @@ async fn test_pool() -> Option<sqlx::PgPool> {
 #[tokio::test]
 async fn set_tenant_query_binds_and_scopes_session() {
     let Some(pool) = test_pool().await else {
-        eprintln!("skipping: TPT_TEST_POSTGRES_URL not set / unreachable");
+        skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
         return;
     };
 
@@ -40,4 +40,14 @@ async fn set_tenant_query_binds_and_scopes_session() {
         .unwrap();
     assert_eq!(got.0, tenant, "session GUC must reflect the scoped tenant");
     tx.rollback().await.unwrap();
+}
+
+/// Skip this test, unless CI set `TPT_REQUIRE_BACKENDS`. There a missing backend is a failure,
+/// so a job that has its services wired cannot pass while silently testing nothing.
+#[cfg(test)]
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
 }

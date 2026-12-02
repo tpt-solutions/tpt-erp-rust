@@ -80,6 +80,27 @@ jobs:
   postgres-backends:
     name: postgres feature backends
     runs-on: ubuntu-latest
+    # Services the backend tests need. `TPT_REQUIRE_BACKENDS` makes any backend test that
+    # cannot reach its service fail instead of skipping, so this job cannot pass vacuously.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TPT_REQUIRE_BACKENDS: "1"
+      TPT_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+      TPT_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v7
 
@@ -102,14 +123,18 @@ jobs:
 
       - name: Clippy (postgres features)
         run: |
-          cargo clippy -p tpt-erp-ledger -p tpt-erp-entity -p tpt-erp-tenant \
-            --features "tpt-erp-ledger/postgres,tpt-erp-entity/postgres,tpt-erp-tenant/sqlx" \
+          cargo clippy -p tpt-erp-ledger -p tpt-erp-entity -p tpt-erp-tenant -p tpt-erp-bus -p tpt-erp-cache \
+            --features "tpt-erp-ledger/postgres,tpt-erp-ledger/outbox,tpt-erp-entity/postgres,tpt-erp-tenant/sqlx,tpt-erp-bus/postgres,tpt-erp-cache/redis" \
             --all-targets -- -D warnings
 
       - name: Test (postgres features)
         run: |
-          cargo test -p tpt-erp-ledger -p tpt-erp-entity -p tpt-erp-tenant \
-            --features "tpt-erp-ledger/postgres,tpt-erp-entity/postgres,tpt-erp-tenant/sqlx"
+          cargo test -p tpt-erp-ledger -p tpt-erp-entity -p tpt-erp-tenant -p tpt-erp-bus -p tpt-erp-cache \
+            --features "tpt-erp-ledger/postgres,tpt-erp-ledger/outbox,tpt-erp-entity/postgres,tpt-erp-tenant/sqlx,tpt-erp-bus/postgres,tpt-erp-cache/redis"
+
+      - name: Test ignored backend tests (bus over Postgres)
+        run: |
+          cargo test -p tpt-erp-bus --features postgres -- --ignored --test-threads=1
 
   # Pin to the declared MSRV so we notice if a dependency or language feature
   # silently raises the floor (rust-version in the root Cargo.toml).
