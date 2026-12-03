@@ -36,6 +36,9 @@ pub enum OutboundError {
     /// The webhook could not be signed.
     #[error("could not sign the webhook: {0}")]
     Signing(String),
+    /// The token was rejected by verification.
+    #[error("token rejected: {0}")]
+    Token(#[from] crate::auth::JwtAuthError),
 }
 
 /// Install rustls's `ring` provider as the process default, once. If another provider is
@@ -80,6 +83,21 @@ pub async fn fetch_jwks(url: &str) -> Result<JwkSet, OutboundError> {
     }
     let body = response.text().await?;
     JwkSet::from_json(&body).map_err(|e| OutboundError::Jwks(e.to_string()))
+}
+
+/// Verify a bearer token using the keys that `source` currently holds. `config` supplies the
+/// secret and the issuer, audience and claim rules, exactly as [`crate::auth::JwtConfig::verify`]
+/// does. Only the key set is replaced with the source's current one, so a rotated key is accepted
+/// after the next refresh and a key removed at the provider is rejected once it is refreshed out.
+pub async fn verify_with_source(
+    config: &crate::auth::JwtConfig,
+    source: &JwksSource,
+    token: &str,
+) -> Result<crate::auth::VerifiedClaims, OutboundError> {
+    let keys = source.keys().await?;
+    let mut config = config.clone();
+    config.jwks = Some(keys);
+    Ok(config.verify(token)?)
 }
 
 /// A JWKS source that refreshes itself.
@@ -227,6 +245,77 @@ mod tests {
         let keys = fetch_jwks(&format!("{base}/jwks.json")).await.unwrap();
         // JwkSet has no Debug (it holds key material), so compare with `==` rather than assert_eq!.
         assert!(keys == JwkSet::from_json(RS256_JWKS).unwrap());
+    }
+
+    /// Sign `header.payload` with the fixture RSA key, as a provider would.
+    fn rs256_token(subject: &str) -> String {
+        use base64::Engine;
+        use ring::rand::SystemRandom;
+        use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+        const KEY_PEM: &str = include_str!("../tests/fixtures/rs256-test-key.pem");
+        let body: String = KEY_PEM
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap();
+        let rsa = RsaKeyPair::from_pkcs8(&der).unwrap();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let exp = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 600;
+        let header = b64(br#"{"alg":"RS256","typ":"JWT","kid":"rs-test-1"}"#);
+        let payload = b64(
+            serde_json::json!({ "sub": subject, "tenant": "acme", "roles": ["admin"], "exp": exp })
+                .to_string()
+                .as_bytes(),
+        );
+        let input = format!("{header}.{payload}");
+        let mut sig = vec![0u8; rsa.public().modulus_len()];
+        rsa.sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            input.as_bytes(),
+            &mut sig,
+        )
+        .unwrap();
+        format!("{input}.{}", b64(&sig))
+    }
+
+    #[tokio::test]
+    async fn a_token_verifies_against_keys_fetched_from_the_provider() {
+        use base64::Engine;
+        let response = format!(
+            "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+{RS256_JWKS}",
+            RS256_JWKS.len()
+        );
+        let (base, _) = serve_once(response);
+        let source = JwksSource::new(format!("{base}/jwks.json"), Duration::from_secs(60));
+        let config = crate::auth::JwtConfig::default();
+
+        let good = rs256_token("alice");
+        let claims = verify_with_source(&config, &source, &good).await.unwrap();
+        assert_eq!(claims.subject, "alice");
+
+        // A payload changed after signing must not verify, even with the fetched keys.
+        let (head, rest) = good.split_once('.').unwrap();
+        let (_, sig) = rest.split_once('.').unwrap();
+        let forged = serde_json::json!({ "sub": "mallory", "tenant": "acme", "roles": ["admin"], "exp": 9_999_999_999i64 });
+        let forged_payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(forged.to_string());
+        let forged_token = format!("{head}.{forged_payload}.{sig}");
+        assert!(
+            verify_with_source(&config, &source, &forged_token)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
