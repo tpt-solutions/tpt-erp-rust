@@ -294,6 +294,11 @@ jobs:
 
       - name: cargo deny (licenses / bans / advisories / sources)
         uses: EmbarkStudios/cargo-deny-action@v2
+        # cargo-deny runs inside its own Docker image, which has no sccache binary.
+        # The job-level RUSTC_WRAPPER would be passed into that container and break
+        # every cargo call, so clear it for this step only.
+        env:
+          RUSTC_WRAPPER: ""
         with:
           command: check
           arguments: --all-features
