@@ -114,6 +114,15 @@ async fn send_as_if_match(
     app.clone().oneshot(req).await.unwrap()
 }
 
+/// Skip when no Postgres is configured, unless `TPT_REQUIRE_BACKENDS` is set, in which case a
+/// missing backend is a failure.
+fn skip_or_fail(reason: &str) {
+    if std::env::var_os("TPT_REQUIRE_BACKENDS").is_some() {
+        panic!("TPT_REQUIRE_BACKENDS is set, so this test must not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
+}
+
 fn sample(id: Id<Widget>, name: &str, now: DateTime<Utc>) -> Value {
     json!({
         "id": id.to_string(),
@@ -128,8 +137,10 @@ fn sample(id: Id<Widget>, name: &str, now: DateTime<Utc>) -> Value {
 #[tokio::test]
 #[ignore = "requires TPT_TEST_POSTGRES_URL"]
 async fn tenant_router_over_postgres_isolates_tenants() {
-    let url = std::env::var("TPT_TEST_POSTGRES_URL")
-        .expect("set TPT_TEST_POSTGRES_URL to run the tenant Postgres API test");
+    let Ok(url) = std::env::var("TPT_TEST_POSTGRES_URL") else {
+        skip_or_fail("TPT_TEST_POSTGRES_URL not set");
+        return;
+    };
     let owner = PgPool::connect(&url).await.expect("connect as owner");
 
     // Owner-side setup: a non-superuser application role and a fresh table with RLS enabled.

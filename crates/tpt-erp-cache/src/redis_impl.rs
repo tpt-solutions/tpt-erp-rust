@@ -54,7 +54,7 @@ impl RedisSessionStore {
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
         let client = redis::Client::open(url).map_err(|e| CacheError::Backend(e.to_string()))?;
         let conn = client
-            .get_multiplexed_tokio_connection()
+            .get_multiplexed_async_connection()
             .await
             .map_err(|e| CacheError::Backend(e.to_string()))?;
         Ok(Self { conn })
@@ -201,7 +201,7 @@ impl RedisReadModelCache {
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
         let client = redis::Client::open(url).map_err(|e| CacheError::Backend(e.to_string()))?;
         let conn = client
-            .get_multiplexed_tokio_connection()
+            .get_multiplexed_async_connection()
             .await
             .map_err(|e| CacheError::Backend(e.to_string()))?;
         Ok(Self { conn })
