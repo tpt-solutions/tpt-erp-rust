@@ -9,6 +9,8 @@
 
 use core::fmt;
 use core::pin::Pin;
+#[cfg(feature = "futures")]
+use core::task::{Context, Poll};
 
 /// Holds a `T` and gives access to it only through `&mut` or pinned `&mut`.
 #[repr(transparent)]
@@ -58,6 +60,27 @@ impl<T: Default> Default for SyncWrapper<T> {
 impl<T> From<T> for SyncWrapper<T> {
     fn from(value: T) -> Self {
         Self::new(value)
+    }
+}
+
+/// With the `futures` feature, a wrapped future is a future. Polling goes through the same
+/// exclusive, pinned access as everything else, so `Sync` still holds.
+#[cfg(feature = "futures")]
+impl<F: core::future::Future> core::future::Future for SyncWrapper<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.get_pin_mut().poll(cx)
+    }
+}
+
+/// With the `futures` feature, a wrapped stream is a stream.
+#[cfg(feature = "futures")]
+impl<S: futures_core::Stream> futures_core::Stream for SyncWrapper<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_pin_mut().poll_next(cx)
     }
 }
 

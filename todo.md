@@ -681,7 +681,14 @@
       as the public roadmap, because README, CONTRIBUTING, architecture.md and the issue template link to it.
 - [~] OIDC/JWKS (RS256/ES256) auth alongside HS256 — DONE for verification: `tpt-erp-tenant::jwks` parses a
       JWKS document and verifies RS256/ES256 with `ring`; the algorithm in the token header selects the verifier.
-      Still open: fetching `jwks_uri`/discovery over HTTP and refreshing keys (no HTTP client in this crate); signed outbound webhooks on bus events (signing and verification with a replay window are DONE in `tpt-erp-tenant::webhook`; delivery over HTTP is still open);
+      DONE 2026-12-03 behind the `http` feature (`tpt-erp-tenant::outbound`, reqwest + rustls with `ring`):
+      `fetch_jwks` and `JwksSource` (fetch over HTTPS, refresh on an interval, keep the last good keys when a
+      refresh fails), and `deliver_webhook` (signed POST, HTTPS only except loopback). Tests cover a real HTTP
+      round trip, a signature that verifies against the sent body, and the non-2xx and refresh-failure paths.
+      Still open: discovery (`.well-known/openid-configuration`) to find `jwks_uri`; the auth middleware still
+      takes a fixed key set, so refreshed keys are not yet used for verification; webhook retries and dead-
+      lettering; `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
+      `cargo deny` still rejects `ring` (Apache-2.0 AND ISC) because Apache-2.0 is not in the license allow list, which was already true at HEAD;
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
       `import_csv`, RFC 4180 parsing, typed cells, validation per row). Not yet: HTTP endpoints for it.
 

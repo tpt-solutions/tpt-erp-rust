@@ -13,6 +13,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 tpt-erp-primitives = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -44,6 +46,10 @@ axum = ["dep:axum", "auth"]
 # Enables a real Postgres connection that executes `SET LOCAL app.tenant_id`
 # per request/transaction so Row-Level Security actually scopes the query.
 sqlx = ["dep:sqlx", "axum"]
+# Outbound HTTP: fetching a JWKS document (with refresh) and delivering signed webhooks.
+# TLS is rustls with the `ring` provider, the same crypto as the `auth` feature, so no
+# aws-lc C toolchain is needed. The provider is installed on first use.
+http = ["auth", "dep:reqwest", "dep:rustls"]
 
 [dev-dependencies]
 axum = { workspace = true }
@@ -52,3 +58,4 @@ tokio = { workspace = true }
 
 [lints]
 workspace = true
+

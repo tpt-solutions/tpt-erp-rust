@@ -49,6 +49,10 @@ pub mod jwks;
 #[cfg(feature = "auth")]
 pub mod webhook;
 
+/// Outbound HTTP: JWKS fetch with refresh, and signed webhook delivery.
+#[cfg(feature = "http")]
+pub mod outbound;
+
 #[cfg(feature = "sqlx")]
 pub mod db;
 

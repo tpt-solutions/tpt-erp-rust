@@ -56,8 +56,12 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   cannot switch an RSA or EC key set into an HMAC check. Tokens are issued with HS256 only.
 - **Asymmetric keys.** RS256 and ES256 verification works from a JWKS document supplied with
   `JwtConfig::with_jwks`.
-- **Open gap.** The framework does not fetch `jwks_uri` or refresh keys over HTTP. Keys are
-  supplied statically. Token revocation is not implemented; the only control is expiry.
+- **HTTP key fetch (feature `http`).** `tpt-erp-tenant::outbound::JwksSource` fetches a JWKS over
+  HTTPS and refreshes it on an interval. If a refresh fails, it keeps serving the last good keys, so
+  an outage does not log users out. The cost: a key removed at the provider stays trusted until the
+  next successful refresh. Plain HTTP is refused except to loopback addresses.
+- **Open gap.** The auth middleware still takes a fixed key set, so refreshed keys are not yet used
+  for verification. Token revocation is not implemented; the only control is expiry.
 
 ### 2. Tenant confusion (cross-tenant access)
 
@@ -134,8 +138,10 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
 - **Mitigation.** `tpt-erp-tenant::webhook` signs each payload with HMAC-SHA256 over the timestamp
   and body. A receiver rejects a timestamp outside the tolerance window, so a captured request
   cannot be replayed later.
-- **Open gap.** Delivery over HTTP is not implemented. The module only builds and checks the
-  signature header. Delivery must be added with the retry and TLS policy the operator requires.
+- **Delivery (feature `http`).** `tpt-erp-tenant::outbound::deliver_webhook` POSTs the body with the
+  signature header over HTTPS, with a 10-second timeout. Plain HTTP is refused except to loopback.
+  A non-2xx answer is an error for the caller to retry. Retries and a dead-letter queue are not
+  built here; the bus's dead-letter table is the place for that.
 
 ### 8. Information leakage
 
@@ -168,10 +174,10 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
 |---|---|---|
 | No rate limiting in the framework | High | Put a gateway in front |
 | Bus not tenant-isolated at the database layer | High if tenants must not see each other's events | `docs/ops.md`, `todo.md` |
-| JWKS keys not fetched or refreshed over HTTP | Medium | `todo.md`, Phase 7 WS1 |
+| Refreshed JWKS keys not yet used by the auth middleware | Medium | `todo.md`, Phase 7 WS1 |
 | No token revocation | Medium | Only expiry is enforced |
 | Unconditional `DELETE` and optional `If-Match` | Medium | `todo.md`, Phase 7 WS1 |
-| Webhook delivery over HTTP not implemented | Low (feature gap) | `todo.md`, Phase 7 WS1 |
+| Webhook retries and dead-lettering not built | Low (feature gap) | `todo.md`, Phase 7 WS1 |
 | No wall-clock limit on plugins | Low (fuel bounds CPU) | Plugin authoring guide |
 | Unaudited MQTT TLS crates (optional feature) | Medium if the feature is enabled | `deny.toml`, `crates/tpt-erp-mqtt` |
 

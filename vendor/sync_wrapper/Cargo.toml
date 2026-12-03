@@ -7,4 +7,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/tpt-solutions/tpt-erp-rust"
 publish = false
 
+[features]
+# Matches upstream sync_wrapper: `Future` and `Stream` for the wrapper. reqwest requires it.
+futures = ["dep:futures-core"]
+
 [dependencies]
+futures-core = { version = "0.3", default-features = false, optional = true }
