@@ -10,7 +10,9 @@
 //! - `tpt seed-demo` — generate sample customers/products/orders for trying the platform.
 //! - `tpt replay [--until <instant>]` — rebuild account balances from the event journal.
 
+mod openapi;
 mod plugin;
+mod plugin_registry;
 mod plugin_test;
 mod replay;
 mod scaffold;
@@ -40,6 +42,8 @@ enum Command {
     Entity(scaffold::EntityCommand),
     /// Rebuild account balances from the event journal, optionally as of an instant (`--until`).
     Replay(replay::ReplayCommand),
+    /// Emit the OpenAPI document (and optionally a TypeScript client) for an entity spec.
+    Openapi(openapi::OpenApiArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -51,5 +55,6 @@ fn main() -> anyhow::Result<()> {
         Command::New(cmd) => scaffold::run_new(cmd),
         Command::Entity(cmd) => scaffold::run_entity(cmd),
         Command::Replay(cmd) => replay::run(cmd),
+        Command::Openapi(cmd) => openapi::run(cmd),
     }
 }

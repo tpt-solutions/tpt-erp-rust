@@ -3,10 +3,11 @@
 //! A plugin is published **signed** by a known publisher, and the host verifies the signature
 //! before any plugin can enter the runtime. Signing uses Ed25519 (via `ed25519-dalek`).
 //!
-//! What the signature covers: the plugin **name**, the **publisher** name, the **version** and
-//! the component **bytes**, length-prefixed under a domain tag. Covering all four means a valid
-//! artifact cannot be renamed, attributed to another publisher, or replayed under an older
-//! version. The registry also refuses to replace a plugin with a version that is not strictly
+//! What the signature covers: the plugin **name**, the **publisher** name, the **version**, the
+//! **capability manifest** (the host imports the plugin asks for) and the component **bytes**,
+//! length-prefixed under a domain tag. Covering all of them means a valid artifact cannot be
+//! renamed, attributed to another publisher, replayed under an older version, or granted a
+//! different set of capabilities than the publisher approved. The registry also refuses to replace a plugin with a version that is not strictly
 //! newer, so a previously signed but vulnerable build cannot be swapped back in.
 //!
 //! Verification uses `verify_strict`, which rejects the malleable and small-order-key edge
@@ -22,8 +23,9 @@ use crate::host::HostContext;
 use crate::runtime::{PluginHandle, PluginRuntime};
 
 /// Domain-separation tag for plugin signatures, so a signature made for another purpose
-/// under the same key cannot be replayed as a plugin signature.
-const SIGNING_DOMAIN: &[u8] = b"tpt-erp plugin signature v1\0";
+/// under the same key cannot be replayed as a plugin signature. Version 2 added the capability
+/// manifest to the signed bytes; v1 signatures are not accepted.
+const SIGNING_DOMAIN: &[u8] = b"tpt-erp plugin signature v2\0";
 
 /// Errors raised by the registry.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -70,17 +72,36 @@ impl PluginPublisher {
     }
 }
 
-/// The exact bytes that are signed: domain tag, then length-prefixed name, publisher and
-/// version, then the component bytes.
-fn signing_message(name: &str, publisher: &str, version: u64, wasm: &[u8]) -> Vec<u8> {
-    let mut msg =
-        Vec::with_capacity(SIGNING_DOMAIN.len() + 24 + name.len() + publisher.len() + wasm.len());
+/// Canonical form of a capability manifest: sorted and de-duplicated, so the same set of
+/// capabilities always signs to the same bytes regardless of the order it was declared in.
+fn canonical_capabilities(capabilities: &[String]) -> Vec<String> {
+    let mut caps: Vec<String> = capabilities.to_vec();
+    caps.sort();
+    caps.dedup();
+    caps
+}
+
+/// The exact bytes that are signed: domain tag, then length-prefixed name, publisher, and
+/// version, then the length-prefixed capability list, then the component bytes.
+fn signing_message(
+    name: &str,
+    publisher: &str,
+    version: u64,
+    capabilities: &[String],
+    wasm: &[u8],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(SIGNING_DOMAIN.len() + 64 + name.len() + wasm.len());
     msg.extend_from_slice(SIGNING_DOMAIN);
     for field in [name.as_bytes(), publisher.as_bytes()] {
         msg.extend_from_slice(&(field.len() as u64).to_be_bytes());
         msg.extend_from_slice(field);
     }
     msg.extend_from_slice(&version.to_be_bytes());
+    msg.extend_from_slice(&(capabilities.len() as u64).to_be_bytes());
+    for cap in capabilities {
+        msg.extend_from_slice(&(cap.len() as u64).to_be_bytes());
+        msg.extend_from_slice(cap.as_bytes());
+    }
     msg.extend_from_slice(wasm);
     msg
 }
@@ -94,6 +115,10 @@ pub struct SignedPlugin {
     pub publisher_name: String,
     /// Monotonic version, starting at 1. Covered by the signature.
     pub version: u64,
+    /// The host capabilities this plugin declares it needs (e.g. `erp.read-balance`), in
+    /// canonical order. Covered by the signature, so an operator can review exactly what a
+    /// signed artifact is allowed to touch before installing it.
+    pub capabilities: Vec<String>,
     /// The raw, compiled component bytes.
     pub wasm: Vec<u8>,
     /// The publisher's public key (carried so a plugin is verifiable in isolation; the registry
@@ -104,7 +129,7 @@ pub struct SignedPlugin {
 }
 
 impl SignedPlugin {
-    /// Sign a plugin on behalf of `publisher_name`, producing a self-describing [`SignedPlugin`].
+    /// Sign a plugin with no declared capabilities.
     pub fn sign(
         name: impl Into<String>,
         publisher_name: impl Into<String>,
@@ -112,13 +137,33 @@ impl SignedPlugin {
         wasm: Vec<u8>,
         key: &SigningKey,
     ) -> Self {
+        Self::sign_with_capabilities(name, publisher_name, version, &[], wasm, key)
+    }
+
+    /// Sign a plugin on behalf of `publisher_name`, declaring the capabilities it needs.
+    pub fn sign_with_capabilities(
+        name: impl Into<String>,
+        publisher_name: impl Into<String>,
+        version: u64,
+        capabilities: &[String],
+        wasm: Vec<u8>,
+        key: &SigningKey,
+    ) -> Self {
         let name = name.into();
         let publisher_name = publisher_name.into();
-        let signature = key.sign(&signing_message(&name, &publisher_name, version, &wasm));
+        let capabilities = canonical_capabilities(capabilities);
+        let signature = key.sign(&signing_message(
+            &name,
+            &publisher_name,
+            version,
+            &capabilities,
+            &wasm,
+        ));
         Self {
             name,
             publisher_name,
             version,
+            capabilities,
             wasm,
             publisher: key.verifying_key(),
             signature,
@@ -127,7 +172,15 @@ impl SignedPlugin {
 
     /// Verify this plugin's signature against its own publisher key, strictly.
     pub fn verify(&self) -> bool {
-        let msg = signing_message(&self.name, &self.publisher_name, self.version, &self.wasm);
+        // The stored manifest order is what was signed, so verification uses it exactly: a
+        // manifest reordered after signing changes the signed bytes and fails the check.
+        let msg = signing_message(
+            &self.name,
+            &self.publisher_name,
+            self.version,
+            &self.capabilities,
+            &self.wasm,
+        );
         self.publisher.verify_strict(&msg, &self.signature).is_ok()
     }
 }
@@ -201,6 +254,16 @@ impl PluginRegistry {
     /// The set of trusted publisher names.
     pub fn publishers(&self) -> Vec<&str> {
         self.publishers.keys().map(|s| s.as_str()).collect()
+    }
+
+    /// The trusted verifying key for `name`, if that publisher is registered.
+    pub fn publisher_key(&self, name: &str) -> Option<VerifyingKey> {
+        self.publishers.get(name).copied()
+    }
+
+    /// Every currently published plugin (one per name).
+    pub fn plugins(&self) -> impl Iterator<Item = &SignedPlugin> {
+        self.plugins.values()
     }
 
     /// Re-verify every stored plugin's signature (e.g. a periodic integrity sweep).
@@ -361,6 +424,50 @@ mod tests {
         let newer = SignedPlugin::sign("svc", "acme", 3, vec![4], &key);
         reg.publish(newer).expect("a newer version is accepted");
         assert_eq!(reg.fetch("svc").unwrap().version, 3);
+    }
+
+    /// The capability manifest is signed: adding, removing or swapping a capability on a valid
+    /// artifact invalidates it, so the reviewed permissions are exactly what gets installed.
+    #[test]
+    fn capability_manifest_is_covered_by_the_signature() {
+        let key = generate_signing_key();
+        let caps = vec!["erp.read-balance".to_string()];
+        let base = SignedPlugin::sign_with_capabilities("p", "acme", 1, &caps, vec![1], &key);
+        assert!(base.verify());
+
+        let mut widened = base.clone();
+        widened.capabilities.push("erp.write-balance".into());
+        assert!(!widened.verify(), "adding a capability must invalidate");
+
+        let mut swapped = base.clone();
+        swapped.capabilities = vec!["erp.write-balance".into()];
+        assert!(!swapped.verify(), "swapping a capability must invalidate");
+    }
+
+    #[test]
+    fn capabilities_are_canonicalised_before_signing() {
+        let key = generate_signing_key();
+        let a = SignedPlugin::sign_with_capabilities(
+            "p",
+            "acme",
+            1,
+            &["b".into(), "a".into(), "a".into()],
+            vec![1],
+            &key,
+        );
+        let b = SignedPlugin::sign_with_capabilities(
+            "p",
+            "acme",
+            1,
+            &["a".into(), "b".into()],
+            vec![1],
+            &key,
+        );
+        assert_eq!(a.capabilities, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            a.signature, b.signature,
+            "order and duplicates do not change the signature"
+        );
     }
 
     #[test]

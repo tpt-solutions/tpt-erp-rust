@@ -29,6 +29,14 @@ pub(crate) enum PluginSubcommand {
     /// Replay recorded cases through an old and a new plugin and report every case whose
     /// outcome changed (restate history under new rules before shipping them).
     Restate(crate::plugin_test::RestateArgs),
+    /// Generate an Ed25519 publisher key pair for signing plugins.
+    Keygen(crate::plugin_registry::KeygenArgs),
+    /// Trust (or revoke) a publisher's public key in a registry file.
+    Trust(crate::plugin_registry::TrustArgs),
+    /// Sign a compiled plugin and publish it, with its capability manifest, to a registry file.
+    Publish(crate::plugin_registry::PublishArgs),
+    /// Verify a published plugin against the registry and write its bytes out.
+    Install(crate::plugin_registry::InstallArgs),
 }
 
 #[derive(Args)]
@@ -85,6 +93,10 @@ pub(crate) fn run(cmd: PluginCommand) -> anyhow::Result<()> {
         PluginSubcommand::Run(args) => run_plugin(args),
         PluginSubcommand::Test(args) => crate::plugin_test::run(args),
         PluginSubcommand::Restate(args) => crate::plugin_test::restate(args),
+        PluginSubcommand::Keygen(args) => crate::plugin_registry::keygen(args),
+        PluginSubcommand::Trust(args) => crate::plugin_registry::trust(args),
+        PluginSubcommand::Publish(args) => crate::plugin_registry::publish(args),
+        PluginSubcommand::Install(args) => crate::plugin_registry::install(args),
     }
 }
 

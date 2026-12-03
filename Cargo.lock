@@ -4158,13 +4158,16 @@ name = "tpt-erp-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chrono",
  "clap",
+ "ed25519-dalek",
  "serde",
  "serde_json",
  "sqlx",
  "tempfile",
  "tokio",
+ "tpt-erp-entity",
  "tpt-erp-ledger",
  "tpt-erp-primitives",
  "tpt-erp-tenant",
