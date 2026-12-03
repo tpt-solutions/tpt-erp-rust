@@ -680,8 +680,8 @@
 - [x] Moved `spec.txt` to `docs/internal/spec.txt` (no references). Decision: `todo.md` STAYS at the root
       as the public roadmap, because README, CONTRIBUTING, architecture.md and the issue template link to it.
 - [~] OIDC/JWKS (RS256/ES256) auth alongside HS256 — DONE for verification: `tpt-erp-tenant::jwks` parses a
-      JWKS document and verifies RS256/ES256 with `ring`; the algorithm in the token header selects the verifier.
-      DONE 2026-12-03 behind the `http` feature (`tpt-erp-tenant::outbound`, reqwest + rustls with `ring`):
+      JWKS document and verifies RS256/ES256 with RustCrypto (`rsa`, `p256`); the algorithm in the token header selects the verifier.
+      DONE 2026-12-03 behind the `http` feature (`tpt-erp-tenant::outbound`, reqwest + rustls with `rustls-rustcrypto`):
       `fetch_jwks` and `JwksSource` (fetch over HTTPS, refresh on an interval, keep the last good keys when a
       refresh fails), and `deliver_webhook` (signed POST, HTTPS only except loopback). Tests cover a real HTTP
       round trip, a signature that verifies against the sent body, and the non-2xx and refresh-failure paths.
@@ -689,7 +689,7 @@
       Still open: discovery (`.well-known/openid-configuration`) to find `jwks_uri`; the axum `auth_middleware`
       still takes a fixed key set, so `erp-server` does not use refreshed keys yet; webhook retries and dead-
       lettering; `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
-      `cargo deny` still rejects `ring` (Apache-2.0 AND ISC) because Apache-2.0 is not in the license allow list, which was already true at HEAD;
+      `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; no test does a real TLS handshake yet;
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
       `import_csv`, RFC 4180 parsing, typed cells, validation per row). Not yet: HTTP endpoints for it.
 

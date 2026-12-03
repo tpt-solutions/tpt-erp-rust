@@ -1,19 +1,25 @@
 //! Public-key verification for RS256 and ES256 tokens, from a JWKS document (RFC 7517).
 //!
 //! Keys come from a JWKS JSON document, such as the one an OIDC provider publishes at its
-//! `jwks_uri`. This module parses that document and verifies signatures with `ring`. It does
+//! `jwks_uri`. This module parses that document and verifies signatures with RustCrypto (`rsa` and `p256`, both MIT OR Apache-2.0). It does
 //! not fetch the document: the operator fetches it and loads the set, so this crate carries
 //! no HTTP client.
 //!
 //! Only keys that can verify a signature are kept: RSA keys (for RS256) and P-256 EC keys (for
 //! ES256). Other key types, `use: "enc"` keys, and entries with malformed members are skipped.
 
-use ring::signature::{self, UnparsedPublicKey};
+use p256::ecdsa::{Signature as EcdsaSignature, VerifyingKey as EcdsaVerifyingKey};
+use rsa::PublicKey as RsaPublicKey;
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
+use rsa::signature::Verifier;
+use rsa::traits::PublicKeyParts;
 use serde_json::Value;
+use sha2::Sha256;
 
 use crate::auth::{JwtAuthError, b64url_decode};
 
-/// Key material in the form `ring` verifies against.
+/// Key material: the DER or SEC1 encoding the verifiers below parse.
 #[derive(Clone, PartialEq, Eq)]
 enum KeyMaterial {
     /// PKCS#1 `RSAPublicKey` DER (`SEQUENCE { n, e }`), used with RSASSA-PKCS1-v1_5 SHA-256.
@@ -65,25 +71,50 @@ impl JwkSet {
             {
                 continue;
             }
-            let (algorithm, bytes): (&'static dyn signature::VerificationAlgorithm, &[u8]) =
-                match (alg, material) {
-                    ("RS256", KeyMaterial::Rs256(der)) => {
-                        (&signature::RSA_PKCS1_2048_8192_SHA256, der)
-                    }
-                    ("ES256", KeyMaterial::Es256(point)) => {
-                        (&signature::ECDSA_P256_SHA256_FIXED, point)
-                    }
-                    _ => continue,
-                };
-            if UnparsedPublicKey::new(algorithm, bytes)
-                .verify(signing_input.as_bytes(), signature)
-                .is_ok()
-            {
+            let verified = match (alg, material) {
+                ("RS256", KeyMaterial::Rs256(der)) => {
+                    verify_rs256(der, signing_input.as_bytes(), signature)
+                }
+                ("ES256", KeyMaterial::Es256(point)) => {
+                    verify_es256(point, signing_input.as_bytes(), signature)
+                }
+                _ => continue,
+            };
+            if verified {
                 return Ok(());
             }
         }
         Err(JwtAuthError::InvalidSignature)
     }
+}
+
+/// RS256: RSASSA-PKCS1-v1_5 with SHA-256, for an RSA key of 2048 to 8192 bits (the range the
+/// RS256 profile allows).
+fn verify_rs256(der: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let Ok(key) = RsaPublicKey::from_pkcs1_der(der) else {
+        return false;
+    };
+    let bits = key.size() * 8;
+    if !(2048..=8192).contains(&bits) {
+        return false;
+    }
+    let Ok(signature) = RsaSignature::try_from(signature) else {
+        return false;
+    };
+    RsaVerifyingKey::<Sha256>::new(key)
+        .verify(message, &signature)
+        .is_ok()
+}
+
+/// ES256: ECDSA over P-256 with SHA-256. The signature is the fixed-width `r || s` form JWS uses.
+fn verify_es256(point: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let Ok(key) = EcdsaVerifyingKey::from_sec1_bytes(point) else {
+        return false;
+    };
+    let Ok(signature) = EcdsaSignature::from_slice(signature) else {
+        return false;
+    };
+    key.verify(message, &signature).is_ok()
 }
 
 /// Convert one JWKS entry into verification material, or `None` if it is not usable.
@@ -183,10 +214,11 @@ mod tests {
     use super::*;
     use crate::auth::JwtConfig;
     use base64::Engine;
-    use ring::rand::SystemRandom;
-    use ring::signature::{
-        ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, RSA_PKCS1_SHA256, RsaKeyPair,
-    };
+    use p256::ecdsa::SigningKey as EcdsaSigningKey;
+    use rsa::PrivateKey as RsaPrivateKey;
+    use rsa::pkcs1v15::SigningKey as RsaSigningKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -229,6 +261,11 @@ mod tests {
         json!({ "sub": "u1", "tenant": "acme", "roles": ["admin"], "exp": exp_in(600) })
     }
 
+    /// A fixed P-256 key for tests. The scalar is small and non-zero, so it is a valid key.
+    fn ec_test_key() -> EcdsaSigningKey {
+        EcdsaSigningKey::from_slice(&[7u8; 32]).unwrap()
+    }
+
     fn pem_to_der(pem: &str) -> Vec<u8> {
         let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
         base64::engine::general_purpose::STANDARD
@@ -238,11 +275,12 @@ mod tests {
 
     #[test]
     fn es256_token_verifies_with_its_kid() {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-        let public = pair.public_key().as_ref().to_vec();
+        let pair = ec_test_key();
+        let public = pair
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
         let jwks = json!({ "keys": [{
             "kty": "EC", "crv": "P-256", "kid": "ec-1", "alg": "ES256",
             "x": b64(&public[1..33]), "y": b64(&public[33..65]),
@@ -250,7 +288,10 @@ mod tests {
         .to_string();
         let config = JwtConfig::default().with_jwks(JwkSet::from_json(&jwks).unwrap());
 
-        let sign = |msg: &[u8]| pair.sign(&rng, msg).unwrap().as_ref().to_vec();
+        let sign = |msg: &[u8]| {
+            let signature: EcdsaSignature = pair.sign(msg);
+            signature.to_bytes().to_vec()
+        };
         let good = token("ES256", Some("ec-1"), &claims(), sign);
         let verified = config.verify(&good).expect("valid ES256 token");
         assert_eq!(verified.subject, "u1");
@@ -279,12 +320,11 @@ mod tests {
 
     #[test]
     fn rs256_token_verifies_against_the_fixture_jwks() {
-        let rng = SystemRandom::new();
-        let rsa = RsaKeyPair::from_pkcs8(&pem_to_der(RS256_KEY_PEM)).unwrap();
+        let key = RsaPrivateKey::from_pkcs8_der(&pem_to_der(RS256_KEY_PEM)).unwrap();
+        let signer = RsaSigningKey::<Sha256>::new(key);
         let sign = |msg: &[u8]| {
-            let mut sig = vec![0u8; rsa.public().modulus_len()];
-            rsa.sign(&RSA_PKCS1_SHA256, &rng, msg, &mut sig).unwrap();
-            sig
+            let signature: RsaSignature = signer.sign(msg);
+            signature.to_vec()
         };
         let config = JwtConfig::default().with_jwks(JwkSet::from_json(RS256_JWKS).unwrap());
 
@@ -308,11 +348,12 @@ mod tests {
     #[test]
     fn algorithm_must_match_the_key_type() {
         // An ES256-only set must not verify an RS256 token, even with a matching kid.
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-        let public = pair.public_key().as_ref().to_vec();
+        let pair = ec_test_key();
+        let public = pair
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec();
         let jwks = json!({ "keys": [{
             "kty": "EC", "crv": "P-256", "kid": "ec-1",
             "x": b64(&public[1..33]), "y": b64(&public[33..65]),

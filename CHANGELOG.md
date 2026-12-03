@@ -36,7 +36,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 - `scripts/docs-as-tests.sh` and a `docs` CI job: dry-run every Makefile target, run the quickstart, and
   run the README API flow against a live server.
 - Documentation: plugin-author guide, threat model, migration guide, and Mermaid diagrams in the mdBook site.
-- `tpt-erp-tenant` feature `http`: `outbound::fetch_jwks`, `JwksSource` (JWKS over HTTPS with refresh and stale-on-error), and `deliver_webhook` (signed POST, HTTPS only except loopback). Built on reqwest and rustls with the `ring` provider.
+- `tpt-erp-tenant` feature `http`: `outbound::fetch_jwks`, `JwksSource` (JWKS over HTTPS with refresh and stale-on-error), and `deliver_webhook` (signed POST, HTTPS only except loopback). Built on reqwest and rustls with the pure-Rust `rustls-rustcrypto` provider.
 - `tpt-erp-observability` crate: structured `tracing` subscriber driven by `RUST_LOG`
   and a Prometheus `/metrics` endpoint, wired into the reference server.
 - WASM plugin runtime now caps module size before compilation (`max_module_bytes`),

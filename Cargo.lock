@@ -2464,7 +2464,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
  "elliptic-curve",
+ "once_cell",
  "primefield",
+ "serdect",
  "wnaf",
 ]
 
@@ -2966,7 +2968,6 @@ checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -4289,9 +4290,11 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "hmac",
+ "p256",
  "reqwest",
- "ring",
+ "rsa",
  "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
  "sha2",

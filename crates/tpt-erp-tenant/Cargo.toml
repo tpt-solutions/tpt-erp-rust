@@ -14,7 +14,8 @@ rust-version.workspace = true
 
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+rustls-rustcrypto = { version = "0.1.0-pre.0", optional = true }
 tpt-erp-primitives = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,7 +30,8 @@ hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 # RS256 / ES256 verification against a JWKS document (see `jwks`).
-ring = { version = "0.17", optional = true }
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15", "std"], optional = true }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"], optional = true }
 
 # Optional web integration: Axum extractor + resolver middleware.
 axum = { workspace = true, optional = true }
@@ -40,16 +42,16 @@ sqlx = { workspace = true, optional = true }
 [features]
 # Real JWT verification (HS256) for issuing/verifying bearer tokens. Verification
 # is independent of the web layer; the Axum middleware lives behind `axum`.
-auth = ["dep:tpt-erp-entity", "dep:hmac", "dep:sha2", "dep:chrono", "dep:ring"]
+auth = ["dep:tpt-erp-entity", "dep:hmac", "dep:sha2", "dep:chrono", "dep:rsa", "dep:p256"]
 # Enables `TenantContext` Axum extractor + resolver layer + auth middleware.
 axum = ["dep:axum", "auth"]
 # Enables a real Postgres connection that executes `SET LOCAL app.tenant_id`
 # per request/transaction so Row-Level Security actually scopes the query.
 sqlx = ["dep:sqlx", "axum"]
 # Outbound HTTP: fetching a JWKS document (with refresh) and delivering signed webhooks.
-# TLS is rustls with the `ring` provider, the same crypto as the `auth` feature, so no
-# aws-lc C toolchain is needed. The provider is installed on first use.
-http = ["auth", "dep:reqwest", "dep:rustls"]
+# TLS is rustls with the pure-Rust `rustls-rustcrypto` provider (MIT OR Apache-2.0, no C build).
+# That crate is a pre-release, so review it before relying on it in production.
+http = ["auth", "dep:reqwest", "dep:rustls", "dep:rustls-rustcrypto"]
 
 [dev-dependencies]
 axum = { workspace = true }

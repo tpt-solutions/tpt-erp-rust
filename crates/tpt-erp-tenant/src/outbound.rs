@@ -1,6 +1,6 @@
 //! Outbound HTTP: fetching a JWKS document with refresh, and delivering signed webhooks.
 //!
-//! Behind the `http` feature. TLS is rustls with the `ring` provider. Both paths refuse plain
+//! Behind the `http` feature. TLS is rustls with the pure-Rust `rustls-rustcrypto` provider. Both paths refuse plain
 //! `http://` unless the host is a loopback address, which exists for local development and tests.
 //! Anything that leaves the machine must use HTTPS.
 
@@ -41,12 +41,12 @@ pub enum OutboundError {
     Token(#[from] crate::auth::JwtAuthError),
 }
 
-/// Install rustls's `ring` provider as the process default, once. If another provider is
+/// Install rustls's pure-Rust `rustls-rustcrypto` provider as the process default, once. If another provider is
 /// already installed, the existing one is kept.
 fn ensure_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls_rustcrypto::provider().install_default();
     });
 }
 
@@ -250,8 +250,10 @@ mod tests {
     /// Sign `header.payload` with the fixture RSA key, as a provider would.
     fn rs256_token(subject: &str) -> String {
         use base64::Engine;
-        use ring::rand::SystemRandom;
-        use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+        use rsa::pkcs1v15::{Signature as RsaSignature, SigningKey};
+        use rsa::pkcs8::DecodePrivateKey;
+        use rsa::signature::{SignatureEncoding, Signer};
+        use sha2::Sha256;
         const KEY_PEM: &str = include_str!("../tests/fixtures/rs256-test-key.pem");
         let body: String = KEY_PEM
             .lines()
@@ -260,7 +262,7 @@ mod tests {
         let der = base64::engine::general_purpose::STANDARD
             .decode(body)
             .unwrap();
-        let rsa = RsaKeyPair::from_pkcs8(&der).unwrap();
+        let signer = SigningKey::<Sha256>::new(rsa::PrivateKey::from_pkcs8_der(&der).unwrap());
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let exp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -274,15 +276,8 @@ mod tests {
                 .as_bytes(),
         );
         let input = format!("{header}.{payload}");
-        let mut sig = vec![0u8; rsa.public().modulus_len()];
-        rsa.sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            input.as_bytes(),
-            &mut sig,
-        )
-        .unwrap();
-        format!("{input}.{}", b64(&sig))
+        let signature: RsaSignature = signer.sign(input.as_bytes());
+        format!("{input}.{}", b64(&signature.to_vec()))
     }
 
     #[tokio::test]
