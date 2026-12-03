@@ -60,8 +60,10 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   HTTPS and refreshes it on an interval. If a refresh fails, it keeps serving the last good keys, so
   an outage does not log users out. The cost: a key removed at the provider stays trusted until the
   next successful refresh. Plain HTTP is refused except to loopback addresses.
-- **Open gap.** The auth middleware still takes a fixed key set, so refreshed keys are not yet used
-  for verification. Token revocation is not implemented; the only control is expiry.
+- **Refreshed keys in verification.** `outbound::verify_with_source` verifies a token against the
+  source's current keys, so a rotated key is accepted after the next refresh. The axum
+  `auth_middleware` (used by `erp-server`) still takes a fixed key set, so it does not yet use this
+  path. Token revocation is not implemented; the only control is expiry.
 
 ### 2. Tenant confusion (cross-tenant access)
 
