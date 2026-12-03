@@ -1,0 +1,61 @@
+name: release-plz
+
+# Keeps releases automatic and reviewable:
+#   1. Every push to the default branch: open or update a "release PR" with version bumps
+#      (from conventional commits) and a semver check of the public API.
+#   2. Merging that PR: publish the changed crates to crates.io and create the git tag. The
+#      tag then drives .github/workflows/release.yml (binaries, container image, SBOM).
+#
+# Requires the `CARGO_REGISTRY_TOKEN` secret. `GITHUB_TOKEN` is supplied by Actions.
+# Crates marked `publish = false` are skipped.
+
+on:
+  push:
+    branches: [master, main]
+
+concurrency:
+  group: release-plz-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-pr:
+    name: open or update release PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Open or update the release PR
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release:
+    name: publish crates and tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish changed crates and create tags
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

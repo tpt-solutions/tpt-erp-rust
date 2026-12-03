@@ -57,7 +57,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
-      - name: Docs build
+      - name: Docs build (warnings are errors)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps
 
   # Build the `tpt` CLI for each platform and package it with a SHA-256 checksum.

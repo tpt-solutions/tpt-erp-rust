@@ -1,0 +1,9 @@
+# release-plz: opens a release PR with version bumps from conventional commits, and publishes
+# to crates.io once that PR is merged. See .github/workflows/release-plz.yml.
+
+[workspace]
+# Compare each publishable crate's public API against its last crates.io release and refuse to
+# bump the version too little. Takes effect once a crate has a published baseline.
+semver_check = true
+# CHANGELOG.md is maintained by hand at the repository root, so release-plz does not rewrite it.
+changelog_update = false

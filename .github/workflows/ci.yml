@@ -45,6 +45,13 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
+      # Rustdoc warnings (broken intra-doc links, bad code blocks) fail the build. RUSTFLAGS does not
+      # reach rustdoc, so this needs RUSTDOCFLAGS.
+      - name: Docs build (warnings are errors)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
   # Benchmark / load / stress tests are marked `#[ignore]` so they don't slow the
   # default run. This job continuously verifies the "zero oversell", "thousands of
   # msgs/sec", "4,000-part BOM", and offline-sync claims actually hold.
@@ -290,3 +297,50 @@ jobs:
         with:
           command: check
           arguments: --all-features
+
+  # Line coverage, reported as an artifact. Report-only for now: no threshold gate until a
+  # baseline is agreed, so the number is visible without blocking unrelated changes.
+  coverage:
+    name: coverage (llvm-cov, report only)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "sccache"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Measure coverage
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+
+      - name: Summarise coverage
+        run: cargo llvm-cov report --summary-only
+
+      - name: Upload lcov report
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov
+          path: lcov.info
+
+  # Detects accidental breaking API changes in published crates. Runs on pull requests only.
+  # Non-blocking until the first crates.io release gives it a baseline to compare against:
+  # before then every crate is "new", so there is nothing to diff.
+  semver-checks:
+    name: semver checks (informational)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check for breaking API changes
+        uses: obi1kenobi/cargo-semver-checks-action@v2
