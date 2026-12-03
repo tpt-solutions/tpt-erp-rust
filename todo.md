@@ -630,8 +630,9 @@
       the full `docker build --build-arg BIN=server` now succeeds. The first attempt failed because the
       builder stage never copied `vendor/`, which the `sync_wrapper` patch needs; fixed. The container starts,
       `/health` returns 200, unauthenticated `/balances` returns 401, and it runs as the non-root `tpt` user.
-      **Still open:** the image is 131 MB, which misses the "< 20 MB" target in Phase 1 (the runtime is
-      `debian:trixie-slim`; a static musl build on `scratch` or distroless would be the route).
+      Image size (2026-12-03): the runtime is now `scratch` with a static musl binary, and the image is
+      5.91 MB, under the "< 20 MB" target. It runs as UID 10001, and `/health` and the 401 check pass.
+      Previous Debian runtime: 131 MB.
 - [x] (verify) `tpt-erp-cache` `redis` feature: compiles (per-call connection clone). `touch` slides by the
       original TTL window in both backends. Sub-second TTLs round up to 1 s. Keys escape `%`, `:` and `*`.
       Verified against a real Redis 7 (`tests/redis_backend.rs`, 4/4 passing).
