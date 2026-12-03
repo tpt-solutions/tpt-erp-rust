@@ -670,13 +670,19 @@
 - [x] OpenAPI emission from `TptApi` (`/openapi.json` + `/docs`), then generated TypeScript client — routes
       served by the derive (`<path>/openapi.json`, `<path>/docs`); `tpt_erp_entity::openapi::typescript_client`
       generates the client. Tests cover the document, the route (no shadowing of `/{id}`), and the client output.
-      Not yet: a `tpt openapi` CLI command, and a compile check of the generated TypeScript.
+      `tpt openapi <spec.json> [--out openapi.json] [--ts client.mts]` emits the document and client from an entity
+      spec. The generated TypeScript loads under Node's type-stripping (a parse check). It is not type-checked, because
+      no `tsc` is installed on the build machine.
 - [x] mdBook site: Mermaid diagrams, plugin-author guide (WIT/fuel), threat model, migration
       guide; auto-publish via CI. Done: `docs/plugin-authoring.md`, `docs/threat-model.md`,
       `docs/migration.md`, Mermaid via `mdbook-mermaid` (`book.toml`, `docs.yml` installs it), and
       `docs/internal/` is kept out of the published site.
-- [ ] Release automation: release-plz + cargo-semver-checks, cargo-llvm-cov, `cargo doc -D warnings`,
-      issue/PR templates, `SECURITY.md`; consolidate duplicate deny configs
+- [x] Release automation: release-plz (`.github/workflows/release-plz.yml` + `release-plz.toml`: release PR,
+      then publish and tag), cargo-semver-checks (PR-only, non-blocking until the first crates.io release gives it a
+      baseline), cargo-llvm-cov (lcov artifact, report-only, no threshold yet), `RUSTDOCFLAGS=-D warnings` docs build in CI
+      and release, PR template (`.github/PULL_REQUEST_TEMPLATE.md`; issue templates and `SECURITY.md` already existed),
+      and the dead duplicate `.github/deny.toml` removed (the root `deny.toml` is the one `cargo deny` enforces).
+      Not run here: release-plz and semver-checks need GitHub and crates.io, so they are checked by reading only
 - [x] Moved `spec.txt` to `docs/internal/spec.txt` (no references). Decision: `todo.md` STAYS at the root
       as the public roadmap, because README, CONTRIBUTING, architecture.md and the issue template link to it.
 - [~] OIDC/JWKS (RS256/ES256) auth alongside HS256 — DONE for verification: `tpt-erp-tenant::jwks` parses a
@@ -686,9 +692,10 @@
       refresh fails), and `deliver_webhook` (signed POST, HTTPS only except loopback). Tests cover a real HTTP
       round trip, a signature that verifies against the sent body, and the non-2xx and refresh-failure paths.
       `verify_with_source` verifies a token against the refreshed key set (tested end to end with an RS256 token).
-      Still open: discovery (`.well-known/openid-configuration`) to find `jwks_uri`; the axum `auth_middleware`
-      still takes a fixed key set, so `erp-server` does not use refreshed keys yet; webhook retries and dead-
-      lettering; `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
+      Done since: OIDC discovery (`discover_jwks_uri`, `JwksSource::from_issuer`; the document must name the
+      configured issuer), `refreshed_auth_middleware` (RS256/ES256 against the refreshed keys, HS256 still via the
+      secret), and `erp-server` enables it with `TPT_OIDC_ISSUER` and refuses to start if discovery fails. Still open:
+      webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; memory-only, so durability is still open); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
       `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; no test does a real TLS handshake yet;
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
       `import_csv`, RFC 4180 parsing, typed cells, validation per row). Not yet: HTTP endpoints for it.
@@ -730,7 +737,10 @@
       recorded cases through both plugins and reports each case whose output or failure changed.
 - [x] Per-tenant fuel metering → ledger events → usage reports, quotas, invoice lines — removed (not a goal:
       this ERP is self-hosted by one customer, not resold). Fuel stays as a per-call readout (`last_fuel_used`).
-- [ ] Signed plugin registry CLI: `tpt plugin publish|install` with capability manifests
+- [x] Signed plugin registry CLI: `tpt plugin keygen|trust|publish|install` over a `registry.json` file. The
+      capability manifest is part of the signed bytes (domain tag v2), so the reviewed permissions are what gets
+      installed. Every load re-verifies through `PluginRegistry::publish`, so a hand-edited file is refused. Caveat:
+      a local file, not a remote registry or marketplace; there is no network publish or fetch
 - [x] `tpt plugin test`: run plugins against recorded event fixtures with fuel assertions — `tpt plugin test
       <wasm> <fixtures.json>` checks each case's output (compared as JSON), expected errors, and a per-case fuel
       budget. Verified against `examples/plugins/pricing` (fixture at `examples/plugins/pricing/fixtures.json`),
