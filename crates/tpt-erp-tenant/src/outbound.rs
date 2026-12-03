@@ -4,7 +4,7 @@
 //! `http://` unless the host is a loopback address, which exists for local development and tests.
 //! Anything that leaves the machine must use HTTPS.
 
-use std::sync::{Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -33,6 +33,9 @@ pub enum OutboundError {
     /// The endpoint answered, but the document is not a usable JWKS.
     #[error("invalid JWKS document: {0}")]
     Jwks(String),
+    /// The issuer's discovery document is missing, malformed, or names a different issuer.
+    #[error("invalid OpenID discovery document: {0}")]
+    Discovery(String),
     /// The webhook could not be signed.
     #[error("could not sign the webhook: {0}")]
     Signing(String),
@@ -85,6 +88,43 @@ pub async fn fetch_jwks(url: &str) -> Result<JwkSet, OutboundError> {
     JwkSet::from_json(&body).map_err(|e| OutboundError::Jwks(e.to_string()))
 }
 
+/// Find the JWKS URL for `issuer` through its OpenID Connect discovery document
+/// (`<issuer>/.well-known/openid-configuration`).
+///
+/// The document must name the same `issuer` it was asked for. That exact match is what OIDC requires, and
+/// it stops a document served from one place from pointing keys at another provider. The `jwks_uri` it
+/// returns goes through the same HTTPS rule as any other outbound URL.
+pub async fn discover_jwks_uri(issuer: &str) -> Result<String, OutboundError> {
+    let base = issuer.trim_end_matches('/');
+    let url = check_url(&format!("{base}/.well-known/openid-configuration"))?;
+    let response = client()?
+        .get(url)
+        .header(ACCEPT, "application/json")
+        .send()
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(OutboundError::Status(status.as_u16()));
+    }
+    let body = response.text().await?;
+    let document: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| OutboundError::Discovery(e.to_string()))?;
+
+    let claimed = document["issuer"]
+        .as_str()
+        .ok_or_else(|| OutboundError::Discovery("missing `issuer`".into()))?;
+    if claimed.trim_end_matches('/') != base {
+        return Err(OutboundError::Discovery(format!(
+            "document names issuer {claimed}, expected {base}"
+        )));
+    }
+    let jwks_uri = document["jwks_uri"]
+        .as_str()
+        .ok_or_else(|| OutboundError::Discovery("missing `jwks_uri`".into()))?;
+    check_url(jwks_uri)?;
+    Ok(jwks_uri.to_string())
+}
+
 /// Verify a bearer token using the keys that `source` currently holds. `config` supplies the
 /// secret and the issuer, audience and claim rules, exactly as [`crate::auth::JwtConfig::verify`]
 /// does. Only the key set is replaced with the source's current one, so a rotated key is accepted
@@ -122,6 +162,13 @@ impl JwksSource {
         }
     }
 
+    /// A source whose JWKS URL is found through the issuer's discovery document, then refreshed
+    /// like [`JwksSource::new`].
+    pub async fn from_issuer(issuer: &str, refresh_after: Duration) -> Result<Self, OutboundError> {
+        let url = discover_jwks_uri(issuer).await?;
+        Ok(Self::new(url, refresh_after))
+    }
+
     /// The current key set, refreshed if it is stale.
     pub async fn keys(&self) -> Result<JwkSet, OutboundError> {
         if let Some((at, keys)) = read(&self.cached).as_ref()
@@ -150,6 +197,171 @@ fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 
 fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Shared state for [`refreshed_auth_middleware`]: the HS256 secret and claim rules, plus a
+/// refreshing key source for RS256/ES256 tokens.
+#[cfg(feature = "axum")]
+pub struct KeyedAuth {
+    /// Secret, issuer/audience rules and clock settings. Its own `jwks` field is ignored: the
+    /// keys come from `keys` on every request.
+    pub config: crate::auth::JwtConfig,
+    /// Where the asymmetric keys come from; refreshed on its interval.
+    pub keys: JwksSource,
+}
+
+/// Like [`crate::auth::auth_middleware`], but asymmetric tokens are verified against the
+/// refreshed key set in `state.keys`. A key rotated at the provider is accepted after the next
+/// refresh. A key removed there is rejected after the next refresh too, unless the provider is
+/// unreachable, in which case the last good set is kept (see [`JwksSource`]).
+#[cfg(feature = "axum")]
+pub async fn refreshed_auth_middleware(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<KeyedAuth>>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let Some(token) = crate::auth::middleware::bearer_token(req.headers()) else {
+        return (StatusCode::UNAUTHORIZED, "missing bearer token").into_response();
+    };
+    match verify_with_source(&state.config, &state.keys, &token).await {
+        Ok(claims) => {
+            req.extensions_mut().insert(claims.to_principal());
+            req.extensions_mut().insert(claims.to_tenant_context());
+            next.run(req).await
+        }
+        // The message is deliberately generic: the reason a token failed is not a client's business.
+        Err(_) => (StatusCode::UNAUTHORIZED, "invalid token").into_response(),
+    }
+}
+
+/// How [`deliver_webhook_with_retry`] spaces its attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Total attempts, including the first. Values below 1 are treated as 1.
+    pub max_attempts: u32,
+    /// Wait after the first failure. Each later wait doubles, up to `max_delay`.
+    pub base_delay: Duration,
+    /// Upper bound on any single wait.
+    pub max_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(30),
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// The wait that follows the `failed`-th failed attempt (1-based).
+    fn delay_after(&self, failed: u32) -> Duration {
+        let factor = 2u32.saturating_pow(failed.saturating_sub(1));
+        self.base_delay.saturating_mul(factor).min(self.max_delay)
+    }
+}
+
+/// A webhook that was not delivered after all its attempts, kept so an operator can inspect or
+/// replay it. The body is stored as sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadLetter {
+    /// Destination the webhook was posted to.
+    pub url: String,
+    /// The exact body that was sent.
+    pub body: Vec<u8>,
+    /// How many attempts were made.
+    pub attempts: u32,
+    /// Why the final attempt failed.
+    pub reason: String,
+}
+
+/// In-process store of undelivered webhooks. It is memory-only: a restart loses its contents, so
+/// a deployment that needs durability must persist what [`DeadLetterQueue::snapshot`] returns.
+#[derive(Debug, Default)]
+pub struct DeadLetterQueue {
+    letters: Mutex<Vec<DeadLetter>>,
+}
+
+impl DeadLetterQueue {
+    /// An empty queue.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record an undelivered webhook.
+    pub fn push(&self, letter: DeadLetter) {
+        lock(&self.letters).push(letter);
+    }
+
+    /// A copy of everything currently held, oldest first.
+    pub fn snapshot(&self) -> Vec<DeadLetter> {
+        lock(&self.letters).clone()
+    }
+
+    /// Number of undelivered webhooks held.
+    pub fn len(&self) -> usize {
+        lock(&self.letters).len()
+    }
+
+    /// `true` when nothing is held.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A failure is worth retrying when it may clear on its own: a transport error, a 5xx, or a 429.
+/// A 4xx means the request itself is wrong, and an insecure URL never becomes secure, so neither
+/// is retried.
+fn is_retryable(error: &OutboundError) -> bool {
+    match error {
+        OutboundError::Request(_) => true,
+        OutboundError::Status(code) => *code == 429 || *code >= 500,
+        _ => false,
+    }
+}
+
+/// Deliver a signed webhook, retrying transient failures with exponential backoff. Each attempt is
+/// signed afresh, so the receiver's timestamp tolerance applies to every attempt.
+///
+/// When the webhook is still undelivered after the last attempt, it is recorded in
+/// `dead_letters` and the last error is returned.
+pub async fn deliver_webhook_with_retry(
+    url: &str,
+    secret: &[u8],
+    body: &[u8],
+    policy: &RetryPolicy,
+    dead_letters: &DeadLetterQueue,
+) -> Result<u16, OutboundError> {
+    let max_attempts = policy.max_attempts.max(1);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match deliver_webhook(url, secret, body).await {
+            Ok(status) => return Ok(status),
+            Err(error) => {
+                if is_retryable(&error) && attempt < max_attempts {
+                    tokio::time::sleep(policy.delay_after(attempt)).await;
+                    continue;
+                }
+                dead_letters.push(DeadLetter {
+                    url: url.to_string(),
+                    body: body.to_vec(),
+                    attempts: attempt,
+                    reason: error.to_string(),
+                });
+                return Err(error);
+            }
+        }
+    }
 }
 
 /// Deliver one signed webhook: POST `body` to `url` with the signature header. A 2xx answer
@@ -192,38 +404,287 @@ mod tests {
     fn serve_once(response: String) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let rx = serve_sequence(listener, vec![response]);
+        (format!("http://{addr}"), rx)
+    }
+
+    /// Answer one connection per entry in `responses`, in order, on an already-bound listener.
+    fn serve_sequence(listener: TcpListener, responses: Vec<String>) -> mpsc::Receiver<String> {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            // Read until the headers end, then the declared body length.
-            loop {
-                let n = stream.read(&mut chunk).unwrap();
-                buf.extend_from_slice(&chunk[..n]);
-                let text = String::from_utf8_lossy(&buf).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let declared = text
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(str::to_owned)
-                        })
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    if buf.len() >= end + 4 + declared {
-                        break;
-                    }
-                }
-                if n == 0 {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let _ = tx.send(request);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        rx
+    }
+
+    fn http_200(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Read one HTTP request (headers, then the declared body) and return it as text.
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        // Read until the headers end, then the declared body length.
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let declared = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(str::to_owned)
+                    })
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + declared {
                     break;
                 }
             }
-            let _ = tx.send(String::from_utf8_lossy(&buf).to_string());
-            stream.write_all(response.as_bytes()).unwrap();
+            if n == 0 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    /// Bind first so the discovery document can name the server's own address as its issuer.
+    fn bind_with_base() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        (listener, base)
+    }
+
+    #[cfg(feature = "axum")]
+    #[tokio::test]
+    async fn refreshed_middleware_accepts_provider_tokens_and_rejects_forgeries() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode, header::AUTHORIZATION};
+        use axum::routing::get;
+        use axum::{Router, middleware::from_fn_with_state};
+        use tower::ServiceExt;
+
+        let (base, _) = serve_once(http_200(RS256_JWKS));
+        let state = std::sync::Arc::new(KeyedAuth {
+            config: crate::auth::JwtConfig::default(),
+            keys: JwksSource::new(format!("{base}/jwks.json"), Duration::from_secs(60)),
         });
-        (format!("http://{addr}"), rx)
+        let app = Router::new()
+            .route("/whoami", get(|| async { "ok" }))
+            .layer(from_fn_with_state(state, refreshed_auth_middleware));
+        let call = |token: Option<String>| {
+            let app = app.clone();
+            async move {
+                let mut req = Request::builder().uri("/whoami");
+                if let Some(t) = token {
+                    req = req.header(AUTHORIZATION, format!("Bearer {t}"));
+                }
+                app.oneshot(req.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+
+        assert_eq!(call(Some(rs256_token("alice"))).await, StatusCode::OK);
+        assert_eq!(call(None).await, StatusCode::UNAUTHORIZED);
+
+        // A payload altered after signing must be refused even though the key is trusted.
+        let good = rs256_token("alice");
+        let (head, rest) = good.split_once('.').unwrap();
+        let (_, sig) = rest.split_once('.').unwrap();
+        let forged_payload = {
+            use base64::Engine;
+            let claims = serde_json::json!({ "sub": "mallory", "tenant": "acme", "roles": ["admin"], "exp": 9_999_999_999u64 });
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        };
+        assert_eq!(
+            call(Some(format!("{head}.{forged_payload}.{sig}"))).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// Fast policy for tests: real backoff logic, millisecond waits.
+    fn quick_policy(max_attempts: u32) -> RetryPolicy {
+        RetryPolicy {
+            max_attempts,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(5),
+        }
+    }
+
+    fn status_only(code: u16, reason: &str) -> String {
+        format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_is_retried_until_delivered() {
+        // Two answers in order: 503 then 204.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = serve_sequence(
+            listener,
+            vec![
+                status_only(503, "Service Unavailable"),
+                status_only(204, "No Content"),
+            ],
+        );
+        let dead = DeadLetterQueue::new();
+        let status = deliver_webhook_with_retry(
+            &format!("{base}/hook"),
+            b"webhook-test-secret-0123456789abcdef",
+            b"{}",
+            &quick_policy(3),
+            &dead,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 204);
+        let first = requests.recv().expect("first attempt");
+        let second = requests.recv().expect("second attempt");
+        assert!(first.starts_with("POST /hook") && second.starts_with("POST /hook"));
+        assert!(dead.is_empty(), "a delivered webhook is not dead-lettered");
+    }
+
+    #[tokio::test]
+    async fn a_client_error_is_not_retried_and_is_dead_lettered() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = serve_sequence(listener, vec![status_only(400, "Bad Request")]);
+        let dead = DeadLetterQueue::new();
+        let err = deliver_webhook_with_retry(
+            &format!("{base}/hook"),
+            b"webhook-test-secret-0123456789abcdef",
+            b"{\"event\":\"x\"}",
+            &quick_policy(5),
+            &dead,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, OutboundError::Status(400)), "{err:?}");
+        assert!(requests.recv().is_ok());
+        let letters = dead.snapshot();
+        assert_eq!(letters.len(), 1);
+        assert_eq!(letters[0].attempts, 1, "a 400 is not retried");
+        assert_eq!(letters[0].body, b"{\"event\":\"x\"}");
+    }
+
+    #[tokio::test]
+    async fn exhausted_retries_are_dead_lettered_with_the_attempt_count() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let _requests = serve_sequence(
+            listener,
+            vec![
+                status_only(500, "Internal Server Error"),
+                status_only(502, "Bad Gateway"),
+            ],
+        );
+        let dead = DeadLetterQueue::new();
+        let err = deliver_webhook_with_retry(
+            &format!("{base}/hook"),
+            b"webhook-test-secret-0123456789abcdef",
+            b"{}",
+            &quick_policy(2),
+            &dead,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, OutboundError::Status(502)),
+            "last error is returned: {err:?}"
+        );
+        let letters = dead.snapshot();
+        assert_eq!(letters.len(), 1);
+        assert_eq!(letters[0].attempts, 2);
+    }
+
+    #[test]
+    fn backoff_doubles_and_is_capped() {
+        let policy = RetryPolicy {
+            max_attempts: 10,
+            base_delay: Duration::from_millis(500),
+            max_delay: Duration::from_secs(3),
+        };
+        assert_eq!(policy.delay_after(1), Duration::from_millis(500));
+        assert_eq!(policy.delay_after(2), Duration::from_secs(1));
+        assert_eq!(policy.delay_after(3), Duration::from_secs(2));
+        assert_eq!(
+            policy.delay_after(4),
+            Duration::from_secs(3),
+            "capped at max_delay"
+        );
+        assert_eq!(
+            policy.delay_after(40),
+            Duration::from_secs(3),
+            "no overflow far out"
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_finds_the_jwks_uri_and_its_keys() {
+        let (listener, base) = bind_with_base();
+        let jwks_uri = format!("{base}/jwks.json");
+        let discovery = serde_json::json!({ "issuer": base, "jwks_uri": jwks_uri }).to_string();
+        // Connection 1 is the discovery document, connection 2 is the key set it points at.
+        let _rx = serve_sequence(listener, vec![http_200(&discovery), http_200(RS256_JWKS)]);
+
+        let found = discover_jwks_uri(&base).await.unwrap();
+        assert_eq!(found, jwks_uri);
+        let keys = fetch_jwks(&found).await.unwrap();
+        assert!(keys == JwkSet::from_json(RS256_JWKS).unwrap());
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_a_document_for_another_issuer() {
+        let (listener, base) = bind_with_base();
+        let discovery = serde_json::json!({
+            "issuer": "http://127.0.0.1:1",
+            "jwks_uri": format!("{base}/jwks.json"),
+        })
+        .to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        assert!(matches!(
+            discover_jwks_uri(&base).await,
+            Err(OutboundError::Discovery(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn discovery_refuses_an_insecure_jwks_uri() {
+        let (listener, base) = bind_with_base();
+        let discovery = serde_json::json!({
+            "issuer": base,
+            "jwks_uri": "http://keys.example.com/jwks.json",
+        })
+        .to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        assert!(matches!(
+            discover_jwks_uri(&base).await,
+            Err(OutboundError::InsecureUrl(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_a_document_without_jwks_uri() {
+        let (listener, base) = bind_with_base();
+        let discovery = serde_json::json!({ "issuer": base }).to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        assert!(matches!(
+            discover_jwks_uri(&base).await,
+            Err(OutboundError::Discovery(_))
+        ));
     }
 
     #[test]

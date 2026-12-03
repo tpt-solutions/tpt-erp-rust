@@ -401,7 +401,7 @@ fn audience_matches(payload: &serde_json::Value, expected: &str) -> bool {
 }
 
 #[cfg(feature = "axum")]
-mod middleware {
+pub(crate) mod middleware {
     use super::*;
     use axum::extract::Request;
     use axum::http::{StatusCode, header::AUTHORIZATION};
@@ -410,7 +410,7 @@ mod middleware {
     use std::sync::Arc;
 
     /// Extract the raw token following a `Bearer ` prefix.
-    fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
+    pub(crate) fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
         let auth = headers.get(AUTHORIZATION)?.to_str().ok()?;
         auth.strip_prefix("Bearer ")
             .or_else(|| auth.strip_prefix("bearer "))

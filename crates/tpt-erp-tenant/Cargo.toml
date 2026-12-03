@@ -36,7 +36,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8
 # Optional web integration: Axum extractor + resolver middleware.
 axum = { workspace = true, optional = true }
 tower = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 sqlx = { workspace = true, optional = true }
 
 [features]

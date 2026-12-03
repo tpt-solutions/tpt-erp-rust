@@ -47,6 +47,7 @@ use tpt_erp_primitives::{Money, Usd};
 use tpt_erp_tenant::TenantId;
 use tpt_erp_tenant::auth::{JwtConfig, auth_middleware};
 use tpt_erp_tenant::identification::TenantContext;
+use tpt_erp_tenant::outbound::{JwksSource, KeyedAuth, refreshed_auth_middleware};
 
 /// Demo catalog loaded into every new tenant: `(sku, name, price in cents, stock on hand)`.
 pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
@@ -163,13 +164,30 @@ pub fn app(secret: impl Into<Vec<u8>>) -> Router {
 /// visualizer at `/admin/events`. The bus is **not tenant-isolated**, so that page shows the
 /// events of every tenant, which is why it needs the `admin` role.
 pub fn app_with_bus(secret: impl Into<Vec<u8>>, bus: Arc<dyn EventBus>) -> Router {
+    app_with_auth_source(secret, bus, None)
+}
+
+/// Build the server with an optional refreshing key source. With `keys`, RS256/ES256 tokens are
+/// verified against the provider's JWKS (refreshed on the source's interval). HS256 tokens are
+/// still checked against `secret`, so both kinds of token work side by side.
+pub fn app_with_auth_source(
+    secret: impl Into<Vec<u8>>,
+    bus: Arc<dyn EventBus>,
+    keys: Option<JwksSource>,
+) -> Router {
     let tenants = Arc::new(TenantRouters::new());
-    let config = Arc::new(JwtConfig::new(secret));
+    let config = JwtConfig::new(secret);
     let admin_events = bus_visualizer::router(bus).layer(from_fn(require_admin));
     let protected = Router::<Arc<TenantRouters>>::new()
         .nest_service("/admin/events", admin_events)
         .fallback(dispatch)
-        .with_state(tenants)
-        .layer(from_fn_with_state(config, auth_middleware));
+        .with_state(tenants);
+    let protected = match keys {
+        Some(keys) => protected.layer(from_fn_with_state(
+            Arc::new(KeyedAuth { config, keys }),
+            refreshed_auth_middleware,
+        )),
+        None => protected.layer(from_fn_with_state(Arc::new(config), auth_middleware)),
+    };
     Router::new().route("/health", get(health)).merge(protected)
 }
