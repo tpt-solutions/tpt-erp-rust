@@ -271,10 +271,14 @@ where
         accounts.sort();
         accounts.dedup();
 
-        let mut guards: Vec<_> = accounts
-            .iter()
-            .map(|a| self.shards[Self::shard_index(a)].lock())
-            .collect();
+        // Lock each distinct shard exactly once, in ascending shard order. Two accounts can share
+        // a shard, and locking that shard twice deadlocks (parking_lot mutexes are not reentrant).
+        // Ascending order matches the other multi-shard lock sites in this file.
+        let mut shard_ids: Vec<usize> = accounts.iter().map(Self::shard_index).collect();
+        shard_ids.sort_unstable();
+        shard_ids.dedup();
+        let mut guards: Vec<_> = shard_ids.iter().map(|&i| self.shards[i].lock()).collect();
+        let guard_of = |a: &AccountId| shard_ids.binary_search(&Self::shard_index(a)).unwrap();
 
         // Reject postings into a closed/locked period. This is the enforcement that
         // period-close actually means something: a `Closed`/`Locked` period cannot
@@ -292,8 +296,7 @@ where
         if let Some(exp) = expected {
             for a in &accounts {
                 let want = exp.get(a).copied().unwrap_or(0);
-                let pos = accounts.binary_search(a).unwrap();
-                let current = guards[pos].store.version(a);
+                let current = guards[guard_of(a)].store.version(a);
                 if current != want {
                     return Err(JournalError::Conflict {
                         account: *a,
@@ -305,8 +308,7 @@ where
         }
 
         for e in &tx.entries {
-            let pos = accounts.binary_search(&e.account).unwrap();
-            let shard = &mut guards[pos];
+            let shard = &mut guards[guard_of(&e.account)];
             let leg = PostedLeg {
                 tx_id: tx.id,
                 account: e.account,
@@ -337,8 +339,11 @@ where
         let mut payloads = Vec::new();
         if self.cache.is_some() {
             for a in &accounts {
-                let pos = accounts.binary_search(a).unwrap();
-                let bal = guards[pos].balances.get(a).copied().unwrap_or_default();
+                let bal = guards[guard_of(a)]
+                    .balances
+                    .get(a)
+                    .copied()
+                    .unwrap_or_default();
                 let v = serde_json::to_value(bal).unwrap_or(serde_json::Value::Null);
                 payloads.push((a.as_str(), v));
             }
@@ -643,6 +648,39 @@ mod tests {
             t.await.unwrap();
         }
         assert_eq!(eng.balance_of(d.cash).debits.amount(), Decimal::from(50));
+    }
+
+    /// Two accounts in one transaction can hash to the same shard. The posting path used to lock
+    /// that shard twice and hang, and the random account ids made the hang intermittent. This
+    /// test forces a shared shard and runs the post on a thread with a deadline, so a regression
+    /// fails instead of hanging the suite.
+    #[test]
+    fn accounts_sharing_a_shard_do_not_deadlock() {
+        let (eng, d) = demo_engine();
+        let eng = Arc::new(eng);
+        let first = d.cash;
+        let shard = JournalEngine::<Usd>::shard_index(&first);
+        let second = std::iter::repeat_with(AccountId::new)
+            .take(100_000)
+            .find(|a| *a != first && JournalEngine::<Usd>::shard_index(a) == shard)
+            .expect("some account lands in the same shard");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = eng.clone();
+        std::thread::spawn(move || {
+            let entries = vec![
+                leg(first, EntrySide::Debit, 5),
+                leg(second, EntrySide::Credit, 5),
+            ];
+            let posted = worker.post_transaction_sync(entries, "2026-01", "shared-shard");
+            let _ = tx.send(posted.is_ok());
+        });
+
+        let ok = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("posting hung: two accounts in one shard deadlocked");
+        assert!(ok, "the balanced posting should succeed");
+        assert_eq!(eng.balance_of(first).debits.amount(), Decimal::from(5));
     }
 
     #[tokio::test]
