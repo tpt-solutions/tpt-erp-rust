@@ -295,7 +295,7 @@ pub trait DeadLetterSink: Send + Sync {
 }
 
 /// In-process store of undelivered webhooks. It is memory-only: a restart loses its contents. Use a
-/// durable [`DeadLetterSink`] where that matters.
+/// durable `DeadLetterSink` where that matters.
 #[derive(Debug, Default)]
 pub struct DeadLetterQueue {
     letters: Mutex<Vec<DeadLetter>>,

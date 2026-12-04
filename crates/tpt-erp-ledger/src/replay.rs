@@ -23,8 +23,6 @@ use crate::{EventStore, StoredEvent};
 /// `convert` turns a stored event into the projector's event type (e.g. deserializing a
 /// [`StoredEvent`] payload into a [`crate::double_entry::LedgerEvent`]); the same conversion
 /// boundary the rest of the framework uses for replay-from-scratch.
-///
-/// [`EventStore`]: crate::event::EventStore
 pub async fn replay_point_in_time<P, A, E, F>(
     mut projector: P,
     store: &impl EventStore<A>,

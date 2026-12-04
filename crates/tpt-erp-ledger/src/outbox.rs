@@ -3,15 +3,15 @@
 //!
 //! The naive approach — `append()` then `bus.publish()` inline — loses events whenever the
 //! process crashes between the database write and the publish. The outbox fixes this: every
-//! appended event is first **staged** into an `outbox` table, and a [`OutboxRelay`] drains
-//! pending rows, publishes each to the [`EventBus`], and only then marks it delivered. A crash
+//! appended event is first **staged** into an `outbox` table, and a `OutboxRelay` drains
+//! pending rows, publishes each to the `EventBus`, and only then marks it delivered. A crash
 //! simply leaves the row undelivered, so the next relay pass redelivers it (at-least-once).
 //!
 //! The `events` table is the source of truth and the outbox is a delivery queue. With
-//! [`crate::PostgresEventStore::with_outbox`], an event's `events` row and its outbox row are
+//! `crate::PostgresEventStore::with_outbox`, an event's `events` row and its outbox row are
 //! written in one transaction, so they commit or roll back together.
 //!
-//! Relays claim rows before publishing them. A claim lasts [`CLAIM_LEASE`]: concurrent relays
+//! Relays claim rows before publishing them. A claim lasts `CLAIM_LEASE`: concurrent relays
 //! skip claimed rows, and a relay that crashes mid-batch releases its rows when the lease runs
 //! out. Delivered rows are pruned after each pass.
 
@@ -159,7 +159,7 @@ impl Outbox for InMemoryOutbox {
     }
 }
 
-/// Drains an [`Outbox`] onto an [`EventBus`] with durable at-least-once delivery.
+/// Drains an `Outbox` onto an `EventBus` with durable at-least-once delivery.
 #[derive(Clone)]
 pub struct OutboxRelay<B: EventBus> {
     outbox: Arc<dyn Outbox>,

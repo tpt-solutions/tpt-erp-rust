@@ -5,7 +5,7 @@
 //! - [`event`] — the append-only event schema ([`StoredEvent`], [`Event`]).
 //! - [`store`] — an in-memory append-only [`EventStore`] with optimistic concurrency.
 //! - [`double_entry`] — the [`DoubleEntry`] trait enforcing that transactions balance.
-//! - [`projection`] — the CQRS [`Projector`] trait, [`replay`], and an example
+//! - [`projection`] — the CQRS [`Projector`] trait, [`replay()`], and an example
 //!   [`BalanceProjection`] read model.
 //!
 //! A production deployment persists the same [`StoredEvent`] shape to Postgres and runs

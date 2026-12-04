@@ -13,7 +13,7 @@
 //! or surfaces the error, so a DB outage or constraint violation never silently drops a
 //! posted financial transaction.
 //!
-//! With the `outbox` feature and [`PostgresEventStore::with_outbox`], each event's outbox row
+//! With the `outbox` feature and `PostgresEventStore::with_outbox`, each event's outbox row
 //! is written in the same transaction as its `events` row.
 
 use std::hash::Hash;
@@ -57,7 +57,7 @@ pub struct PostgresEventStore<A> {
     /// Surface it in health checks.
     durability_failures: Arc<AtomicU64>,
     /// When set, every append also writes an outbox row in the same transaction as its
-    /// `events` row (see [`PostgresEventStore::with_outbox`]).
+    /// `events` row (see `PostgresEventStore::with_outbox`).
     #[cfg(feature = "outbox")]
     outbox_enabled: bool,
     _marker: PhantomData<A>,

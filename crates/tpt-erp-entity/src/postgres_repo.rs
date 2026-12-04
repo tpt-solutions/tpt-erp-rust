@@ -5,7 +5,7 @@
 //! [`ApplyFilter`] is applied in memory after the rows are fetched — fine for
 //! reference/moderate volumes; a production deployment can push the predicate down
 //! to SQL later without changing the `Repository` contract. Swap this in for
-//! [`InMemoryRepository`] to serve the same generated Axum router from Postgres,
+//! `InMemoryRepository` to serve the same generated Axum router from Postgres,
 //! with Row-Level Security applied per tenant via `tpt-erp-tenant`.
 //!
 //! ## SQL identifier safety
@@ -15,7 +15,7 @@
 //! **not** user input: they are supplied exclusively by the `#[derive(TptEntity)]`
 //! macro's `table`/`id` attributes at compile time. Values, by contrast, are
 //! always bound via `sqlx::query(...).bind(...)` and never interpolated. The
-//! [`check_ident`] guard asserts every interpolated identifier is a safe SQL
+//! `check_ident` guard asserts every interpolated identifier is a safe SQL
 //! identifier; if it ever fires, that indicates a macro bug, not attacker
 //! control. Should identifiers ever become dynamic, route them through
 //! `check_ident` (or proper quoting) before interpolation.

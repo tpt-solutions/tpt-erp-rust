@@ -5,8 +5,8 @@
 //! - [`identification`] — extract the active tenant from subdomain / header / JWT claim.
 //! - [`rls`] — Postgres Row-Level Security policy templates and the `SET LOCAL`
 //!   command that scopes each transaction to a tenant.
-//! - [`auth`] — real JWT (HS256) verification + an Axum middleware that populates
-//!   [`tpt_erp_entity::auth::Principal`] from a verified credential and gates tenant
+//! - `auth` — real JWT (HS256) verification + an Axum middleware that populates
+//!   `tpt_erp_entity::auth::Principal` from a verified credential and gates tenant
 //!   selection behind it.
 //!
 //! The Axum extractor/middleware that ties these to a request is added in a later step;

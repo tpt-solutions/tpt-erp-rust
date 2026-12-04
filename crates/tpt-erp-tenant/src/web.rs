@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 pub const TENANT_HEADER: &str = "x-tenant-id";
 
 /// Request-extension marker inserted by [`tenant_context_middleware`] /
-/// [`tenant_rls_middleware`] when the tenant came from unauthenticated Host/header hints.
+/// `tenant_rls_middleware` when the tenant came from unauthenticated Host/header hints.
 /// Its presence is what lets the extractor fall back to those hints; without it the
 /// extractor only accepts a verified [`TenantContext`] from `auth_middleware`.
 #[derive(Debug, Clone, Copy)]
@@ -84,7 +84,7 @@ fn resolve_slug(headers: &HeaderMap) -> Option<TenantSlug> {
 ///
 /// This is the connection-agnostic variant (no database needed): it simply stashes the
 /// resolved [`TenantContext`] so downstream handlers can extract it. When a real Postgres
-/// connection is available, prefer [`tenant_rls_middleware`] (enabled by the `sqlx`
+/// connection is available, prefer `tenant_rls_middleware` (enabled by the `sqlx`
 /// feature), which additionally executes `SET LOCAL app.tenant_id` so Row-Level Security
 /// actually scopes every query for the request.
 pub async fn tenant_context_middleware(req: Request, next: Next) -> Response {

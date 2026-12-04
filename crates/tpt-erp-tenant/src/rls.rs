@@ -13,8 +13,8 @@ pub const TENANT_GUC: &str = "app.tenant_id";
 
 /// Parameterized query that scopes the current transaction to `tenant_id` via Postgres's
 /// `set_config(setting, value, is_local)`. This is the single source of truth for the
-/// "set the active tenant" command: both the axum [`crate::web::TenantDb`] and the
-/// [`crate::db::tenant_db_middleware`] execute exactly this query (with `.bind(tenant)`).
+/// "set the active tenant" command: both the axum `crate::web::TenantDb` and the
+/// `crate::db::tenant_db_middleware` execute exactly this query (with `.bind(tenant)`).
 ///
 /// We deliberately use `set_config(.., true)` rather than a raw `SET LOCAL app.tenant_id =
 /// $1`: the `SET`/`SET LOCAL` syntax does not reliably accept bind parameters across

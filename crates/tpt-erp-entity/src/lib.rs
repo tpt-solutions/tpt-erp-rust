@@ -1,7 +1,6 @@
 //! # tpt-erp-entity
 //!
-//! Runtime support for the [`TptEntity`](tpt_erp_macros::TptEntity) and
-//! [`TptApi`](tpt_erp_macros::TptApi) derives.
+//! Runtime support for the `TptEntity` and `TptApi` derives.
 //!
 //! The derives generate code that implements the traits defined here:
 //!

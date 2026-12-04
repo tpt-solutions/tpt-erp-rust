@@ -13,7 +13,7 @@
 //! Both are object-safe traits so the rest of the system depends only on
 //! the interface, not the backend. The in-memory implementations in
 //! [`memory`] are fully tested; the Redis/Dragonfly backend in
-//! [`redis_impl`] is enabled with the `redis` feature.
+//! `redis_impl` is enabled with the `redis` feature.
 
 use std::time::Duration;
 

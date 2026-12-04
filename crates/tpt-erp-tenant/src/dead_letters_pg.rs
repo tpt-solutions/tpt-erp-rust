@@ -1,10 +1,10 @@
 //! Durable dead-letter store for undelivered webhooks, kept in Postgres so they survive a restart.
 //!
-//! Behind the `http` and `sqlx` features. It implements [`DeadLetterSink`], so it drops into
+//! Behind the `http` and `sqlx` features. It implements `DeadLetterSink`, so it drops into
 //! [`deliver_webhook_with_retry`](crate::outbound::deliver_webhook_with_retry) in place of the
 //! in-memory [`DeadLetterQueue`](crate::outbound::DeadLetterQueue). An operator reads the rows with
-//! [`PostgresDeadLetterQueue::list`], resends them, and removes each one with
-//! [`PostgresDeadLetterQueue::remove`].
+//! `PostgresDeadLetterQueue::list`, resends them, and removes each one with
+//! `PostgresDeadLetterQueue::remove`.
 
 use sqlx::PgPool;
 use sqlx::Row;
@@ -32,7 +32,7 @@ pub struct StoredDeadLetter {
     pub letter: DeadLetter,
 }
 
-/// A Postgres-backed [`DeadLetterSink`].
+/// A Postgres-backed `DeadLetterSink`.
 #[derive(Debug, Clone)]
 pub struct PostgresDeadLetterQueue {
     pool: PgPool,

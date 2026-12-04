@@ -184,7 +184,7 @@ where
     }
 
     /// Record the close status of an accounting period. A `Closed` or `Locked` period
-    /// rejects all subsequent postings (see [`post_sync`](Self::post_sync)).
+    /// rejects all subsequent postings (see the private `post_sync` helper).
     pub fn set_period_status(&self, period: &str, status: PeriodStatus) {
         self.period_status.lock().insert(period.to_string(), status);
     }

@@ -7,7 +7,7 @@
 //! - [`SharedRepo`] serves every caller from one repository. This is what `TptApi::router` uses,
 //!   so single-tenant and demo deployments behave as before.
 //! - [`TenantRepos`] serves each tenant from its own repository, for example a
-//!   [`TenantPostgresRepository`](crate::postgres_repo::TenantPostgresRepository) per tenant. It
+//!   `TenantPostgresRepository` per tenant. It
 //!   fails closed: a principal with no tenant, or a tenant it does not know, gets no repository.
 
 use std::collections::HashMap;
