@@ -4,7 +4,7 @@
 //! [`tpt_erp_primitives`] so the same `Id` protections that guard the route engine on the
 //! server also guard the dispatcher's screen.
 //!
-//! [`RouteStage`] is a faithful re-implementation of the route lifecycle (seed tour →
+//! `RouteStage` is a faithful re-implementation of the route lifecycle (seed tour →
 //! 2-opt refinement → dispatched), used to render live **status badges**. A vehicle grid
 //! shows position (lat/lng) and speed, mirroring the GPS telemetry the server ingests.
 
