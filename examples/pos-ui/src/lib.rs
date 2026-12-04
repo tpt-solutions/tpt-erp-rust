@@ -4,8 +4,8 @@
 //! [`tpt_erp_primitives`] so the same `Id` protections that guard the event-sourced
 //! sale log on the server also guard the cashier's screen.
 //!
-//! The transaction pipeline [`TxnStage`] is a faithful re-implementation of the
-//! server's [`pos::txn::TxnStatus`] state machine, used to render live **status
+//! The transaction pipeline `TxnStage` is a faithful re-implementation of the
+//! server's `pos::txn::TxnStatus` state machine, used to render live **status
 //! badges** as a sale moves through `Cart → Tendering → Authorized → Captured`. An
 //! **offline/online indicator** binds to a connectivity signal so the cashier sees
 //! whether sales are being recorded locally only (pending sync) or reconciled.

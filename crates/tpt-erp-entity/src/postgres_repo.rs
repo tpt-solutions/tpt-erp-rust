@@ -742,12 +742,26 @@ mod tests {
         PgPool::connect(&url).await.ok()
     }
 
+    /// Serialises the tests that share the `test_users_pg` table. Cargo runs tests in parallel, and
+    /// two tests that drop and recreate the same table race on the `pg_type` catalog (duplicate key
+    /// on `pg_type_typname_nsp_index`). The advisory lock lives on a session detached from the pool,
+    /// so closing that session (when the guard drops, or on panic) releases it.
+    async fn lock_users_table(pool: &PgPool) -> sqlx::PgConnection {
+        let mut conn = pool.acquire().await.unwrap().detach();
+        sqlx::query("SELECT pg_advisory_lock(7301001)")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn
+    }
+
     #[tokio::test]
     async fn postgres_crud_roundtrip() {
         let Some(pool) = pool().await else {
             skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
             return;
         };
+        let _lock = lock_users_table(&pool).await;
         // Start from a clean table so the test is repeatable.
         sqlx::query("DROP TABLE IF EXISTS test_users_pg")
             .execute(&pool)
@@ -791,6 +805,7 @@ mod tests {
             skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
             return;
         };
+        let _lock = lock_users_table(&pool).await;
         sqlx::query("DROP TABLE IF EXISTS test_users_pg")
             .execute(&pool)
             .await
