@@ -31,4 +31,4 @@ This crate is internal to the workspace (`publish = false`).
 
 ## License
 
-Dual-licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
+Dual-licensed under [MIT](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/LICENSE-MIT) or [Apache-2.0](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/LICENSE-APACHE), at your option.

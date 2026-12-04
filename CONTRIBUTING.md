@@ -35,7 +35,7 @@ accepted.
   crate or example affected, the steps to reproduce (for bugs), and the expected
   behavior.
 - Keep each issue focused on one problem or proposal.
-- Roadmap work is tracked in [`todo.md`](./todo.md); reference it in an issue if your
+- Roadmap work is tracked in [`todo.md`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/todo.md); reference it in an issue if your
   report relates to a roadmap item.
 
 ## License

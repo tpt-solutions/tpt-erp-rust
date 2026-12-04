@@ -6,7 +6,7 @@
 `tpt-erp-wasm` lets operators extend the ERP with custom business logic (pricing,
 routing, QC, …) **without forking the core and without trusting the plugin**. A
 plugin is a plain WebAssembly *core module* built with the
-[`tpt-erp-plugin-sdk`](../tpt-erp-plugin-sdk/README.md) crate. The runtime is built
+[`tpt-erp-plugin-sdk`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-plugin-sdk/README.md) crate. The runtime is built
 on [wasmi](https://github.com/wasmi-labs/wasmi) (MIT/Apache-2.0), so the whole
 dependency tree is MIT-compatible.
 

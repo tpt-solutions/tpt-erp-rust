@@ -14,7 +14,7 @@ re-exports the macros) to model and serve entities.
 
 Generate a transition-checked state enum. Re-exported from `tpt-erp-primitives`
 for convenience. See the
-[`tpt-erp-primitives` README](../tpt-erp-primitives/README.md) for details.
+[`tpt-erp-primitives` README](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-primitives/README.md) for details.
 
 ### `#[derive(TptEntity)]`
 

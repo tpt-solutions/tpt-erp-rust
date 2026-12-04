@@ -17,7 +17,7 @@ ledger already runs on:
 - **No third-party messaging dependency.** Keeps the dependency tree free of
   Apache-only licensed transport crates (see `deny.toml`).
 - **Event-sourcing friendly.** Events are stored in order and can be replayed for CQRS
-  rebuilds ([`tpt-erp-ledger`](../tpt-erp-ledger/README.md)).
+  rebuilds ([`tpt-erp-ledger`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-ledger/README.md)).
 
 Guarantees (see [`postgres_impl`](src/postgres_impl.rs)): publishes are serialized so
 events become visible in order; each subject has a durable cursor that only advances past

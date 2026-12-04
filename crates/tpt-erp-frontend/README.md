@@ -5,7 +5,7 @@
 A small reference UI demonstrating the framework's headline promise: **the same
 type-safe `Money` type that protects the ledger on the server also protects the
 shopping cart in the browser.** `tpt-erp-frontend` re-uses
-[`tpt-erp-primitives::Money`](../tpt-erp-primitives/README.md) directly, so a
+[`tpt-erp-primitives::Money`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-primitives/README.md) directly, so a
 currency mistake is a *compile error* client-side exactly as it is server-side —
 one definition, zero drift.
 

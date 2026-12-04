@@ -4,7 +4,7 @@
 > against, plus an in-memory repository you can ship a demo on today.
 
 This crate is the backing library for the
-[`tpt-erp-macros`](../tpt-erp-macros/README.md) derives. The derives *emit* code
+[`tpt-erp-macros`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-macros/README.md) derives. The derives *emit* code
 that implements the traits defined here, so application authors depend on
 `tpt-erp-entity` to model and serve entities while the macro crate stays an
 implementation detail (it is re-exported for convenience).

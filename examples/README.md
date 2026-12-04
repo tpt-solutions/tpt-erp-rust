@@ -45,13 +45,19 @@ Available plugin crates: `pricing`, `routing`, `qc`, `tax`, `promo`, `dispatch`.
 
 ## Running an example
 
-```bash
-# Headless domain crate (e.g. the GL reference implementation's demo + reporting):
-cargo run -p gl --bin gl -- --help
+Only some crates produce a runnable program. The rest are libraries that the servers mount.
 
-# A Leptos UI (served via its own binary / `trunk` for the wasm frontend):
-cargo run -p gl-ui
+```bash
+cargo run -p quickstart        # CRUD API served in-process, no infrastructure
+cargo run -p server            # ledger API (needs TPT_JWT_SECRET, 32+ bytes)
+cargo run -p erp-server        # OMS, POS, TMS and GL behind one JWT API (needs TPT_JWT_SECRET)
+cargo run -p bus-visualizer    # live event view in the browser at http://127.0.0.1:3000
 ```
 
-See the root [`README.md`](../README.md) for the full platform overview and the
+Browser UIs: `wms-ui` and `mes-ui` are Leptos demos you can open with Trunk
+(`cd examples/wms-ui && trunk serve`). The other `*-ui` crates are libraries with no `index.html`,
+and none of the UIs call the server's API yet. For a real screen-based client, see the separate
+application repository, `tpt-app-erp-rust` (in development).
+
+See the root [`README.md`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/README.md) for the full platform overview and the
 local-trial quickstart (docker-compose + `tpt seed-demo` + authenticated `curl`).

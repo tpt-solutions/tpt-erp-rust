@@ -119,6 +119,13 @@ See [`examples/README.md`](./examples/README.md) for the full index of reference
 verticals, UIs, and Wasm plugins, and [`docs/architecture.md`](./docs/architecture.md)
 for the crate-level design.
 
+### Is there a GUI?
+
+Not yet, in this repo. This repo is the framework and its API servers. The servers give you a
+JSON API and an event view at `/admin/events`. The Leptos demos (`wms-ui`, `mes-ui`) are
+standalone examples that do not call the API. A complete user interface is planned as a separate
+application repository, `tpt-app-erp-rust`, which talks to `erp-server` over HTTP.
+
 ## License
 
 Licensed under either of

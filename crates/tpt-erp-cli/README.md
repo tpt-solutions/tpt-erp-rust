@@ -3,7 +3,7 @@
 > `tpt` — the command-line interface for working with TPT ERP WebAssembly
 > plugins.
 
-The CLI wraps the [`tpt-erp-wasm`](../tpt-erp-wasm/README.md) runtime so plugin
+The CLI wraps the [`tpt-erp-wasm`](https://github.com/tpt-solutions/tpt-erp-rust/blob/master/crates/tpt-erp-wasm/README.md) runtime so plugin
 authors can scaffold, build, validate, and execute computation-only plugins
 without writing linker or runtime glue by hand.
 
