@@ -413,7 +413,7 @@ async fn health() -> &'static str {{
     )
 }
 
-/// The binary entry point: reads `TPT_JWT_SECRET` and `TPT_BIND`, then serves [`app`].
+/// The binary entry point: reads `TPT_JWT_SECRET` and `TPT_BIND`, then serves `app`.
 fn main_rs(lib: &str) -> String {
     format!(
         r#"use {lib}::app;

@@ -5,7 +5,7 @@
 //! event-sourced reservation engine on the server also protect the customer's screen —
 //! a currency-style mix-up of two SKUs is a compile error here.
 //!
-//! The order lifecycle [`SagaStatus`] is a faithful re-implementation of the server's
+//! The order lifecycle `SagaStatus` is a faithful re-implementation of the server's
 //! `OrderStatus` state machine, used to render live **saga-status badges** as an order
 //! moves through `Cart → Reserved → Paid → Fulfilled → Shipped`.
 
