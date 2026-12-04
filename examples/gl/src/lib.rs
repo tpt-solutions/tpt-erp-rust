@@ -29,6 +29,7 @@ pub mod close;
 pub mod coa;
 pub mod consolidation;
 pub mod fx;
+pub mod http;
 pub mod journal;
 pub mod reporting;
 pub mod tax;

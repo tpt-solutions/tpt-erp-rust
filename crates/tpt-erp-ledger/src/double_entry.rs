@@ -75,25 +75,58 @@ pub trait DoubleEntry {
 
     fn entries(&self) -> &[LedgerEntry<Self::Currency>];
 
+    /// Sum of debit legs. Returns `Err(Overflow)` if the total exceeds the decimal range.
+    fn checked_debits(&self) -> Result<Money<Self::Currency>, DoubleEntryError> {
+        self.checked_side_total(EntrySide::Debit)
+    }
+
+    /// Sum of credit legs. Returns `Err(Overflow)` if the total exceeds the decimal range.
+    fn checked_credits(&self) -> Result<Money<Self::Currency>, DoubleEntryError> {
+        self.checked_side_total(EntrySide::Credit)
+    }
+
+    /// Sum of debit legs.
+    ///
+    /// # Panics
+    /// Panics if the total overflows the decimal range. Use [`Self::checked_debits`] for
+    /// untrusted input.
     fn debits(&self) -> Money<Self::Currency> {
-        self.entries()
-            .iter()
-            .filter(|e| e.side == EntrySide::Debit)
-            .map(|e| e.amount)
-            .fold(Money::zero(), |acc, amt| acc + amt)
+        self.checked_debits()
+            .expect("debit total overflowed; use checked_debits for untrusted input")
     }
 
+    /// Sum of credit legs.
+    ///
+    /// # Panics
+    /// Panics if the total overflows the decimal range. Use [`Self::checked_credits`] for
+    /// untrusted input.
     fn credits(&self) -> Money<Self::Currency> {
-        self.entries()
-            .iter()
-            .filter(|e| e.side == EntrySide::Credit)
-            .map(|e| e.amount)
-            .fold(Money::zero(), |acc, amt| acc + amt)
+        self.checked_credits()
+            .expect("credit total overflowed; use checked_credits for untrusted input")
     }
 
-    /// True iff debits equal credits.
+    /// Checked sum of the legs on one side.
+    #[doc(hidden)]
+    fn checked_side_total(
+        &self,
+        side: EntrySide,
+    ) -> Result<Money<Self::Currency>, DoubleEntryError> {
+        let id = self.id();
+        self.entries()
+            .iter()
+            .filter(|e| e.side == side)
+            .try_fold(Money::zero(), |acc, e| {
+                acc.checked_add(e.amount)
+                    .map_err(|_| DoubleEntryError::Overflow { tx: id })
+            })
+    }
+
+    /// True iff debits equal credits. An overflowing total is never balanced.
     fn is_balanced(&self) -> bool {
-        self.debits() == self.credits()
+        match (self.checked_debits(), self.checked_credits()) {
+            (Ok(d), Ok(c)) => d == c,
+            _ => false,
+        }
     }
 
     /// Validate the transaction, returning a descriptive error otherwise:
@@ -207,6 +240,39 @@ mod tests {
         assert!(!t.is_balanced());
         let err = t.validate().unwrap_err();
         assert!(matches!(err, DoubleEntryError::Unbalanced { .. }));
+    }
+
+    #[test]
+    fn overflowing_totals_are_reported_not_panicked() {
+        let t = Transaction {
+            id: TransactionId::new(),
+            entries: vec![
+                LedgerEntry {
+                    account: AccountId::new(),
+                    side: EntrySide::Debit,
+                    amount: Money::<Usd>::new(Decimal::MAX),
+                },
+                LedgerEntry {
+                    account: AccountId::new(),
+                    side: EntrySide::Debit,
+                    amount: Money::<Usd>::new(Decimal::MAX),
+                },
+                LedgerEntry {
+                    account: AccountId::new(),
+                    side: EntrySide::Credit,
+                    amount: Money::<Usd>::new(Decimal::from(1)),
+                },
+            ],
+        };
+        assert!(matches!(
+            t.checked_debits(),
+            Err(DoubleEntryError::Overflow { .. })
+        ));
+        assert!(!t.is_balanced());
+        assert!(matches!(
+            t.validate(),
+            Err(DoubleEntryError::Overflow { .. })
+        ));
     }
 
     #[test]

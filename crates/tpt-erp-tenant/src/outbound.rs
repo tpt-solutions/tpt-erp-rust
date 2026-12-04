@@ -42,6 +42,10 @@ pub enum OutboundError {
     /// The token was rejected by verification.
     #[error("token rejected: {0}")]
     Token(#[from] crate::auth::JwtAuthError),
+    /// Delivery failed and the failed webhook could not be recorded in the dead-letter store, so
+    /// it is held nowhere. Both causes are reported; the caller must not treat it as recorded.
+    #[error("webhook not delivered ({delivery}) and not recorded as a dead letter ({store})")]
+    DeadLetterNotStored { delivery: String, store: String },
 }
 
 /// Install rustls's pure-Rust `rustls-rustcrypto` provider as the process default, once. If another provider is
@@ -280,11 +284,28 @@ pub struct DeadLetter {
     pub reason: String,
 }
 
-/// In-process store of undelivered webhooks. It is memory-only: a restart loses its contents, so
-/// a deployment that needs durability must persist what [`DeadLetterQueue::snapshot`] returns.
+/// Where undelivered webhooks are kept. [`DeadLetterQueue`] holds them in memory, for tests and
+/// single-process use. `PostgresDeadLetterQueue` (feature `sqlx`) keeps them across restarts.
+pub trait DeadLetterSink: Send + Sync {
+    /// Keep one undelivered webhook. An `Err` means it was not stored; its text says why.
+    fn record(
+        &self,
+        letter: DeadLetter,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+}
+
+/// In-process store of undelivered webhooks. It is memory-only: a restart loses its contents. Use a
+/// durable [`DeadLetterSink`] where that matters.
 #[derive(Debug, Default)]
 pub struct DeadLetterQueue {
     letters: Mutex<Vec<DeadLetter>>,
+}
+
+impl DeadLetterSink for DeadLetterQueue {
+    async fn record(&self, letter: DeadLetter) -> Result<(), String> {
+        self.push(letter);
+        Ok(())
+    }
 }
 
 impl DeadLetterQueue {
@@ -333,13 +354,14 @@ fn is_retryable(error: &OutboundError) -> bool {
 /// signed afresh, so the receiver's timestamp tolerance applies to every attempt.
 ///
 /// When the webhook is still undelivered after the last attempt, it is recorded in
-/// `dead_letters` and the last error is returned.
-pub async fn deliver_webhook_with_retry(
+/// `dead_letters` and the last error is returned. If that record cannot be stored either, the
+/// error is [`OutboundError::DeadLetterNotStored`] instead, so the loss is never silent.
+pub async fn deliver_webhook_with_retry<D: DeadLetterSink>(
     url: &str,
     secret: &[u8],
     body: &[u8],
     policy: &RetryPolicy,
-    dead_letters: &DeadLetterQueue,
+    dead_letters: &D,
 ) -> Result<u16, OutboundError> {
     let max_attempts = policy.max_attempts.max(1);
     let mut attempt = 0;
@@ -352,12 +374,18 @@ pub async fn deliver_webhook_with_retry(
                     tokio::time::sleep(policy.delay_after(attempt)).await;
                     continue;
                 }
-                dead_letters.push(DeadLetter {
+                let letter = DeadLetter {
                     url: url.to_string(),
                     body: body.to_vec(),
                     attempts: attempt,
                     reason: error.to_string(),
-                });
+                };
+                if let Err(store) = dead_letters.record(letter).await {
+                    return Err(OutboundError::DeadLetterNotStored {
+                        delivery: error.to_string(),
+                        store,
+                    });
+                }
                 return Err(error);
             }
         }
@@ -608,6 +636,38 @@ mod tests {
         let letters = dead.snapshot();
         assert_eq!(letters.len(), 1);
         assert_eq!(letters[0].attempts, 2);
+    }
+
+    /// A sink whose store is down: every record fails.
+    struct DownSink;
+
+    impl DeadLetterSink for DownSink {
+        async fn record(&self, _letter: DeadLetter) -> Result<(), String> {
+            Err("connection refused".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_record_is_reported_not_silently_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let _requests = serve_sequence(listener, vec![status_only(400, "Bad Request")]);
+        let err = deliver_webhook_with_retry(
+            &format!("{base}/hook"),
+            b"webhook-test-secret-0123456789abcdef",
+            b"{}",
+            &quick_policy(1),
+            &DownSink,
+        )
+        .await
+        .unwrap_err();
+        match err {
+            OutboundError::DeadLetterNotStored { delivery, store } => {
+                assert!(delivery.contains("400"), "{delivery}");
+                assert_eq!(store, "connection refused");
+            }
+            other => panic!("expected DeadLetterNotStored, got {other:?}"),
+        }
     }
 
     #[test]

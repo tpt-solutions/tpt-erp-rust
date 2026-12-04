@@ -546,7 +546,7 @@
       changes before committing, so a failing transaction leaves the read model unchanged. Tests:
       `duplicate_delivery_is_applied_once`, `invalid_transaction_is_rejected_without_mutation`,
       `overflow_leaves_read_model_unchanged`. ledger 20/20.
-      Still open: `DoubleEntry::debits()/credits()` helpers still use panicking `+`.
+      DONE: `checked_debits()`/`checked_credits()` return `DoubleEntryError::Overflow`; `is_balanced()` treats an overflowing total as unbalanced (test `overflowing_totals_are_reported_not_panicked`). `debits()`/`credits()` remain infallible wrappers that panic on overflow, documented as such.
 - [x] `PostgresEventStore`: write DB first (`ON CONFLICT` → `Conflict`), then update cache; `load`
       keeps stored `sequence`/`occurred_at`, orders by `occurred_at`, and fails loudly on unparseable
       ids, negative or non-contiguous sequences; `block_in_place` replaced by a helper thread. Unit
@@ -625,7 +625,7 @@
       postgres/redis run as their image uids 70/999 with fsGroup). Verified by render; not run on a cluster.
 - [x] Secret: password must be alphanumeric (validated at render time); `postgres.existingSecret` supported
       (verified: all references use it, no chart Secret created); cache URL derived from release name.
-- [~] Dockerfile: non-root `USER`, `.dockerignore`, CA certificates were already present. Pinned both base
+- [x] Dockerfile: non-root `USER`, `.dockerignore`, CA certificates were already present. Pinned both base
       images by digest. Removed a global `crt-static` flag that breaks proc-macro crates. Verified 2026-12-03:
       the full `docker build --build-arg BIN=server` now succeeds. The first attempt failed because the
       builder stage never copied `vendor/`, which the `sync_wrapper` patch needs; fixed. The container starts,
@@ -662,11 +662,11 @@
 - [~] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
       and one integration test (single-command "real ERP" demo). Done 2026-12-03 for three of six:
       OMS, POS and TMS mount behind one JWT API with per-tenant instances, seeded catalog, and an
-      integration test (`examples/erp-server/tests/integration.rs`). Still open: WMS, MES and GL have
+      integration test (`examples/erp-server/tests/integration.rs`). GL is DONE: `gl::http` (`/gl/accounts`, `/gl/accounts/{id}/balance`, `POST /gl/journal`, roles gated, per tenant; tests `examples/gl/tests/http.rs` and the erp-server isolation test). Still open: WMS and MES have
       no HTTP layer; the TMS dispatch plugin is not loaded; state is in memory.
-- [~] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
+- [x] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
       both commands generate projects that compile against the framework (`--framework-path` for a local checkout);
-      the vertical project's end-to-end test passes. Not done: the cargo-generate template (that is publishing, so it is excluded).
+      the vertical project's end-to-end test passes. Excluded: the cargo-generate template (that is publishing).
 - [x] OpenAPI emission from `TptApi` (`/openapi.json` + `/docs`), then generated TypeScript client — routes
       served by the derive (`<path>/openapi.json`, `<path>/docs`); `tpt_erp_entity::openapi::typescript_client`
       generates the client. Tests cover the document, the route (no shadowing of `/{id}`), and the client output.
@@ -695,10 +695,10 @@
       Done since: OIDC discovery (`discover_jwks_uri`, `JwksSource::from_issuer`; the document must name the
       configured issuer), `refreshed_auth_middleware` (RS256/ES256 against the refreshed keys, HS256 still via the
       secret), and `erp-server` enables it with `TPT_OIDC_ISSUER` and refuses to start if discovery fails. Still open:
-      webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; memory-only, so durability is still open); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
+      webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; durable via `PostgresDeadLetterQueue` (`tpt-erp-tenant::dead_letters_pg`, features `http`+`sqlx`; a failed record is reported as `DeadLetterNotStored`, never dropped silently; list/remove for replay. Its restart test `tests/dead_letters_postgres.rs` skips without `TPT_TEST_POSTGRES_URL` and has NOT yet run against a live database); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
       `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; no test does a real TLS handshake yet;
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
-      `import_csv`, RFC 4180 parsing, typed cells, validation per row). Not yet: HTTP endpoints for it.
+      `import_csv`, RFC 4180 parsing, typed cells, validation per row). DONE: the generated `TptApi` router serves `GET <path>/export.csv` (all pages, `List` policy, `text/csv`) and `POST <path>/import.csv` (`Create` policy). Import validates every row before writing anything, but rows are then created one at a time, so a backend failure part-way through can leave earlier rows stored. Test `csv_import_and_export_validate_and_fail_closed`.
 
 ### Macro / ergonomics (lower priority)
 - [x] `TptEntity` validators: a validator that does not apply to the field type is a compile error
@@ -708,7 +708,7 @@
       `#[validate(required)]` on a typed `Id` in the OMS example (it was a no-op).
 - [x] `check_ident` is a hard `assert!` in release builds
 - [x] `EventStore::append_versioned` doc corrected (`expected` = the sequence the event receives).
-      Still open: `append` still uses `.expect`.
+      DONE: `InMemoryEventStore::append` records the event directly (no `.expect`); the sequence is computed from the current version, so it cannot conflict.
 - [x] Observability: `install_metrics()` returns `Result` (server `main` and the test updated). Root cause
       of "no metrics ever exported" found and fixed: observability used `metrics` 0.24 but
       `metrics-exporter-prometheus` 0.15 pulled in `metrics` 0.23, so the recorder never saw the

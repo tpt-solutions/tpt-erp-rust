@@ -979,6 +979,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bus-visualizer",
+ "gl",
  "oms",
  "pos",
  "rust_decimal",
@@ -1274,6 +1275,7 @@ name = "gl"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "futures",
  "parking_lot",
@@ -1282,8 +1284,10 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tpt-erp-bus",
  "tpt-erp-cache",
+ "tpt-erp-entity",
  "tpt-erp-ledger",
  "tpt-erp-primitives",
  "tpt-erp-tenant",

@@ -125,9 +125,13 @@ where
     A: Clone + Eq + Hash,
 {
     fn append(&mut self, event: Event<A>) -> StoredEvent<A> {
-        let current = self.versions.get(&event.aggregate_id).copied().unwrap_or(0);
-        self.append_versioned(event, current + 1)
-            .expect("sequential append cannot conflict")
+        // The sequence is computed from the current version, so no conflict is possible
+        // here; record the event directly rather than going through a fallible path.
+        let stored = self.prepare(event);
+        self.versions
+            .insert(stored.aggregate_id.clone(), stored.sequence);
+        self.log.push(stored.clone());
+        stored
     }
 
     fn append_versioned(

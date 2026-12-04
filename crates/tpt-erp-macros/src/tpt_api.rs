@@ -91,8 +91,12 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
     let versioned_response = Ident::new(&format!("{api}_versioned_response"), api.span());
     let openapi_handler = Ident::new(&format!("{api}_openapi"), api.span());
     let docs_handler = Ident::new(&format!("{api}_docs"), api.span());
+    let export_csv = Ident::new(&format!("{api}_export_csv"), api.span());
+    let import_csv = Ident::new(&format!("{api}_import_csv"), api.span());
     let path_openapi = format!("{path}/openapi.json");
     let path_docs = format!("{path}/docs");
+    let path_export_csv = format!("{path}/export.csv");
+    let path_import_csv = format!("{path}/import.csv");
     let schema_name = LitStr::new(&entity_ident.to_string(), entity_ident.span());
     let api_title = LitStr::new(&format!("{entity_ident} API"), entity_ident.span());
 
@@ -229,6 +233,8 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                     .route(#path_id, ::axum::routing::get(#get_one::<S, A>).put(#replace::<S, A>).delete(#delete::<S, A>))
                     .route(#path_openapi, ::axum::routing::get(#openapi_handler))
                     .route(#path_docs, ::axum::routing::get(#docs_handler))
+                    .route(#path_export_csv, ::axum::routing::get(#export_csv::<S, A>))
+                    .route(#path_import_csv, ::axum::routing::post(#import_csv::<S, A>))
                     .with_state(#state_name::<S, A> { source, _auth: ::core::marker::PhantomData })
             }
         }
@@ -411,6 +417,89 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
                 true => ::core::result::Result::Ok(::axum::http::StatusCode::NO_CONTENT),
                 false => ::core::result::Result::Err(#error_name::NotFound),
             }
+        }
+
+        /// Export the rows matching the list filter as CSV. Every page is read, so the export is
+        /// not capped at one page; it runs under the same `List` policy as the list route.
+        #[allow(non_snake_case)]
+        async fn #export_csv<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
+            filter: ::axum::extract::Query<<#entity_ty as ::tpt_erp_entity::EntityTable>::Filter>,
+            principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
+        ) -> ::core::result::Result<::axum::response::Response, #error_name>
+        where
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
+            A: ::tpt_erp_entity::AuthPolicy,
+        {
+            let principal = #require_principal(principal)?;
+            A::authorize(::tpt_erp_entity::Operation::List, &principal)
+                .map_err(|_| #error_name::Forbidden)?;
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            let mut rows: ::std::vec::Vec<#entity_ty> = ::std::vec::Vec::new();
+            let mut page = 1u32;
+            loop {
+                let pagination = ::tpt_erp_entity::Pagination {
+                    page,
+                    per_page: ::tpt_erp_entity::repository::MAX_PER_PAGE,
+                };
+                let found = ::tpt_erp_entity::Repository::<#entity_ty>::list(&*repo, pagination, filter.0.clone())
+                    .await
+                    .map_err(#error_name::from)?;
+                let received = found.items.len();
+                rows.extend(found.items);
+                if received == 0 || rows.len() as u64 >= found.total {
+                    break;
+                }
+                page = page.saturating_add(1);
+            }
+            let body = ::tpt_erp_entity::csv_io::export_csv(&rows)
+                .map_err(|e| #error_name::Internal(e.to_string()))?;
+            ::core::result::Result::Ok(::axum::response::IntoResponse::into_response((
+                [(::axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                body,
+            )))
+        }
+
+        /// Import entities from a CSV body. Every row is parsed and validated before anything is
+        /// written, so a malformed or invalid file writes nothing. Rows are then created one at a
+        /// time, so a backend failure part-way through can leave earlier rows stored. Each row is
+        /// created under the `Create` policy with server-stamped audit fields.
+        #[allow(non_snake_case)]
+        async fn #import_csv<S, A>(
+            state: ::axum::extract::State<#state_name<S, A>>,
+            principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
+            body: ::std::string::String,
+        ) -> ::core::result::Result<(::axum::http::StatusCode, ::axum::Json<::serde_json::Value>), #error_name>
+        where
+            S: ::tpt_erp_entity::RepoSource<#entity_ty>,
+            A: ::tpt_erp_entity::AuthPolicy,
+        {
+            let principal = #require_principal(principal)?;
+            A::authorize(::tpt_erp_entity::Operation::Create, &principal)
+                .map_err(|_| #error_name::Forbidden)?;
+            let rows = ::tpt_erp_entity::csv_io::import_csv::<#entity_ty>(&body)
+                .map_err(|e| #error_name::BadRequest(e.to_string()))?;
+            let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
+                .map_err(#error_name::from)?;
+            let now = ::tpt_erp_entity::audit::now();
+            let mut created = 0usize;
+            for mut entity in rows {
+                ::tpt_erp_entity::EntityTable::stamp_audit(
+                    &mut entity,
+                    now,
+                    principal.subject.as_deref(),
+                    ::core::option::Option::None,
+                );
+                ::tpt_erp_entity::Repository::<#entity_ty>::create(&*repo, entity)
+                    .await
+                    .map_err(#error_name::from)?;
+                created += 1;
+            }
+            ::core::result::Result::Ok((
+                ::axum::http::StatusCode::CREATED,
+                ::axum::Json(::serde_json::json!({ "created": created })),
+            ))
         }
     };
 

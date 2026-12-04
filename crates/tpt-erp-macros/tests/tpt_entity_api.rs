@@ -621,3 +621,95 @@ async fn openapi_document_is_served_and_does_not_shadow_item_routes() {
     .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// CSV import and export on the generated router: a valid file creates every row with
+/// server-stamped audit fields; an invalid file writes nothing; export returns the stored rows
+/// as `text/csv`; and both routes fail closed without a principal.
+#[tokio::test]
+async fn csv_import_and_export_validate_and_fail_closed() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app =
+        ProductApi::router::<_, AllowAll>(repo.clone()).layer(middleware::from_fn(|req, next| {
+            inject_principal(vec![], req, next)
+        }));
+    let now = Utc::now();
+    let header = "id,name,price,created_at,updated_at,created_by,updated_by";
+    let (a, b) = (Id::<Product>::new(), Id::<Product>::new());
+
+    let csv_request = |method: &str, uri: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "text/csv")
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    };
+
+    // A valid file creates both rows.
+    let good = format!(
+        "{header}\n{a},widget,100,{now},{now},tester,tester\n{b},gadget,250,{now},{now},tester,tester\n"
+    );
+    let r = app
+        .clone()
+        .oneshot(csv_request("POST", "/products/import.csv", good))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let summary: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(summary["created"], 2);
+
+    // Audit fields are server-stamped, not the forged "tester" values from the file.
+    let r = request(&app, "GET", &format!("/products/{a}"), None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let stored: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(stored["created_by"], "u1");
+
+    // Export returns the stored rows as CSV.
+    let r = request(&app, "GET", "/products/export.csv", None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "text/csv; charset=utf-8");
+    let text =
+        String::from_utf8(to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "header plus two rows: {text}");
+    assert!(lines[1..].iter().any(|l| l.contains("widget")));
+    assert!(lines[1..].iter().any(|l| l.contains("gadget")));
+
+    // One invalid row (empty required name) rejects the whole file and writes nothing.
+    let c = Id::<Product>::new();
+    let bad = format!(
+        "{header}\n{c},ok,1,{now},{now},tester,tester\n{}, ,1,{now},{now},tester,tester\n",
+        Id::<Product>::new()
+    );
+    let r = app
+        .clone()
+        .oneshot(csv_request("POST", "/products/import.csv", bad))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = request(&app, "GET", &format!("/products/{c}"), None).await;
+    assert_eq!(
+        r.status(),
+        StatusCode::NOT_FOUND,
+        "no row from a rejected file"
+    );
+
+    // Without a principal, both routes refuse rather than running as anonymous.
+    let bare = ProductApi::router::<_, AllowAll>(repo);
+    let r = request(&bare, "GET", "/products/export.csv", None).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = bare
+        .oneshot(csv_request(
+            "POST",
+            "/products/import.csv",
+            format!(
+                "{header}
+"
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}

@@ -53,6 +53,10 @@ pub mod webhook;
 #[cfg(feature = "http")]
 pub mod outbound;
 
+/// Durable (Postgres) dead-letter store for undelivered webhooks.
+#[cfg(all(feature = "http", feature = "sqlx"))]
+pub mod dead_letters_pg;
+
 #[cfg(feature = "sqlx")]
 pub mod db;
 

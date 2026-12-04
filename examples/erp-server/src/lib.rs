@@ -8,6 +8,9 @@
 //! - `GET|POST /oms/orders`, `/oms/orders/{id}`      order records (customers may not update or delete)
 //! - `POST /oms/checkout`           checkout of a basket of lines
 //! - `POST|PUT /pos/sale`           ring a sale at the register
+//! - `GET  /gl/accounts`           chart of accounts (any authenticated principal)
+//! - `GET  /gl/accounts/{id}/balance`  account balance (any authenticated principal)
+//! - `POST /gl/journal`             post a balanced transaction (roles `accountant` or `admin`)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -33,6 +36,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Router, extract::Request};
+use gl::http::GlApp;
 use oms::catalog::new_product;
 use oms::checkout::OmsApp;
 use pos::PosApp;
@@ -56,12 +60,13 @@ pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
     ("SKU-300", "Gift card", 5000, 1000),
 ];
 
-/// Build the vertical routers for one tenant, mounted under `/oms`, `/pos` and `/tms`.
+/// Build the vertical routers for one tenant, mounted under `/oms`, `/pos`, `/tms` and `/gl`.
 pub fn build_tenant_router(tenant: TenantId) -> Router {
     Router::new()
         .nest("/oms", OmsApp::new(tenant).router())
         .nest("/pos", PosApp::new(tenant).router())
         .nest("/tms", TmsApp::new(tenant).router())
+        .nest("/gl", GlApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

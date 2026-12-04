@@ -6,7 +6,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use erp_server::{SEED_PRODUCTS, app};
 use oms::catalog::new_product;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 use tpt_erp_primitives::{Id, Money, Usd};
 use tpt_erp_tenant::auth::{Claims, JwtConfig};
@@ -252,4 +252,98 @@ async fn admin_event_view_needs_the_admin_role() {
             .unwrap()
             .starts_with("text/event-stream")
     );
+}
+
+/// The GL journal is per tenant: a posting made by one tenant does not change another tenant's
+/// balances, and a viewer may read but not post.
+#[tokio::test]
+async fn gl_journal_is_isolated_per_tenant_and_role_gated() {
+    let server = app(SECRET);
+    let acme = token("acme", &["accountant"]);
+    let globex = token("globex", &["accountant"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, accounts) = send(&server, Method::GET, "/gl/accounts", Some(&acme), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let id_of = |code: &str| {
+        accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["code"] == code)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (cash, revenue) = (id_of("1000"), id_of("4000"));
+
+    let posting = json!({
+        "period": "2026-12",
+        "memo": "cash sale",
+        "entries": [
+            { "account": cash, "side": "debit", "amount": "42.00" },
+            { "account": revenue, "side": "credit", "amount": "42.00" },
+        ],
+    });
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/gl/journal",
+        Some(&acme),
+        Some(posting.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/gl/journal",
+        Some(&viewer),
+        Some(posting),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a viewer cannot post");
+
+    let (_, acme_cash) = send(
+        &server,
+        Method::GET,
+        &format!("/gl/accounts/{cash}/balance"),
+        Some(&acme),
+        None,
+    )
+    .await;
+    assert_eq!(acme_cash["debits"], "42.00");
+
+    // Globex has its own journal: the same account id is unknown there, and its cash is untouched.
+    let (status, _) = send(
+        &server,
+        Method::GET,
+        &format!("/gl/accounts/{cash}/balance"),
+        Some(&globex),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, globex_accounts) =
+        send(&server, Method::GET, "/gl/accounts", Some(&globex), None).await;
+    let globex_cash = globex_accounts["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["code"] == "1000")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, globex_balance) = send(
+        &server,
+        Method::GET,
+        &format!("/gl/accounts/{globex_cash}/balance"),
+        Some(&globex),
+        None,
+    )
+    .await;
+    assert_eq!(globex_balance["debits"], "0");
 }

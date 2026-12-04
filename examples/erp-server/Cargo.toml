@@ -13,6 +13,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+gl = { workspace = true }
 oms = { workspace = true }
 pos = { workspace = true }
 tms = { workspace = true }
