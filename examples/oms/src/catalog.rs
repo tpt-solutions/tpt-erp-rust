@@ -2,7 +2,7 @@
 //! surfaces with role-differentiated RBAC.
 //!
 //! * [`Product`] and [`Order`] are `#[derive(TptEntity)]` so the macro generates
-//!   table mapping, validation, audit fields, and an all-optional [`Filter`].
+//!   table mapping, validation, audit fields, and an all-optional `Filter`.
 //! * `#[derive(TptApi)]` turns each into a fully type-safe Axum CRUD router.
 //! * Access is gated by [`AuthPolicy`] implementations that read the verified token's roles:
 //!   [`StaffAuth`] (full access, staff only), [`CatalogAuth`] (products: customers browse,

@@ -1,6 +1,6 @@
 //! Returns / RMA lifecycle for the OMS reference implementation.
 //!
-//! A return references an original [`Order`](crate::catalog::Order) and the specific
+//! A return references an original [`Order`] and the specific
 //! line items / quantities the customer is sending back. It is modeled as its own
 //! event-sourced RMA record with a [`StateMachine`]-enforced status, decoupled from the
 //! order so a *partial* return only reverses the returned stock and refunds the returned

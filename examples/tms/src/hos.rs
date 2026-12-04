@@ -263,7 +263,7 @@ impl HosLog {
     }
 
     /// Append a sealed duty interval, rejecting illegal status transitions and malformed
-    /// intervals. HOS rule breaches are *recorded* (via [`HosLog::violations`]/[`escalations`])
+    /// intervals. HOS rule breaches are *recorded* (via [`HosLog::violations`]/[`HosLog::escalations`])
     /// rather than rejected, so the event series stays complete.
     pub fn append(&mut self, interval: DutyInterval) -> Result<(), HosLogError> {
         if interval.end < interval.start {
@@ -340,7 +340,7 @@ impl HosLog {
         self.driving_since_break() >= H8_BREAK
     }
 
-    /// On-duty time overlapping the rolling `days`-long window ending at [`as_of`].
+    /// On-duty time overlapping the rolling `days`-long window ending at [`Self::as_of`].
     pub fn on_duty_in_days(&self, days: u32) -> Duration {
         let Some(as_of) = self.as_of() else {
             return Duration::ZERO;
@@ -406,7 +406,7 @@ impl HosLog {
         self.violations().is_empty()
     }
 
-    /// Dispatcher escalation records for every current violation, timestamped at [`as_of`].
+    /// Dispatcher escalation records for every current violation, timestamped at [`Self::as_of`].
     pub fn escalations(&self) -> Vec<HosEscalation> {
         let at = self.as_of().unwrap_or_else(Utc::now);
         self.violations()
@@ -441,7 +441,7 @@ impl HosLog {
     }
 
     /// Publish every current escalation to `tms.hos.escalation` on the given bus. Pure
-    /// computation is in [`escalations`]; this is the only side-effecting step.
+    /// computation is in [`Self::escalations`]; this is the only side-effecting step.
     pub async fn publish_escalations(
         &self,
         bus: &dyn EventBus,

@@ -619,7 +619,7 @@ impl ReservationEngine {
     }
 
     /// Release every expired hold, returning the count released. Expired-hold
-    /// detection is cache/TTL-driven (see [`ReservationEngine::is_expired`]).
+    /// detection is cache/TTL-driven (see `ReservationEngine::is_expired`).
     pub async fn sweep_expired(&self) -> Result<u64, ReservationError> {
         let mut candidates = Vec::new();
         for shard in &self.shards {

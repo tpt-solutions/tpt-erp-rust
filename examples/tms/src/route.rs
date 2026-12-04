@@ -27,7 +27,7 @@ pub fn dist(a: &Stop, b: &Stop) -> f64 {
     haversine_km(a.pos, b.pos)
 }
 
-/// Total length of a closed tour: depot → stops[0] → … → stops[n-1] → depot. `tour`
+/// Total length of a closed tour: depot → `stops[0]` → … → `stops[n-1]` → depot. `tour`
 /// is a permutation of stop *indices* into `stops`.
 pub fn tour_distance(stops: &[Stop], tour: &[usize]) -> f64 {
     if tour.is_empty() {
