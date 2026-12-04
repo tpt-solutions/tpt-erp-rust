@@ -80,6 +80,17 @@ The generated router honors pagination + filtering from the query string,
 authorizes every operation through the supplied `AuthPolicy`, and translates
 [`RepositoryError`]s into proper HTTP status codes (404 / 400 / 409 / 500).
 
+On create and replace, it stamps the audit fields from the authenticated principal.
+
+It also serves these routes next to the CRUD routes:
+
+| Route | What it does |
+|-------|--------------|
+| `GET <path>/openapi.json` | OpenAPI document for the entity. |
+| `GET <path>/docs` | A small reference page that renders `openapi.json`. |
+| `GET <path>/export.csv` | RFC 4180 CSV export of the entity. |
+| `POST <path>/import.csv` | CSV import. Every row is validated before any is written. |
+
 ## Notes
 
 - The derived code references `tpt_erp_entity` and (for `TptApi`) `axum`, so

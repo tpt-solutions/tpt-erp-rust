@@ -12,6 +12,10 @@ All notable changes to this crate are documented in this file. This project adhe
 - **Breaking:** removed the wall-clock watchdog (`RuntimeConfig::wall_clock`); fuel is
   the only CPU limit. `RuntimeConfig::max_tables` is now `max_table_elements`.
 - `RuntimeError::Compile` is removed; compile failures are reported as `RuntimeError::InvalidPlugin`.
+- **Breaking:** per-tenant usage billing is removed (`UsageMeter`, `UsageRecord`, `BillingReport`,
+  `PluginRuntime::usage_meter`). Read a call's fuel from `PluginHandle::last_fuel_used()`.
+- Signed plugin registry (`registry` module): a plugin's capability manifest is covered by its signature
+  (domain tag `v2`), and `PluginRegistry::publish` re-verifies on every load.
 
 ## [0.1.0] - 2026-08-03
 

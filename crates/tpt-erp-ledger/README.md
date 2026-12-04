@@ -76,11 +76,20 @@ The bundled [`BalanceProjection`] tracks every account's running balance by
 replaying `LedgerEvent::TransactionPosted`. Rebuilding from scratch always
 equals incremental application — there is no risk of drift.
 
+## Feature flags
+
+| Feature | Adds |
+|---------|------|
+| `postgres` | A Postgres-backed `EventStore`, mirrored and scoped per tenant by Row-Level Security. |
+| `outbox` | Stages appended events in an outbox table and relays them to `tpt-erp-bus` with at-least-once delivery. Requires `tpt-erp-bus`. |
+
+Rebuilding a balance from the journal is also available from the command line: `tpt replay`
+replays the events table, optionally up to an instant (`--until`).
+
 ## Status
 
-Early development (0.1.0). The in-memory store, double-entry rules, and
-projection engine are implemented and tested; a Postgres-backed store and richer
-projections are planned. APIs may change between releases.
+Early development (0.1.0). The in-memory store, double-entry rules, projection engine,
+the Postgres store, and the outbox are implemented and tested. APIs may change between releases.
 
 ## License
 

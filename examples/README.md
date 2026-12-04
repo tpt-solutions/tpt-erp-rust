@@ -10,7 +10,7 @@ a headless domain crate plus a `*-ui` Leptos frontend.
 |---------------|---------------|
 | `quickstart`  | 10-minute quickstart: a type-safe, multi-tenant CRUD API from `tpt-erp-primitives` + `TptEntity` + `TptApi` (zero hand-written routes). |
 | `server`      | Reference Axum server wiring `tpt-erp-tenant` (multi-tenancy + JWT auth) with `tpt-erp-ledger` (append-only event store, double-entry core). Run with `TPT_JWT_SECRET` to enforce real authentication. |
-| `erp-server`  | Unified reference server: OMS, POS and TMS mounted behind one JWT-authenticated, tenant-scoped API, with the bus visualizer at `/admin/events` for administrators. Run with `TPT_JWT_SECRET`. |
+| `erp-server`  | Unified reference server: OMS, POS, TMS and GL mounted behind one JWT-authenticated, tenant-scoped API, with the bus visualizer at `/admin/events` for administrators. Run with `TPT_JWT_SECRET`, and optionally `TPT_OIDC_ISSUER` to verify OIDC tokens. |
 
 ## Reference verticals
 
@@ -32,9 +32,9 @@ a headless domain crate plus a `*-ui` Leptos frontend.
 
 ## Wasm plugins
 
-The `examples/plugins/*` crates are **excluded** from the workspace (they target
-`wasm32-unknown-unknown` and are componentized via `wit-component`). Build and validate
-them with the `tpt` CLI:
+The `examples/plugins/*` crates are **excluded** from the workspace. They target
+`wasm32-unknown-unknown` and build to a core WebAssembly module that uses the
+`tpt-erp-plugin-sdk` ABI. Build and validate them with the `tpt` CLI:
 
 ```bash
 tpt plugin build examples/plugins/pricing

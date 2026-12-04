@@ -1,7 +1,7 @@
 //! Sandboxed WebAssembly plugin runtime for TPT ERP.
 //!
 //! This crate lets operators extend the ERP with custom business logic *safely*: a plugin
-//! is a plain WebAssembly core module built with [`tpt-erp-plugin-sdk`], which exports
+//! is a plain WebAssembly core module built with `tpt-erp-plugin-sdk`, which exports
 //! `alloc` and `run` and imports one host function, `erp::call`. The host runs it under
 //! three independent safety barriers:
 //!

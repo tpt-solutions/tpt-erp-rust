@@ -40,6 +40,16 @@ let page = repo.list(Default::default(), Default::default()).await.unwrap();
 assert_eq!(page.total, 1);
 ```
 
+With the `postgres` feature, `PostgresRepository` backs the same router with SQLx.
+`TenantPostgresRepository` adds a per-tenant scope (see `tpt-erp-tenant` for the RLS side).
+
+### OpenAPI and CSV
+
+- `openapi` builds an OpenAPI document from an entity's field metadata, and
+  `typescript_client` generates typed client functions for it.
+- `csv_io` exports and imports entities as RFC 4180 CSV with typed cells. Import validates every
+  row before writing any of them.
+
 ### Why SQLx (and not SeaORM)
 
 The workspace standardizes on **SQLx**: compile-time checked queries, first-class
@@ -67,8 +77,8 @@ through request extensions by the `tpt-erp-tenant` middleware.
 
 ## Status
 
-Early development (0.1.0). The `InMemoryRepository` and derive-backed flow are
-working; SQLx/Postgres backends are planned. APIs may change between releases.
+Early development (0.1.0). The `InMemoryRepository`, the Postgres repository (feature
+`postgres`), and the derive-backed flow are implemented. APIs may change between releases.
 
 ## License
 

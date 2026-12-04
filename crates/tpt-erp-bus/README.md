@@ -52,6 +52,11 @@ let mut worker = bus.subscribe_jobs("invoice").await?;
 bus.enqueue("invoice", b"job-42").await?;
 ```
 
+## Limits
+
+- The Postgres backend's `publish` refuses payloads over 1 MiB (`BusError::PayloadTooLarge`).
+- Publishes to the Postgres backend hold a global lock, which times out after 5 s rather than waiting indefinitely.
+
 ## Backends
 
 | Backend | Feature | Notes |

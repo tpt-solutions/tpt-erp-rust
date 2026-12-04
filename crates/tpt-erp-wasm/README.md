@@ -85,6 +85,24 @@ tpt plugin build myprice
 tpt plugin run myprice/myprice.wasm '{"sku":"A-1"}' --data host.json
 ```
 
+## Signed plugin registry
+
+`registry` keeps published plugins in a `registry.json` file. A publisher signs a plugin
+with an Ed25519 key, and the signature covers the plugin's capability manifest (domain tag
+`v2`), so the permissions a reviewer approved are the ones that get installed. Every load
+re-verifies the signature through `PluginRegistry::publish`. Signatures made by earlier builds
+must be regenerated.
+
+```sh
+tpt plugin keygen --publisher acme                       # writes the key pair to --out-dir (default .)
+tpt plugin trust --registry registry.json --publisher acme --pub acme.pub
+tpt plugin publish myprice.wasm --registry registry.json --name myprice \
+    --publisher acme --key acme.key --version 1 --capability account_balance
+tpt plugin install --registry registry.json --name myprice --out myprice.wasm
+```
+
+`tpt plugin trust --revoke` withdraws a publisher and every plugin it published.
+
 ## Status
 
 Early development (0.1.0). The runtime, host bindings, and safety guarantees are

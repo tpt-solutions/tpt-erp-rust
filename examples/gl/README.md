@@ -13,6 +13,18 @@ ledger, with no global row locks and replayable read models.
 - **Financial reporting** (`reporting`): CQRS read models for trial balance and balance
   sheet.
 
+## HTTP API
+
+The `router()` in `http` exposes the ledger. `erp-server` mounts it per tenant under `/gl`.
+Every route needs a bearer token.
+
+- `GET /accounts`: the chart of accounts (roles `accountant`, `viewer` or `admin`).
+- `GET /accounts/{id}/balance`: an account's balance (same roles).
+- `POST /journal`: post a balanced transaction (roles `accountant` or `admin`).
+
+Postings are sharded by account, and each distinct shard is locked once, in ascending order, so a
+transaction whose accounts share a shard cannot deadlock.
+
 ## Test
 
 ```bash

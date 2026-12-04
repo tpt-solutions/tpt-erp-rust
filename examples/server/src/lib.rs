@@ -247,7 +247,7 @@ async fn journal(
 ///
 /// `AppState` is injected via an [`Extension`] layer (so the served router stays
 /// `Router<()>` and works with `axum::serve`). Tenant context + the authenticated
-/// [`tpt_erp_entity::auth::Principal`] are resolved per request:
+/// `tpt_erp_entity::auth::Principal` are resolved per request:
 ///
 /// - If `TPT_JWT_SECRET` is set, a real JWT (`HS256`) is **verified** and the tenant is
 ///   taken from the verified `tenant` claim — tenant selection is gated behind a verified
@@ -279,7 +279,7 @@ pub fn app(state: Arc<AppState>) -> Router {
 
 /// Build the application router with JWT (`HS256`) authentication enforced via
 /// `secret`. The tenant is resolved from the verified token's `tenant` claim and the
-/// authenticated [`tpt_erp_entity::auth::Principal`] is stashed for downstream
+/// authenticated `tpt_erp_entity::auth::Principal` is stashed for downstream
 /// `AuthPolicy` checks. Use this (or set `TPT_JWT_SECRET`) for any non-dev deployment.
 pub fn app_with_auth(state: Arc<AppState>, secret: String) -> Router {
     let shared = state.clone();

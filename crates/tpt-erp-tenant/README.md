@@ -51,6 +51,28 @@ Every relevant table gets a policy comparing its tenant column to the
 `app.tenant_id` session setting. The value is always an alphanumeric UUID, so
 there is no SQL-injection surface.
 
+## Authentication and keys *(feature `auth`)*
+
+`auth` verifies HS256 bearer tokens. The `jwks` module parses a JWKS document and verifies
+RS256 and ES256 tokens. The token's `alg` selects the verifier, so an asymmetric key set is
+never checked as an HMAC secret.
+
+## Outbound HTTP *(feature `http`)*
+
+- `outbound::discover_jwks_uri` and `JwksSource::from_issuer` resolve a provider's keys through
+  OIDC discovery. The issuer must match and `jwks_uri` must be HTTPS. `JwksSource` refreshes on an
+  interval and serves stale keys on error. `refreshed_auth_middleware` verifies tokens against it.
+- `webhook::sign` and `webhook::verify` produce and check HMAC-SHA256 signatures over the timestamp
+  and body, with a replay window.
+- `outbound::deliver_webhook_with_retry` retries with exponential backoff. 4xx responses are not retried.
+- A webhook that cannot be delivered goes to a `DeadLetterSink`: the in-memory `DeadLetterQueue`,
+  or `PostgresDeadLetterQueue` (with `sqlx`), which keeps dead letters across restarts.
+  A record that cannot be stored is reported as `OutboundError::DeadLetterNotStored`, never dropped.
+
+`http` pulls in `reqwest` and `rustls`. TLS uses the pure-Rust `rustls-rustcrypto` provider, which
+is pre-release and unaudited. No test performs a real TLS handshake yet, so review it before
+relying on it in production.
+
 ## Axum integration *(feature `axum`)*
 
 ```toml

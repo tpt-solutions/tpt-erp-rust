@@ -50,10 +50,40 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 - CI now runs the `#[ignore]` stress/load tests in a dedicated job, and pins the
   declared MSRV.
 - A dedicated CI workflow builds and WIT-validates the six WASM plugin guests.
+- OIDC discovery in `tpt-erp-tenant`: `discover_jwks_uri` and `JwksSource::from_issuer` (the issuer must
+  match and `jwks_uri` must be HTTPS). `erp-server` verifies RS256/ES256 tokens against the provider's keys
+  when `TPT_OIDC_ISSUER` is set, refreshed every `TPT_OIDC_REFRESH_SECS` (default 300). It refuses to start if discovery fails.
+- Outbound webhooks in `tpt-erp-tenant`: HMAC-SHA256 signing with a replay window, `deliver_webhook_with_retry`
+  with exponential backoff (4xx responses are not retried), and dead-letter storage: an in-memory
+  `DeadLetterQueue` and a `PostgresDeadLetterQueue` (features `http` + `sqlx`). A record that cannot be stored
+  is reported as `OutboundError::DeadLetterNotStored`, never dropped.
+- Signed plugin registry: `tpt plugin keygen|trust|publish|install` over a `registry.json` file. The signature
+  covers the plugin's capability manifest, and every load re-verifies it.
+- `tpt openapi <spec.json> [--out] [--ts]` emits an OpenAPI document and a TypeScript client from an entity spec.
+- `tpt new` (api, vertical and plugin templates), `tpt entity new`, `tpt plugin test` (recorded cases with output
+  and fuel assertions), and `tpt replay [--journal] [--until]` to rebuild balances from the event journal.
+- `TptApi` routes: `<path>/openapi.json`, `<path>/docs`, `GET <path>/export.csv` (RFC 4180) and
+  `POST <path>/import.csv` (every row is validated before any is written). Generated handlers stamp the audit
+  fields from the principal on create and replace.
+- `GET /balances?as_of=<unix-seconds>` on the reference server: point-in-time balances.
+- GL HTTP API (`/accounts`, `/accounts/{id}/balance`, `POST /journal`) mounted per tenant under `/gl` in
+  `erp-server`. Reads need `accountant`, `viewer` or `admin`; posting needs `accountant` or `admin`.
+- Tenant-aware Postgres repository in `tpt-erp-entity`, list filter pushdown in the Postgres path, and a Helm
+  server-secrets template.
+- Release tooling: a release-plz workflow, a report-only coverage job, PR-only semver checks, and docs builds with `-D warnings`.
+- Docker image: a static musl binary on `scratch` (about 5.9 MB), running as UID 10001.
 
 ### Changed
 - Reconciled the declared MSRV across `Cargo.toml`, `rust-toolchain.toml`, and the
   `Dockerfile` (all `1.97`).
+- **Breaking:** plugin signatures use domain tag `v2` and cover the capability manifest. Signatures made by
+  earlier builds must be re-signed.
+- JWKS verification and the outbound TLS stack no longer use `ring`. RS256 and ES256 use the `rsa` and `p256`
+  crates, and HTTPS uses `rustls-rustcrypto`. That provider is pre-release and unaudited, and no test performs a
+  real TLS handshake yet.
+- The Postgres event bus refuses payloads over 1 MiB (`BusError::PayloadTooLarge`), indexes subject lookups, and
+  bounds the global publish lock with a 5 s `lock_timeout`.
+- Dependency upgrades: `leptos` 0.8, `redis` 1.8, `syn` 3, and `base64` 0.23.
 
 ### Fixed
 - OMS product catalog: the `StaffAuth` policy ignored the caller's roles, so any authenticated token could
@@ -67,6 +97,11 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   Redis connection no longer wrapped in a process-wide `Mutex`; `Money::allocate` is
   fallible; checked arithmetic helpers; double-entry balance enforced at apply time;
   GL period-close enforcement; POS pre-tax discount; and more.
+- GL journal posting could deadlock when two accounts in one transaction hashed to the same shard. Each
+  distinct shard is now locked once, in ascending order.
+- Ledger: `is_balanced` returns `false` on arithmetic overflow instead of wrapping, and the in-memory event
+  store no longer panics on append.
+- Backend CI tests fail, rather than skip, when the services they need are missing.
 
 ## [0.1.0] - 2026-08-11
 

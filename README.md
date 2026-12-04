@@ -27,10 +27,13 @@ of ERP projects — data corruption, customization forks, and batch bottlenecks 
 | `tpt-erp-entity` | Runtime traits for the derives + an in-memory `Repository`, validation, audit, and RBAC hooks. |
 | `tpt-erp-ledger` | Event-sourced double-entry core, append-only `EventStore`, and a CQRS projection engine. |
 | `tpt-erp-tenant` | Isolation between companies, business units or clients inside one deployment: Postgres RLS + per-request tenant context (Axum extractor/middleware). A single company can use one tenant. |
-| `tpt-erp-wasm` | `wasmi` sandbox for safe, computation-only, hot-loadable business-logic plugins. |
+| `tpt-erp-wasm` | `wasmi` sandbox for safe, computation-only, hot-loadable business-logic plugins, plus the signed plugin registry. |
+| `tpt-erp-plugin-sdk` | Guest-side SDK for writing plugins: the `erp::call` bindings and the `export_plugin!` macro. |
 | `tpt-erp-bus` | Event/pub-sub + background-job transport (Postgres-backed, in-memory reference). |
 | `tpt-erp-cache` | Tenant-scoped sessions + CQRS read-model cache (Redis/Dragonfly, in-memory reference). |
-| `tpt-erp-cli` | `tpt` CLI: scaffold, build, validate, and run WIT-based WebAssembly plugins. |
+| `tpt-erp-observability` | `tracing` subscriber driven by `RUST_LOG` and a Prometheus `/metrics` endpoint. |
+| `tpt-erp-mqtt` | Small async MQTT 3.1.1 client for IoT ingestion (QoS 0 publish, QoS 1 subscribe). |
+| `tpt-erp-cli` | `tpt` CLI: scaffold services and plugins, build, test, validate, run and sign WebAssembly plugins, mint dev tokens, replay the ledger, and emit OpenAPI and TypeScript clients. |
 | `tpt-erp-frontend` | Leptos WASM storefront demo reusing `tpt-erp-primitives` types in the browser. |
 
 ## Project layout
@@ -43,21 +46,24 @@ docs/        # architecture & usage documentation
 
 ## Status
 
-This repository is in **Phase 6: Post-Hardening Review** — all six reference ERPs
-(3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS, Fleet/TMS) are
-implemented, the framework core has been through a full-source security/correctness
-review (Phases 5 & 6), and the remaining hardening items have been resolved. See
-[`todo.md`](./todo.md) for the roadmap and the review's resolved items.
+All six reference ERPs (3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS,
+Fleet/TMS) are implemented. The framework core has been through a full-source security and
+correctness review (Phases 5 and 6), and a later independent review (Phase 7) is tracked in
+[`todo.md`](./todo.md) along with the roadmap. See [`CHANGELOG.md`](./CHANGELOG.md) for what changed
+and any breaking changes.
 
 - [x] Workspace + `tpt-erp-primitives` (`Money`, `Id`, currency markers) and `StateMachine` derive macro
-- [x] `tpt-erp-macros`: `TptEntity` + `TptApi` derives (validation, audit, filter, Axum CRUD router, RBAC)
+- [x] `tpt-erp-macros`: `TptEntity` + `TptApi` derives (validation, audit, filter, Axum CRUD router, RBAC, CSV import/export, OpenAPI)
 - [x] `tpt-erp-entity` runtime traits + in-memory **and Postgres (`sqlx`)** `Repository`
-- [x] `tpt-erp-ledger` event store (in-memory + Postgres mirror), double-entry rules, CQRS projection engine
-- [x] `tpt-erp-tenant` identification + Postgres RLS + **real JWT (HS256) auth** (Axum middleware behind the `auth` feature)
-- [x] `tpt-erp-wasm` `wasmi` sandbox (computation-only, fuel/memory limited, hot-swap)
+- [x] `tpt-erp-ledger` event store (in-memory + Postgres mirror), double-entry rules, CQRS projection engine, replay
+- [x] `tpt-erp-tenant` identification + Postgres RLS + JWT auth (HS256, plus RS256/ES256 via OIDC discovery and refreshed JWKS)
+- [x] Outbound webhooks with HMAC signing, retries and durable dead letters (`tpt-erp-tenant`, `http` feature)
+- [x] `tpt-erp-wasm` `wasmi` sandbox (computation-only, fuel/memory limited, hot-swap) and a signed plugin registry
 - [x] `tpt-erp-bus` (in-memory + Postgres) and `tpt-erp-cache` (in-memory + Redis/Dragonfly)
-- [x] `tpt-erp-cli` plugin tooling (`plugin new|build|validate|run`, `seed-demo`, `token`) and `tpt-erp-frontend` Leptos demo
+- [x] `tpt-erp-cli`: `tpt new`, `entity new`, `plugin new|build|test|validate|run|keygen|publish|install`, `openapi`, `replay`, `seed-demo`, `token`
+- [x] `tpt-erp-frontend` Leptos demo
 - [x] Reference implementations: 3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS, Fleet/TMS
+- [x] `erp-server`: OMS, POS, TMS and GL behind one JWT-authenticated, tenant-scoped API
 
 ## Quickstart
 
