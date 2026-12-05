@@ -129,6 +129,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "ap"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
+
+[[package]]
 name = "ar"
 version = "0.1.0"
 dependencies = [
@@ -995,6 +1013,7 @@ checksum = "a1731451909bde27714eacba19c2566362a7f35224f52b153d3f42cf60f72472"
 name = "erp-server"
 version = "0.1.0"
 dependencies = [
+ "ap",
  "ar",
  "axum",
  "bus-visualizer",

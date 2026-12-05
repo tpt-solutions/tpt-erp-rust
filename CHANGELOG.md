@@ -26,7 +26,17 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   `POST /ar/credit-notes` (billers); `GET /ar/ageing` (buckets as of `as_of`, default today) and
   `GET /ar/customers/{id}/statement`. Tax rates by code (`S` 10%, `Z`/`E` 0%) are placeholders. The vertical
   keeps its own ledger, like OMS, so it does not share the server's GL journal.
-- GL demo chart gains `2200 Sales Tax Payable` (liability), used by receivables tax postings.
+- Payables vertical, `examples/ap` (framework ask A13), mounted at `/ap` on the server: vendor CRUD
+  (clerks change); bills with `POST|GET /ap/bills`, `GET|PUT /ap/bills/{id}` (drafts and rejected bills,
+  else 412), `/submit` (clerks), `/approve` and `/reject` (approvers; an approver cannot approve a bill they
+  submitted, 403), `/cancel` (drafts), `/match`; approval posts expense and input tax against payable. Duplicate
+  vendor references are refused (409). Payments `POST /ap/payments` (treasurers; all allocations checked
+  before anything posts). Bank-account changes need a second person: `GET /ap/vendors/{id}/bank` and
+  `POST /ap/vendors/{id}/bank-change` (202) and `/approve` (403 for the requester); responses show the last
+  four characters only. `GET /ap/ageing` buckets open bills as `ar` does. The match route reports no match
+  until purchase orders and receipts exist (proc, A14; inv receipts), rather than a false clean match.
+- GL demo chart gains `2200 Sales Tax Payable` (liability), used by receivables tax postings; and
+  `1400 Input Tax Receivable` (asset) and `6000 Operating Expenses` (expense), used by payables postings.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

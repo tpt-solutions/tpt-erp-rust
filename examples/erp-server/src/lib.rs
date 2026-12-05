@@ -34,6 +34,10 @@
 //! - `GET|POST /ar/invoices`, `GET|PUT /ar/invoices/{id}`  invoices; `/issue` (billers) numbers and posts to the ledger, `/void` (admin), `/cancel` a draft
 //! - `POST /ar/invoices/{id}/payments`  record a payment (collectors, admins); `POST /ar/credit-notes` (billers)
 //! - `GET /ar/ageing`, `GET /ar/customers/{id}/statement`  ageing buckets and statements (receivables roles)
+//! - `GET|POST /ap/vendors`  vendor CRUD (clerks change vendors)
+//! - `GET|POST /ap/bills`, `GET|PUT /ap/bills/{id}`  bills; `/submit` (clerks), `/approve` and `/reject` (approvers, never the submitter), `/cancel` a draft, `/match`
+//! - `POST /ap/payments`  pay approved bills (treasurers); `GET /ap/vendors/{id}/bank`, `POST /ap/vendors/{id}/bank-change` and `/bank-change/approve` (dual control)
+//! - `GET /ap/ageing`  payables ageing by vendor (payables roles)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -92,6 +96,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/gl", GlApp::new(tenant).router())
         .nest("/inv", inv::InvApp::new(tenant).router())
         .nest("/ar", ar::ArApp::new(tenant).router())
+        .nest("/ap", ap::ApApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

@@ -141,6 +141,10 @@ pub struct DemoAccounts<C: Currency> {
     pub sales_revenue: AccountId,
     /// Sales tax collected and owed to the tax authority (a liability).
     pub sales_tax_payable: AccountId,
+    /// Sales tax paid on purchases, recoverable from the tax authority (an asset).
+    pub input_tax: AccountId,
+    /// Ordinary operating spend that is not stock (an expense).
+    pub operating_expense: AccountId,
     pub cogs: AccountId,
     pub fx_gain_loss: AccountId,
     /// Cumulative translation adjustment (a reporting-currency equity account that
@@ -176,6 +180,16 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "Sales Tax Payable",
         AccountType::Liability,
     ));
+    let input_tax = coa.add(Account::new(
+        "1400",
+        "Input Tax Receivable",
+        AccountType::Asset,
+    ));
+    let opex = coa.add(Account::new(
+        "6000",
+        "Operating Expenses",
+        AccountType::Expense,
+    ));
     let cogs = coa.add(Account::new(
         "5000",
         "Cost of Goods Sold",
@@ -197,6 +211,8 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         retained_earnings: re,
         sales_revenue: rev,
         sales_tax_payable: tax,
+        input_tax,
+        operating_expense: opex,
         cogs,
         fx_gain_loss: fx,
         cum_translation_adjustment: cta,

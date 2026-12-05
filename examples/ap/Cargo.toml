@@ -1,0 +1,31 @@
+[package]
+name = "ap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Reference Payables vertical on TPT ERP: vendors, bills with approval and ledger posting, payments, dual-control bank changes and ageing (framework ask A13)."
+keywords = ["erp", "payables", "accounts-payable", "approval"]
+categories = ["data-structures", "rust-patterns"]
+
+[dependencies]
+tpt-erp-entity = { workspace = true }
+tpt-erp-primitives = { workspace = true }
+tpt-erp-ledger = { workspace = true }
+tpt-erp-tenant = { workspace = true }
+gl = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rust_decimal = { workspace = true }
+chrono = { workspace = true }
+axum = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+
+[lints]
+workspace = true

@@ -648,6 +648,52 @@ async fn inventory_is_mounted_and_role_gated_under_inv() {
 }
 
 #[tokio::test]
+async fn payables_are_mounted_and_role_gated_under_ap() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let clerk = token("acme", &["ap_clerk"]);
+    let treasurer = token("acme", &["treasurer"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/ap/ageing", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/ap/ageing", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row = serde_json::to_value(ap::vendors::new_vendor("Supplies Ltd", 30, "tester")).unwrap();
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/ap/vendors",
+        Some(&clerk),
+        Some(row.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/ap/vendors",
+        Some(&treasurer),
+        Some(row),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a treasurer does not change vendors"
+    );
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/ap/payments",
+        Some(&clerk),
+        Some(json!({ "allocations": [], "method": "ach", "date": "2026-12-15" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only treasurers pay");
+}
+
+#[tokio::test]
 async fn receivables_are_mounted_and_role_gated_under_ar() {
     let server = app(SECRET.as_bytes().to_vec());
     let biller = token("acme", &["biller"]);
