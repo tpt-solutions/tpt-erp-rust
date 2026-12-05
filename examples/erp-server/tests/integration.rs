@@ -648,6 +648,58 @@ async fn inventory_is_mounted_and_role_gated_under_inv() {
 }
 
 #[tokio::test]
+async fn procurement_is_mounted_and_role_gated_under_proc() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let requester = token("acme", &["requester"]);
+    let receiver = token("acme", &["receiver"]);
+    let buyer = token("acme", &["buyer"]);
+
+    let (status, body) = send(&server, Method::GET, "/proc/orders", Some(&buyer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/proc/orders", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row =
+        serde_json::to_value(proc::suppliers::new_supplier("Paper Co", 30, "tester")).unwrap();
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/proc/suppliers",
+        Some(&requester),
+        Some(row.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "requesters do not change suppliers"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/proc/suppliers",
+        Some(&buyer),
+        Some(row),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/proc/orders/00000000-0000-0000-0000-000000000000/receipts",
+        Some(&receiver),
+        Some(json!({ "lines": [{ "line": 1, "qty": "1" }] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "receivers reach the receipt route"
+    );
+}
+
+#[tokio::test]
 async fn payables_are_mounted_and_role_gated_under_ap() {
     let server = app(SECRET.as_bytes().to_vec());
     let clerk = token("acme", &["ap_clerk"]);

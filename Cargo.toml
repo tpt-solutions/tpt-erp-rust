@@ -32,6 +32,7 @@ members = [
     "examples/inv",
     "examples/ar",
     "examples/ap",
+    "examples/proc",
     "examples/flow",
     "examples/bus-visualizer",
 ]
@@ -76,6 +77,7 @@ tms = { path = "examples/tms", version = "0.1.0" }
 inv = { path = "examples/inv", version = "0.1.0" }
 ar = { path = "examples/ar", version = "0.1.0" }
 ap = { path = "examples/ap", version = "0.1.0" }
+proc = { path = "examples/proc", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }
 

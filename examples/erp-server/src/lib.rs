@@ -38,6 +38,10 @@
 //! - `GET|POST /ap/bills`, `GET|PUT /ap/bills/{id}`  bills; `/submit` (clerks), `/approve` and `/reject` (approvers, never the submitter), `/cancel` a draft, `/match`
 //! - `POST /ap/payments`  pay approved bills (treasurers); `GET /ap/vendors/{id}/bank`, `POST /ap/vendors/{id}/bank-change` and `/bank-change/approve` (dual control)
 //! - `GET /ap/ageing`  payables ageing by vendor (payables roles)
+//! - `GET|POST /proc/suppliers`  supplier CRUD (buyers change suppliers)
+//! - `GET|POST /proc/requisitions`, `GET|PUT /proc/requisitions/{id}`  requisitions (requesters see their own); `/submit` (requester), `/approve` and `/reject` (approvers), `/to-po` (buyers)
+//! - `GET|POST /proc/orders`, `GET|PUT /proc/orders/{id}`  purchase orders; `/submit` and `/approve` (never by the submitter; above the limit an approver), `/cancel`, `/close`
+//! - `POST /proc/orders/{id}/receipts`  book goods in (receivers; over-receipt is 409; a client reference replays); `GET` lists them
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -97,6 +101,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/inv", inv::InvApp::new(tenant).router())
         .nest("/ar", ar::ArApp::new(tenant).router())
         .nest("/ap", ap::ApApp::new(tenant).router())
+        .nest("/proc", proc::ProcApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

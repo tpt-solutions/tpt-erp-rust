@@ -37,6 +37,14 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   until purchase orders and receipts exist (proc, A14; inv receipts), rather than a false clean match.
 - GL demo chart gains `2200 Sales Tax Payable` (liability), used by receivables tax postings; and
   `1400 Input Tax Receivable` (asset) and `6000 Operating Expenses` (expense), used by payables postings.
+- Procurement vertical, `examples/proc` (framework ask A14), mounted at `/proc` on the server: supplier
+  CRUD (buyers change); requisitions (requesters see and edit only their own drafts; `/submit`, `/approve`
+  and `/reject`, with no self-approval; `/to-po` converts an approved requisition into a draft order);
+  purchase orders (`/submit`, `/approve` with an approval limit of 1000.00 above which an approver or admin
+  must approve, `/cancel`, `/close`); goods receipts `POST|GET /orders/{id}/receipts` (receivers; over-receipt
+  is 409; a repeated client reference replays the first receipt; each receipt posts inventory against goods
+  received not invoiced). Stock is not moved in `inv`, which keeps its own ledger.
+- GL demo chart gains `2100 Goods Received Not Invoiced` (liability), used by procurement receipts.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

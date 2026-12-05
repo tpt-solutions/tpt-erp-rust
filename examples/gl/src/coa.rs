@@ -143,6 +143,8 @@ pub struct DemoAccounts<C: Currency> {
     pub sales_tax_payable: AccountId,
     /// Sales tax paid on purchases, recoverable from the tax authority (an asset).
     pub input_tax: AccountId,
+    /// Goods received on a purchase order but not yet invoiced (a liability until the bill clears it).
+    pub goods_received_not_invoiced: AccountId,
     /// Ordinary operating spend that is not stock (an expense).
     pub operating_expense: AccountId,
     pub cogs: AccountId,
@@ -180,6 +182,11 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "Sales Tax Payable",
         AccountType::Liability,
     ));
+    let grni = coa.add(Account::new(
+        "2100",
+        "Goods Received Not Invoiced",
+        AccountType::Liability,
+    ));
     let input_tax = coa.add(Account::new(
         "1400",
         "Input Tax Receivable",
@@ -212,6 +219,7 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         sales_revenue: rev,
         sales_tax_payable: tax,
         input_tax,
+        goods_received_not_invoiced: grni,
         operating_expense: opex,
         cogs,
         fx_gain_loss: fx,

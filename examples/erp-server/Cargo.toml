@@ -20,6 +20,7 @@ tms = { workspace = true }
 inv = { workspace = true }
 ar = { workspace = true }
 ap = { workspace = true }
+proc = { workspace = true }
 bus-visualizer = { path = "../bus-visualizer" }
 tpt-erp-bus = { workspace = true }
 tpt-erp-primitives = { workspace = true }
