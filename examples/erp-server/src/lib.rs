@@ -7,6 +7,9 @@
 //! - `GET|POST /oms/products`, `/oms/products/{id}`  catalog CRUD, RBAC from the token's roles
 //! - `GET|POST /oms/orders`, `/oms/orders/{id}`      order records (customers may not update or delete)
 //! - `POST /oms/checkout`           checkout of a basket of lines
+//! - `POST /oms/orders/{id}/transition`  staff move an order along its state machine
+//! - `POST /oms/orders/{id}/returns`    request a return of shipped units (the customer or staff)
+//! - `POST /oms/backorders/fulfill`    staff fulfil backordered lines once stock arrives
 //! - `POST|PUT /pos/sale`           ring a sale at the register
 //! - `GET  /gl/accounts`           chart of accounts (roles `accountant`, `viewer` or `admin`)
 //! - `GET  /gl/accounts/{id}/balance`  account balance (same roles)

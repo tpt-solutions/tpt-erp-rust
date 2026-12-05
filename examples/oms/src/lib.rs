@@ -19,6 +19,7 @@
 
 pub mod catalog;
 pub mod checkout;
+pub mod operations;
 pub mod promo;
 pub mod reservation;
 pub mod returns;

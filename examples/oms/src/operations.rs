@@ -1,0 +1,540 @@
+//! Order operations (framework ask A31): an order transition, a return request and backorder
+//! fulfilment. Mounted under `/oms` by [`crate::checkout::OmsApp::router`].
+//!
+//! Roles (`docs/domains/oms.md` section 2): staff move orders and fulfil backorders. A return may
+//! be requested by the customer who placed the order, or by staff.
+//!
+//! The customer is matched by the token's `subject`, which must be the order's customer id. Until
+//! the identity provider issues that id, only staff can request a return.
+
+use std::collections::HashMap;
+
+use axum::body::Bytes;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use chrono::Utc;
+use serde::Deserialize;
+use tpt_erp_entity::{Principal, ReplaceOutcome, Repository, Version, Versioned};
+use tpt_erp_primitives::Id;
+
+use crate::catalog::{Order, OrderRow, OrderStatus, STAFF_ROLES};
+use crate::checkout::{OmsApp, json_error, parse_body, require_principal};
+use crate::returns::{RmaLine, RmaProcessor, RmaStatus};
+use crate::saga::SagaLine;
+
+/// The operations routes, with `app` as their state.
+pub(crate) fn routes(app: OmsApp) -> Router {
+    Router::new()
+        .route("/orders/{id}/transition", post(transition_order))
+        .route("/orders/{id}/returns", post(request_return))
+        .route("/backorders/fulfill", post(fulfill_backorders))
+        .with_state(app)
+}
+
+/// `POST /oms/orders/{id}/transition` body: the status to move to.
+#[derive(Deserialize)]
+struct TransitionBody {
+    to: OrderStatus,
+}
+
+fn is_staff(principal: &Principal) -> bool {
+    principal
+        .roles
+        .iter()
+        .any(|r| STAFF_ROLES.contains(&r.as_str()))
+}
+
+async fn load_order(app: &OmsApp, id: Id<Order>) -> Result<Versioned<OrderRow>, Response> {
+    match app.orders.get_versioned(id).await {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err(json_error(StatusCode::NOT_FOUND, "order not found")),
+        Err(_) => Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal error",
+        )),
+    }
+}
+
+/// Write `order` only if it is still at `version`, so two writers cannot both move the same
+/// order.
+async fn save_order(
+    app: &OmsApp,
+    id: Id<Order>,
+    order: OrderRow,
+    version: Version,
+) -> Result<OrderRow, Response> {
+    match app.orders.replace_versioned(id, order, Some(version)).await {
+        Ok(ReplaceOutcome::Replaced(saved)) => Ok(saved.entity),
+        Ok(ReplaceOutcome::VersionMismatch { .. }) => Err(json_error(
+            StatusCode::CONFLICT,
+            "the order changed; read it again and retry",
+        )),
+        Ok(ReplaceOutcome::NotFound) => Err(json_error(StatusCode::NOT_FOUND, "order not found")),
+        Err(_) => Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal error",
+        )),
+    }
+}
+
+/// `POST /oms/orders/{id}/transition`: staff move an order along its state machine. A return is
+/// not a plain transition: it goes through `POST /oms/orders/{id}/returns`, which also creates the
+/// return record.
+///
+/// Errors: 401, 403; 404 unknown order; 409 a move the state machine does not allow, or a stale
+/// version; 422 a body that does not name a status, or `ReturnRequested`.
+async fn transition_order(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Order>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
+        return *refusal;
+    }
+    let TransitionBody { to } = match parse_body(&body) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return *refusal,
+    };
+    if to == OrderStatus::ReturnRequested {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a return is requested through POST /oms/orders/{id}/returns",
+        );
+    }
+    let Versioned {
+        entity: mut order,
+        version,
+    } = match load_order(&app, id).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let from = order.status;
+    order.status = match from.transition(to) {
+        Ok(next) => next,
+        Err(_) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                format!("an order cannot move from {from:?} to {to:?}"),
+            );
+        }
+    };
+    order.updated_at = Utc::now();
+    match save_order(&app, id, order, version).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(refusal) => refusal,
+    }
+}
+
+/// Quantities already returned for `order` in return records that are not rejected, by SKU.
+fn returned_quantities(app: &OmsApp, order: Id<Order>) -> HashMap<String, u32> {
+    let returns = app.returns.lock().expect("return store lock");
+    let mut totals = HashMap::new();
+    for rma in returns
+        .iter()
+        .filter(|rma| rma.order == order && rma.status != RmaStatus::Rejected)
+    {
+        for line in &rma.lines {
+            *totals.entry(line.sku.as_str().to_string()).or_insert(0) += line.qty;
+        }
+    }
+    totals
+}
+
+/// `POST /oms/orders/{id}/returns` body: the lines and quantities sent back.
+///
+/// The order moves from `Shipped` to `ReturnRequested` and a return record is created in the
+/// `Requested` state. Stock comes back and the refund posts when the return is received and
+/// refunded, which these routes do not do yet.
+///
+/// Errors: 401; 403 when the caller is neither the customer nor staff; 404 unknown order; 409 an
+/// order that has not shipped, or a stale version; 422 an empty return, a zero quantity, a SKU not
+/// on the order, or more units than were ordered less what is already returned.
+async fn request_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Order>>,
+    body: Bytes,
+) -> Response {
+    let Some(Extension(principal)) = principal else {
+        return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let lines: Vec<RmaLine> = match parse_body(&body) {
+        Ok(lines) => lines,
+        Err(refusal) => return *refusal,
+    };
+    if lines.is_empty() || lines.iter().any(|line| line.qty == 0) {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a return needs at least one line, each with a quantity of at least one",
+        );
+    }
+    let Versioned {
+        entity: mut order,
+        version,
+    } = match load_order(&app, id).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let customer = order.customer.as_str().to_string();
+    let is_customer = principal.subject.as_deref() == Some(customer.as_str());
+    if !is_customer && !is_staff(&principal) {
+        return json_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+
+    let mut requested: HashMap<String, u32> = HashMap::new();
+    for line in &lines {
+        *requested.entry(line.sku.as_str().to_string()).or_insert(0) += line.qty;
+    }
+    let already = returned_quantities(&app, id);
+    for (sku, qty) in &requested {
+        let ordered: u32 = order
+            .lines
+            .iter()
+            .filter(|line| &line.sku == sku)
+            .map(|line| line.qty)
+            .sum();
+        if ordered == 0 {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a returned SKU is not on this order",
+            );
+        }
+        if already.get(sku).copied().unwrap_or(0) + qty > ordered {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the return is more than was ordered",
+            );
+        }
+    }
+
+    let from = order.status;
+    order.status = match from.transition(OrderStatus::ReturnRequested) {
+        Ok(next) => next,
+        Err(_) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                format!("an order in {from:?} cannot take a return"),
+            );
+        }
+    };
+    order.updated_at = Utc::now();
+    if let Err(refusal) = save_order(&app, id, order, version).await {
+        return refusal;
+    }
+
+    let rma = RmaProcessor::new(
+        app.reservation.clone(),
+        app.journal.clone(),
+        app.coa.clone(),
+    )
+    .request(id, lines);
+    app.returns
+        .lock()
+        .expect("return store lock")
+        .push(rma.clone());
+    (StatusCode::CREATED, Json(rma)).into_response()
+}
+
+/// `POST /oms/backorders/fulfill` body: the backordered lines to fulfil now that stock has come in.
+///
+/// Errors: 401, 403; 409 when the saga cannot fulfil the lines; 422 an empty list.
+async fn fulfill_backorders(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
+        return *refusal;
+    }
+    let lines: Vec<SagaLine> = match parse_body(&body) {
+        Ok(lines) => lines,
+        Err(refusal) => return *refusal,
+    };
+    if lines.is_empty() {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "no backordered lines given",
+        );
+    }
+    match app.fulfill_backorders(&lines).await {
+        Ok(outcome) => Json(outcome).into_response(),
+        Err(_) => json_error(
+            StatusCode::CONFLICT,
+            "the backorders could not be fulfilled",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{Customer, OrderLine, new_order};
+    use crate::reservation::{Sku, demo_tenant};
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+    use tpt_erp_primitives::{Money, Usd};
+
+    fn principal(subject: Option<&str>, roles: &[&str]) -> Principal {
+        Principal {
+            subject: subject.map(str::to_string),
+            tenant: Some("oms-demo".to_string()),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+        }
+    }
+
+    /// Store an order for `customer` in `status`: three units of `sku` at 10.00.
+    async fn stored_order(
+        app: &OmsApp,
+        customer: Id<Customer>,
+        status: OrderStatus,
+        sku: Id<Sku>,
+    ) -> Id<Order> {
+        let line = OrderLine {
+            product: Id::new(),
+            sku: sku.as_str().to_string(),
+            qty: 3,
+            unit_price: Money::<Usd>::from_major(10),
+        };
+        let mut row = new_order(customer, vec![line], Money::<Usd>::from_major(30), "test");
+        row.status = status;
+        let id = row.id;
+        app.orders.create(row).await.expect("store order");
+        id
+    }
+
+    /// Send one request through the operations router as `principal` (or anonymously).
+    async fn send(
+        app: &OmsApp,
+        principal: Option<Principal>,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut router = app.router();
+        if let Some(principal) = principal {
+            router = router.layer(Extension(principal));
+        }
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+            .expect("request");
+        let response = router.oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn return_lines(sku: Id<Sku>, qty: u32) -> Value {
+        json!([{
+            "sku": sku.as_str(),
+            "qty": qty,
+            "unit_price": { "amount": "10.00", "currency": "USD" },
+        }])
+    }
+
+    #[tokio::test]
+    async fn staff_transition_follows_the_state_machine() {
+        let app = OmsApp::new(demo_tenant());
+        let id = stored_order(&app, Id::new(), OrderStatus::Cart, Id::new()).await;
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let uri = format!("/orders/{}/transition", id.as_str());
+
+        let (status, body) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &uri,
+            Some(json!({ "to": "Fulfilled" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        let (status, body) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &uri,
+            Some(json!({ "to": "Reserved" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "Reserved");
+
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            &uri,
+            Some(json!({ "to": "ReturnRequested" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    #[tokio::test]
+    async fn transition_is_staff_only() {
+        let app = OmsApp::new(demo_tenant());
+        let id = stored_order(&app, Id::new(), OrderStatus::Cart, Id::new()).await;
+        let uri = format!("/orders/{}/transition", id.as_str());
+        let customer = Some(principal(Some("someone"), &[]));
+        let (status, body) = send(
+            &app,
+            customer,
+            "POST",
+            &uri,
+            Some(json!({ "to": "Reserved" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "forbidden");
+    }
+
+    #[tokio::test]
+    async fn only_the_customer_or_staff_may_request_a_return() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let uri = format!("/orders/{}/returns", id.as_str());
+
+        let (status, _) = send(&app, None, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let stranger = Some(principal(Some("someone-else"), &[]));
+        let (status, body) = send(&app, stranger, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let subject = customer.as_str();
+        let owner = Some(principal(Some(&subject), &[]));
+        let (status, body) = send(&app, owner, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["status"], "Requested");
+    }
+
+    #[tokio::test]
+    async fn return_needs_a_shipped_order_and_is_refused_twice() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+
+        let paid = stored_order(&app, customer, OrderStatus::Paid, sku).await;
+        let (status, body) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &format!("/orders/{}/returns", paid.as_str()),
+            Some(return_lines(sku, 1)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        let shipped = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let uri = format!("/orders/{}/returns", shipped.as_str());
+        let (status, _) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &uri,
+            Some(return_lines(sku, 1)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let stored = app.orders.get(shipped).await.expect("read").expect("order");
+        assert_eq!(stored.status, OrderStatus::ReturnRequested);
+
+        // The order is now in ReturnRequested, so a second return is a rule conflict.
+        let (status, body) = send(&app, staff, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn return_is_limited_to_what_was_ordered_less_what_is_already_returned() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let uri = format!("/orders/{}/returns", id.as_str());
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+
+        // An open return of two of the three units is already on record.
+        let earlier = RmaProcessor::new(
+            app.reservation.clone(),
+            app.journal.clone(),
+            app.coa.clone(),
+        )
+        .request(
+            id,
+            vec![RmaLine {
+                sku,
+                qty: 2,
+                unit_price: Money::<Usd>::from_major(10),
+            }],
+        );
+        app.returns.lock().expect("lock").push(earlier);
+
+        let (status, body) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &uri,
+            Some(return_lines(sku, 2)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"], "the return is more than was ordered");
+
+        let (status, body) = send(&app, staff, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_return_for_a_sku_not_on_the_order_is_refused() {
+        let app = OmsApp::new(demo_tenant());
+        let id = stored_order(&app, Id::new(), OrderStatus::Shipped, Id::new()).await;
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let other_sku: Id<Sku> = Id::new();
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(other_sku, 1)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"], "a returned SKU is not on this order");
+    }
+
+    #[tokio::test]
+    async fn backorder_fulfilment_is_staff_only_and_needs_lines() {
+        let app = OmsApp::new(demo_tenant());
+        let (status, _) = send(
+            &app,
+            Some(principal(Some("someone"), &[])),
+            "POST",
+            "/backorders/fulfill",
+            Some(json!([])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let (status, body) =
+            send(&app, staff, "POST", "/backorders/fulfill", Some(json!([]))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+}

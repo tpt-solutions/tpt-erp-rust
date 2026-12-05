@@ -12,6 +12,13 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- OMS order operation routes (framework ask A31): `POST /oms/orders/{id}/transition` (staff; moves an
+  order along its state machine; 409 for a move the machine does not allow, 422 for `ReturnRequested`,
+  which goes through the returns route), `POST /oms/orders/{id}/returns` (the customer who placed the
+  order, or staff; the order must be `Shipped`; the returned quantity may not exceed what was ordered
+  less open returns; creates a `Requested` return record), and `POST /oms/backorders/fulfill` (staff;
+  runs the order saga on backordered lines). Return records are held in memory and have no read route
+  yet. Receiving and refunding a return are not routed yet.
 - TMS fleet routes (framework ask A30, part): CRUD for `/tms/vehicles`, `/tms/drivers`, `/tms/stops`
   and `/tms/trips`, and `POST /tms/trips/{id}/optimise`, which returns the stops in a shorter visiting
   order with the loop distance. The trip's first stop is the start. Viewers read the fleet; dispatchers

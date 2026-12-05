@@ -6,7 +6,7 @@
 //! `TptEntity`/`TptApi` catalog routers (role-differentiated RBAC) alongside a
 //! `/checkout` handler that runs the order saga and applies the promo discount.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -25,8 +25,10 @@ use tpt_erp_tenant::TenantId;
 use crate::catalog::{
     CatalogAuth, CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow,
 };
+use crate::operations;
 use crate::promo::PromoEngine;
 use crate::reservation::ReservationEngine;
+use crate::returns::RmaRow;
 use crate::saga::{OrderSaga, SagaError, SagaLine};
 
 /// A single checkout line (price already known; catalog lookup is out of scope for the
@@ -74,12 +76,18 @@ impl EventBus for ArcBus {
 /// The reference OMS application bundle.
 #[derive(Clone)]
 pub struct OmsApp {
-    tenant: TenantId,
+    pub(crate) tenant: TenantId,
     pub reservation: Arc<ReservationEngine>,
-    journal: Arc<gl::journal::JournalEngine<Usd>>,
-    coa: gl::coa::DemoAccounts<Usd>,
+    pub(crate) journal: Arc<gl::journal::JournalEngine<Usd>>,
+    pub(crate) coa: gl::coa::DemoAccounts<Usd>,
     bus: Option<Arc<dyn EventBus>>,
     pub promo: Arc<tokio::sync::Mutex<PromoEngine>>,
+    /// Stores shared by the catalog routes and the operations routes, so a transition or a
+    /// return sees the orders the catalog wrote.
+    pub(crate) products: Arc<InMemoryRepository<ProductRow>>,
+    pub(crate) orders: Arc<InMemoryRepository<OrderRow>>,
+    /// Return authorisations, in the order they were requested.
+    pub(crate) returns: Arc<Mutex<Vec<RmaRow>>>,
 }
 
 impl OmsApp {
@@ -98,6 +106,9 @@ impl OmsApp {
                 reservation,
                 "oms",
             ))),
+            products: Arc::new(InMemoryRepository::new()),
+            orders: Arc::new(InMemoryRepository::new()),
+            returns: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -202,18 +213,18 @@ impl OmsApp {
     /// principal that used to be injected here would bypass RBAC if the router were mounted
     /// behind real authentication, so it is no longer added.
     pub fn router(&self) -> Router {
-        let products = Arc::new(InMemoryRepository::<ProductRow>::new());
-        let orders = Arc::new(InMemoryRepository::<OrderRow>::new());
-
         let catalog = Router::new()
-            .merge(ProductApi::router::<_, CatalogAuth>(products))
-            .merge(OrderApi::router::<_, CustomerAuth>(orders));
+            .merge(ProductApi::router::<_, CatalogAuth>(self.products.clone()))
+            .merge(OrderApi::router::<_, CustomerAuth>(self.orders.clone()));
 
         let checkout_router = Router::new()
             .route("/checkout", post(checkout_handler))
             .with_state(OmsState { app: self.clone() });
 
-        Router::new().merge(catalog).merge(checkout_router)
+        Router::new()
+            .merge(catalog)
+            .merge(checkout_router)
+            .merge(operations::routes(self.clone()))
     }
 }
 
@@ -248,13 +259,13 @@ async fn checkout_handler(
 }
 
 /// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
-fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
 
 /// Require an authenticated principal, and one of `roles` unless `roles` is empty.
 /// 401 when there is no principal; 403 when the principal lacks every listed role.
-fn require_principal(
+pub(crate) fn require_principal(
     principal: Option<Extension<Principal>>,
     roles: &[&str],
 ) -> Result<(), Box<Response>> {
@@ -269,7 +280,7 @@ fn require_principal(
 
 /// Parse a request body as JSON. A malformed body is 400 with a JSON error, not a plain-text
 /// rejection from the extractor.
-fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
     serde_json::from_slice(body).map_err(|e| {
         Box::new(json_error(
             StatusCode::BAD_REQUEST,
