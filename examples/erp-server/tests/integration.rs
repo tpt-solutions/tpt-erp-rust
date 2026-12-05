@@ -1337,3 +1337,42 @@ async fn job_costing_is_mounted_and_role_gated_under_con() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn rental_portfolio_is_mounted_and_role_gated_under_re() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let manager = token("acme", &["property_manager"]);
+    let bookkeeper = token("acme", &["bookkeeper"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/re/properties", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/re/properties", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let tenant = json!({ "name": "Sam Reed", "email": "sam@example.test" });
+    let (status, _) = send(&server, Method::GET, "/re/tenants", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "viewers do not see tenants");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/re/tenants",
+        Some(&bookkeeper),
+        Some(tenant.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "bookkeepers do not create tenants"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/re/tenants",
+        Some(&manager),
+        Some(tenant),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

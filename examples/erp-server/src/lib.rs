@@ -68,6 +68,9 @@
 //! - `GET|POST /con/jobs`, `GET|PUT /con/jobs/{id}`, `GET /con/jobs/{id}/costing`, `GET|POST /con/cost-codes|budgets|subcontracts`  job costing (project managers set up, everyone reads)
 //! - `GET|POST /con/change-orders`, `POST /con/change-orders/{id}/submit|approve|reject|apply`  change orders (never approved by their raiser)
 //! - `GET|POST /con/costs`, `GET|POST /con/claims`, `POST /con/claims/{id}/issue|certify|pay`  costs (foremen), progress claims with retention (project managers and accounts)
+//! - `GET|POST /re/properties`, `GET|POST /re/units`, `GET|POST /re/tenants`  the portfolio (managers maintain; tenants are for managers and bookkeepers)
+//! - `GET|POST /re/leases`, `GET|PUT /re/leases/{id}`, `POST /re/leases/{id}/activate|cancel|terminate|renew`  leases (managers)
+//! - `POST /re/charge-runs`, `POST /re/leases/{id}/payments`, `GET /re/leases/{id}/ledger`, `GET /re/arrears`, `GET /re/owners/{owner}/statement`  rent (managers charge, bookkeepers receive, owners read their own statement)
 //!
 //! # Tenant isolation
 //!
@@ -136,6 +139,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/psa", psa::PsaApp::new(tenant).router())
         .nest("/fsm", fsm::FsmApp::new(tenant).router())
         .nest("/con", construction::ConApp::new(tenant).router())
+        .nest("/re", property::PropertyApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

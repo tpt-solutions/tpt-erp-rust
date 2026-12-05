@@ -160,6 +160,8 @@ pub struct DemoAccounts<C: Currency> {
     pub depreciation_expense: AccountId,
     /// Gain or loss when a fixed asset is disposed of (other income or expense).
     pub disposal_gain_loss: AccountId,
+    /// Security deposits received from tenants and held for them (a liability).
+    pub deposits_held: AccountId,
     _c: PhantomData<C>,
 }
 
@@ -232,6 +234,11 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "Gain/Loss on Disposal",
         AccountType::Expense,
     ));
+    let deposits = coa.add(Account::new(
+        "2100",
+        "Tenant Deposits Held",
+        AccountType::Liability,
+    ));
 
     let demo = DemoAccounts {
         cash,
@@ -252,6 +259,7 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         accumulated_depreciation: accum_dep,
         depreciation_expense: dep_expense,
         disposal_gain_loss: disposal,
+        deposits_held: deposits,
         _c: PhantomData,
     };
     (coa, demo)
