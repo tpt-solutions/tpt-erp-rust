@@ -1055,6 +1055,7 @@ dependencies = [
  "cmms",
  "crm",
  "fa",
+ "fsm",
  "gl",
  "inv",
  "mes",
@@ -1214,6 +1215,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fsm"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
 ]
 
 [[package]]

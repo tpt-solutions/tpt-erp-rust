@@ -62,6 +62,9 @@
 //! - `GET|POST /psa/projects`, `GET|PUT /psa/projects/{id}`, `GET /psa/projects/{id}/budget`  projects (project managers create, owners change; members see their own)
 //! - `GET|POST /psa/tasks`, `POST /psa/time-entries`, `POST /psa/timesheets/{week}/submit`, `POST /psa/timesheets/{id}/approve|reject`  tasks, time and approval (consultants log, approvers never approve their own)
 //! - `POST /psa/expenses`, `POST /psa/projects/{id}/bill`, `GET /psa/bills`  expenses and billing (finance bills; time and materials, fixed, or milestone)
+//! - `GET|POST /fsm/customers`, `GET|POST /fsm/sites`, `GET|POST /fsm/equipment`  reference data (dispatchers create)
+//! - `GET|POST /fsm/jobs`, `GET|PUT /fsm/jobs/{id}`, `POST /fsm/jobs/{id}/assign|transition`  jobs and dispatch (technicians see their own)
+//! - `POST /fsm/jobs/{id}/time|parts|signoff`, `POST /fsm/jobs/{id}/invoice`, `GET /fsm/schedule`  on-site work (the assigned technician), invoice requests (office), the day board (dispatchers)
 //!
 //! # Tenant isolation
 //!
@@ -128,6 +131,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/subs", subs::SubsApp::new(tenant).router())
         .nest("/fa", fa::FaApp::new(tenant).router())
         .nest("/psa", psa::PsaApp::new(tenant).router())
+        .nest("/fsm", fsm::FsmApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

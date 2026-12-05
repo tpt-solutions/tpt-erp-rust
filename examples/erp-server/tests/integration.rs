@@ -1262,3 +1262,40 @@ async fn projects_are_mounted_and_role_gated_under_psa() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn field_service_is_mounted_and_role_gated_under_fsm() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let dispatcher = token("acme", &["dispatcher"]);
+    let technician = token("acme", &["technician"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/fsm/jobs", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/fsm/jobs", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let customer = json!({ "name": "Acme Pumps" });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/fsm/customers",
+        Some(&technician),
+        Some(customer.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "technicians do not maintain customers"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/fsm/customers",
+        Some(&dispatcher),
+        Some(customer),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

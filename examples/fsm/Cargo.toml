@@ -1,0 +1,33 @@
+[package]
+name = "fsm"
+readme = "README.md"
+keywords = ["erp", "field-service", "dispatch", "invoicing"]
+categories = ["web-programming"]
+description = "Reference field service vertical on TPT ERP: customers, sites, equipment, jobs, dispatch, on-site work, sign-off and invoicing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gl = { workspace = true }
+tpt-erp-entity = { workspace = true }
+tpt-erp-ledger = { workspace = true }
+tpt-erp-primitives = { workspace = true }
+tpt-erp-tenant = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rust_decimal = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

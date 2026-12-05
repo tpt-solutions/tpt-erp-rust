@@ -12,6 +12,9 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Field service vertical, `examples/fsm` (framework ask A21): customers, sites and equipment; jobs with
+  dispatch and technician overlap checks, the on-site lifecycle, time and parts (parts post to the ledger),
+  sign-off references, invoice requests, and the day schedule; mounted under `/fsm`.
 - Projects and time vertical, `examples/psa` (framework ask A20): projects with billing types and role rates,
   tasks, time entries, weekly timesheets with approval and reopen, expenses, budget view, and billing for
   time and materials, fixed, and milestone projects; mounted under `/psa`.
