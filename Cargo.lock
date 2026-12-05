@@ -389,6 +389,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "brew"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1069,6 +1084,7 @@ dependencies = [
  "ap",
  "ar",
  "axum",
+ "brew",
  "bus-visualizer",
  "cmms",
  "construction",
