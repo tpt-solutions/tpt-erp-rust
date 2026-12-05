@@ -27,6 +27,7 @@ wms = { workspace = true }
 crm = { workspace = true }
 subs = { workspace = true }
 fa = { workspace = true }
+psa = { workspace = true }
 mes = { workspace = true }
 bus-visualizer = { path = "../bus-visualizer" }
 tpt-erp-bus = { workspace = true }

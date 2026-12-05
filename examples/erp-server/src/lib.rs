@@ -59,6 +59,9 @@
 //! - `POST /mes/wip`, `GET /mes/wip/{id}`, `POST /mes/wip/{id}/advance|defects|rework`  shop-floor WIP (operators); `POST /mes/wip/{id}/finish|scrap|quarantine`  dispositions (inspectors)
 //! - `PUT /mes/machines/{id}/run`, `GET /mes/machines/{id}/oee`, `GET /mes/defect-codes`  machine run inputs (operators), OEE and the defect catalogue (plant roles)/
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
+//! - `GET|POST /psa/projects`, `GET|PUT /psa/projects/{id}`, `GET /psa/projects/{id}/budget`  projects (project managers create, owners change; members see their own)
+//! - `GET|POST /psa/tasks`, `POST /psa/time-entries`, `POST /psa/timesheets/{week}/submit`, `POST /psa/timesheets/{id}/approve|reject`  tasks, time and approval (consultants log, approvers never approve their own)
+//! - `POST /psa/expenses`, `POST /psa/projects/{id}/bill`, `GET /psa/bills`  expenses and billing (finance bills; time and materials, fixed, or milestone)
 //!
 //! # Tenant isolation
 //!
@@ -124,6 +127,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/crm", crm::CrmApp::new(tenant).router())
         .nest("/subs", subs::SubsApp::new(tenant).router())
         .nest("/fa", fa::FaApp::new(tenant).router())
+        .nest("/psa", psa::PsaApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

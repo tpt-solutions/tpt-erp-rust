@@ -1061,6 +1061,7 @@ dependencies = [
  "oms",
  "pos",
  "proc",
+ "psa",
  "qms",
  "rust_decimal",
  "serde_json",
@@ -2732,6 +2733,23 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "version_check",
+]
+
+[[package]]
+name = "psa"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "parking_lot 0.13.0",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
 ]
 
 [[package]]

@@ -12,6 +12,9 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Projects and time vertical, `examples/psa` (framework ask A20): projects with billing types and role rates,
+  tasks, time entries, weekly timesheets with approval and reopen, expenses, budget view, and billing for
+  time and materials, fixed, and milestone projects; mounted under `/psa`.
 - Inventory vertical, `examples/inv` (framework ask A11): items and locations CRUD (buyers and admins change
   items, admins locations); `POST|GET /inv/moves` (receipt, issue, transfer, adjustment, damage, found, count)
   with decimal quantities, refused when a location would go below zero (409); `GET /inv/stock`;

@@ -1220,3 +1220,45 @@ async fn fixed_assets_are_mounted_and_role_gated_under_fa() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn projects_are_mounted_and_role_gated_under_psa() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let manager = token("acme", &["project_manager"]);
+    let consultant = token("acme", &["consultant"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/psa/projects", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/psa/projects", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let project = json!({
+        "name": "Plant upgrade",
+        "client": "Acme Pumps",
+        "billing": "fixed",
+        "budget": { "amount": "1000.00", "currency": "USD" },
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/psa/projects",
+        Some(&consultant),
+        Some(project.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "consultants do not create projects"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/psa/projects",
+        Some(&manager),
+        Some(project),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
