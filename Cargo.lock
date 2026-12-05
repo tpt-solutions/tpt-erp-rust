@@ -1063,6 +1063,7 @@ dependencies = [
  "qms",
  "rust_decimal",
  "serde_json",
+ "subs",
  "tms",
  "tokio",
  "tower",
@@ -3878,6 +3879,23 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "parking_lot 0.13.0",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
 
 [[package]]
 name = "subtle"

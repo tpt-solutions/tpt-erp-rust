@@ -1123,3 +1123,59 @@ async fn crm_is_mounted_and_role_gated_under_crm() {
         "viewers do not create accounts"
     );
 }
+
+#[tokio::test]
+async fn subscriptions_are_mounted_and_role_gated_under_subs() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let support = token("acme", &["support"]);
+    let billing = token("acme", &["billing_admin"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/subs/metrics", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/subs/metrics", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let plan = json!({
+        "name": "Team",
+        "price": { "amount": "49.00", "currency": "USD" },
+        "interval": "month",
+        "trial_days": 0,
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/subs/plans",
+        Some(&support),
+        Some(plan.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "support does not define plans"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/subs/plans",
+        Some(&billing),
+        Some(plan),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/subs/billing-runs",
+        Some(&support),
+        Some(json!({ "as_of": "2027-01-01" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "support does not run billing: {body}"
+    );
+}

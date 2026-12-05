@@ -1,0 +1,806 @@
+//! The subscriptions HTTP API (ask A18), mounted under `/subs`.
+//!
+//! | Method | Path | Who |
+//! |--------|------|-----|
+//! | GET, POST | `/plans` | view; billing defines |
+//! | GET, PUT, DELETE | `/plans/{id}` | view; billing edits; delete archives the plan |
+//! | GET, POST | `/subscriptions` | view; support creates |
+//! | GET, PUT | `/subscriptions/{id}` | view; support edits the customer |
+//! | POST | `/subscriptions/{id}/pause`, `/resume`, `/cancel` | support |
+//! | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
+//! | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
+//! | GET, POST | `/usage` | view; support, billing and the metering system record |
+//! | POST | `/billing-runs` | billing; 202 with the run id |
+//! | GET | `/billing-runs/{id}` | billing |
+//! | GET | `/invoice-requests` | billing |
+//! | GET | `/metrics` | view |
+//!
+//! Errors are `{"error": "..."}`: 401 with no principal, 403 for a wrong role, 404 for an unknown
+//! id, 409 for an illegal move, 412 for an edit of a cancelled subscription, 422 for an invalid body.
+
+use axum::body::Bytes;
+use axum::extract::{Extension, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{Days, Months, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+use tpt_erp_entity::Principal;
+use tpt_erp_primitives::{Id, Money, Usd};
+
+use crate::{
+    BILLING_ROLES, BillingRun, Interval, InvoiceRequest, InvoiceRequestRow, Plan, PlanRow,
+    RunFailure, RunRow, SUPPORT_ROLES, Store, SubRow, SubStatus, SubsApp, Subscription,
+    USAGE_ROLES, Usage, UsageRow, VIEW_ROLES, json_error, require,
+};
+
+/// The subscriptions routes, with `app` as their state.
+pub fn routes(app: SubsApp) -> Router {
+    Router::new()
+        .route("/plans", get(list_plans).post(create_plan))
+        .route(
+            "/plans/{id}",
+            get(get_plan).put(update_plan).delete(archive_plan),
+        )
+        .route(
+            "/subscriptions",
+            get(list_subscriptions).post(create_subscription),
+        )
+        .route(
+            "/subscriptions/{id}",
+            get(get_subscription)
+                .put(update_subscription)
+                .delete(refuse_delete),
+        )
+        .route("/subscriptions/{id}/pause", post(pause))
+        .route("/subscriptions/{id}/resume", post(resume))
+        .route("/subscriptions/{id}/cancel", post(cancel))
+        .route("/subscriptions/{id}/change-plan", post(change_plan))
+        .route("/subscriptions/{id}/transition", post(transition))
+        .route("/usage", get(list_usage).post(record_usage))
+        .route("/billing-runs", post(start_run))
+        .route("/billing-runs/{id}", get(get_run))
+        .route("/invoice-requests", get(list_invoice_requests))
+        .route("/metrics", get(metrics))
+        .with_state(app)
+}
+
+// ---- plans ----------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct PlanBody {
+    name: Option<String>,
+    price: Option<Money<Usd>>,
+    interval: Option<Interval>,
+    trial_days: Option<u32>,
+    usage_price: Option<Money<Usd>>,
+    active: Option<bool>,
+}
+
+async fn list_plans(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    Json(json!({ "plans": store.plans })).into_response()
+}
+
+async fn create_plan(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let req: PlanBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let (Some(name), Some(price), Some(interval)) = (non_empty(req.name), req.price, req.interval)
+    else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a plan needs a name, a price and an interval",
+        );
+    };
+    if let Err(refusal) = check_money(price, req.usage_price) {
+        return *refusal;
+    }
+    let row = PlanRow {
+        id: Id::new(),
+        name,
+        price,
+        interval,
+        trial_days: req.trial_days.unwrap_or(0),
+        usage_price: req.usage_price,
+        active: req.active.unwrap_or(true),
+    };
+    app.store.lock().plans.push(row.clone());
+    (StatusCode::CREATED, Json(row)).into_response()
+}
+
+async fn get_plan(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Plan>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    match store.plans.iter().find(|p| p.id == id) {
+        Some(row) => Json(row).into_response(),
+        None => json_error(StatusCode::NOT_FOUND, "plan not found"),
+    }
+}
+
+async fn update_plan(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Plan>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let req: PlanBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let mut store = app.store.lock();
+    let Some(index) = store.plans.iter().position(|p| p.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "plan not found");
+    };
+    let name = match req.name {
+        Some(name) => match non_empty(Some(name)) {
+            Some(name) => Some(name),
+            None => return json_error(StatusCode::UNPROCESSABLE_ENTITY, "a plan needs a name"),
+        },
+        None => None,
+    };
+    if let Err(refusal) = check_money(
+        req.price.unwrap_or(store.plans[index].price),
+        req.usage_price.or(store.plans[index].usage_price),
+    ) {
+        return *refusal;
+    }
+    let row = &mut store.plans[index];
+    if let Some(name) = name {
+        row.name = name;
+    }
+    if let Some(price) = req.price {
+        row.price = price;
+    }
+    if let Some(trial_days) = req.trial_days {
+        row.trial_days = trial_days;
+    }
+    if req.usage_price.is_some() {
+        row.usage_price = req.usage_price;
+    }
+    if let Some(active) = req.active {
+        row.active = active;
+    }
+    Json(row.clone()).into_response()
+}
+
+/// `DELETE /subs/plans/{id}`: archive a plan. Live subscriptions keep their plan, but a billing run
+/// fails them until the plan is reinstated, and no new subscription can start on it.
+async fn archive_plan(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Plan>>,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let mut store = app.store.lock();
+    let Some(row) = store.plans.iter_mut().find(|p| p.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "plan not found");
+    };
+    row.active = false;
+    Json(row.clone()).into_response()
+}
+
+// ---- subscriptions --------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct SubscriptionBody {
+    customer: Option<String>,
+    plan: Option<Id<Plan>>,
+    start: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct ChangePlanBody {
+    plan: Id<Plan>,
+    as_of: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct TransitionBody {
+    to: SubStatus,
+}
+
+async fn list_subscriptions(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    Json(json!({ "subscriptions": store.subscriptions })).into_response()
+}
+
+async fn create_subscription(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    let req: SubscriptionBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let (Some(customer), Some(plan_id), Some(start)) =
+        (non_empty(req.customer), req.plan, req.start)
+    else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a subscription needs a customer, a plan and a start date",
+        );
+    };
+    let mut store = app.store.lock();
+    let Some(plan) = store.plans.iter().find(|p| p.id == plan_id).cloned() else {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "the plan does not exist");
+    };
+    if !plan.active {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "the plan is archived");
+    }
+    let trial = plan.trial_days > 0;
+    let row = SubRow {
+        id: Id::new(),
+        customer,
+        plan: plan.id,
+        status: if trial {
+            SubStatus::Trial
+        } else {
+            SubStatus::Active
+        },
+        period_start: start,
+        next_bill: if trial {
+            add_days(start, plan.trial_days)
+        } else {
+            start
+        },
+        usage: 0,
+        adjustment: Money::zero(),
+    };
+    store.subscriptions.push(row.clone());
+    (StatusCode::CREATED, Json(row)).into_response()
+}
+
+async fn get_subscription(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    match store.subscriptions.iter().find(|s| s.id == id) {
+        Some(row) => Json(row).into_response(),
+        None => json_error(StatusCode::NOT_FOUND, "subscription not found"),
+    }
+}
+
+/// `PUT /subs/subscriptions/{id}`: change the customer on a subscription. A cancelled subscription
+/// is 412.
+async fn update_subscription(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    let req: SubscriptionBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let mut store = app.store.lock();
+    let Some(row) = store.subscriptions.iter_mut().find(|s| s.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    };
+    if row.status == SubStatus::Cancelled {
+        return json_error(
+            StatusCode::PRECONDITION_FAILED,
+            "a cancelled subscription is not edited",
+        );
+    }
+    if let Some(customer) = non_empty(req.customer) {
+        row.customer = customer;
+    }
+    Json(row.clone()).into_response()
+}
+
+/// `DELETE /subs/subscriptions/{id}`: refused. A subscription ends by cancellation, so its billing
+/// history stays.
+async fn refuse_delete(
+    State(_app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(_id): Path<Id<Subscription>>,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    json_error(
+        StatusCode::CONFLICT,
+        "cancel the subscription instead; its history is kept",
+    )
+}
+
+/// `POST /subs/subscriptions/{id}/pause`: pause an active subscription. It is not billed while paused.
+async fn pause(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+) -> Response {
+    move_status(&app, principal, id, SubStatus::Paused)
+}
+
+/// `POST /subs/subscriptions/{id}/resume`: resume a paused subscription.
+async fn resume(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+) -> Response {
+    move_status(&app, principal, id, SubStatus::Active)
+}
+
+/// `POST /subs/subscriptions/{id}/cancel`: end a trial, an active or a past-due subscription.
+async fn cancel(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+) -> Response {
+    move_status(&app, principal, id, SubStatus::Cancelled)
+}
+
+/// Apply a status move from the support routes.
+fn move_status(
+    app: &SubsApp,
+    principal: Option<Extension<Principal>>,
+    id: Id<Subscription>,
+    to: SubStatus,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    let mut store = app.store.lock();
+    let Some(row) = store.subscriptions.iter_mut().find(|s| s.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    };
+    match row.status.transition(to) {
+        Ok(next) => {
+            row.status = next;
+            Json(row.clone()).into_response()
+        }
+        Err(error) => json_error(StatusCode::CONFLICT, error.to_string()),
+    }
+}
+
+/// `POST /subs/subscriptions/{id}/transition`: move a subscription to `PastDue` or back, or cancel
+/// it. Billing roles. The support routes cover pause, resume and cancel.
+async fn transition(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let req: TransitionBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let mut store = app.store.lock();
+    let Some(row) = store.subscriptions.iter_mut().find(|s| s.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    };
+    match row.status.transition(req.to) {
+        Ok(next) => {
+            row.status = next;
+            Json(row.clone()).into_response()
+        }
+        Err(error) => json_error(StatusCode::CONFLICT, error.to_string()),
+    }
+}
+
+/// `POST /subs/subscriptions/{id}/change-plan`: move to another plan. An active subscription is
+/// prorated for the rest of its paid period; the difference is added to the next invoice. A trial
+/// has nothing paid, so it is not prorated. 200 with the proration.
+async fn change_plan(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    let req: ChangePlanBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let as_of = req.as_of.unwrap_or_else(|| Utc::now().date_naive());
+    let mut store = app.store.lock();
+    let Some(new_plan) = store.plans.iter().find(|p| p.id == req.plan).cloned() else {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "the plan does not exist");
+    };
+    if !new_plan.active {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "the plan is archived");
+    }
+    let Some(index) = store.subscriptions.iter().position(|s| s.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    };
+    let sub = store.subscriptions[index].clone();
+    if !matches!(sub.status, SubStatus::Active | SubStatus::Trial) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "only an active or trial subscription changes plan",
+        );
+    }
+    let old_plan = store.plans.iter().find(|p| p.id == sub.plan).cloned();
+    let proration = match (&old_plan, sub.status) {
+        (Some(old), SubStatus::Active) => prorate(
+            old.price,
+            new_plan.price,
+            sub.period_start,
+            sub.next_bill,
+            as_of,
+        ),
+        _ => Money::zero(),
+    };
+    let row = &mut store.subscriptions[index];
+    row.plan = new_plan.id;
+    row.adjustment += proration;
+    Json(json!({ "subscription": row, "proration": proration })).into_response()
+}
+
+// ---- usage ----------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct UsageBody {
+    subscription: Option<Id<Subscription>>,
+    quantity: Option<u64>,
+    at: Option<NaiveDate>,
+}
+
+async fn list_usage(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    Json(json!({ "usage": store.usage })).into_response()
+}
+
+/// `POST /subs/usage`: record units used on a subscription. Added to the next invoice at the plan's
+/// unit price. 201.
+async fn record_usage(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    let principal = match require(principal, USAGE_ROLES) {
+        Ok(principal) => principal,
+        Err(refusal) => return *refusal,
+    };
+    let req: UsageBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let (Some(subscription), Some(quantity)) = (req.subscription, req.quantity) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "usage needs a subscription and a quantity",
+        );
+    };
+    if quantity == 0 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "usage needs a positive quantity",
+        );
+    }
+    let mut store = app.store.lock();
+    let Some(row) = store
+        .subscriptions
+        .iter_mut()
+        .find(|s| s.id == subscription)
+    else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the subscription does not exist",
+        );
+    };
+    if row.status == SubStatus::Cancelled {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a cancelled subscription takes no usage",
+        );
+    }
+    row.usage += quantity;
+    let record = UsageRow {
+        id: Id::<Usage>::new(),
+        subscription,
+        quantity,
+        at: req.at.unwrap_or_else(|| Utc::now().date_naive()),
+        recorded_by: principal.subject.clone().unwrap_or_default(),
+    };
+    store.usage.push(record.clone());
+    (StatusCode::CREATED, Json(record)).into_response()
+}
+
+// ---- billing --------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RunBody {
+    as_of: Option<NaiveDate>,
+}
+
+/// `POST /subs/billing-runs`: bill every trial or active subscription due on `as_of` (default today).
+/// The run completes before the response: 202 with its id; `GET /billing-runs/{id}` has the result.
+async fn start_run(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let req: RunBody = if body.is_empty() {
+        RunBody { as_of: None }
+    } else {
+        match parse_body(&body) {
+            Ok(req) => req,
+            Err(refusal) => return *refusal,
+        }
+    };
+    let as_of = req.as_of.unwrap_or_else(|| Utc::now().date_naive());
+    let run_id = Id::<BillingRun>::new();
+    let mut store = app.store.lock();
+    let (created, failures) = bill(&mut store, as_of, run_id);
+    store.runs.push(RunRow {
+        id: run_id,
+        as_of,
+        invoices_created: created,
+        failures,
+        status: "done",
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "id": run_id, "status": "done" })),
+    )
+        .into_response()
+}
+
+/// `GET /subs/billing-runs/{id}`: the run's outcome, with the invoice requests it raised.
+async fn get_run(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<BillingRun>>,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    let Some(run) = store.runs.iter().find(|r| r.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "billing run not found");
+    };
+    let invoices: Vec<&InvoiceRequestRow> = store.invoices.iter().filter(|i| i.run == id).collect();
+    Json(json!({
+        "id": run.id,
+        "as_of": run.as_of,
+        "status": run.status,
+        "invoices_created": run.invoices_created,
+        "failures": run.failures,
+        "invoices": invoices,
+    }))
+    .into_response()
+}
+
+/// `GET /subs/invoice-requests`: every invoice request raised by billing. Billing roles.
+async fn list_invoice_requests(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, BILLING_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    Json(json!({ "invoices": store.invoices })).into_response()
+}
+
+/// Bill every trial or active subscription due on `as_of`. A subscription whose plan is archived is a
+/// failure and keeps its place. Trials become active when they bill. Returns the invoice count and
+/// the failures.
+fn bill(store: &mut Store, as_of: NaiveDate, run: Id<BillingRun>) -> (u32, Vec<RunFailure>) {
+    let mut created = 0;
+    let mut failures = Vec::new();
+    let plans = store.plans.clone();
+    for sub in store.subscriptions.iter_mut() {
+        let due =
+            matches!(sub.status, SubStatus::Trial | SubStatus::Active) && sub.next_bill <= as_of;
+        if !due {
+            continue;
+        }
+        let Some(plan) = plans.iter().find(|p| p.id == sub.plan) else {
+            failures.push(RunFailure {
+                subscription: sub.id,
+                reason: "plan is missing",
+            });
+            continue;
+        };
+        if !plan.active {
+            failures.push(RunFailure {
+                subscription: sub.id,
+                reason: "plan is archived",
+            });
+            continue;
+        }
+        if sub.status == SubStatus::Trial
+            && let Ok(next) = sub.status.transition(SubStatus::Active)
+        {
+            sub.status = next;
+        }
+        let usage_fee = plan
+            .usage_price
+            .map(|price| price * Decimal::from(sub.usage))
+            .unwrap_or_else(Money::zero);
+        let total = plan.price + usage_fee + sub.adjustment;
+        // A negative total is credit owed to the customer: carry it to the next invoice.
+        let (amount, carried) = if total.amount().is_sign_negative() {
+            (Money::zero(), total)
+        } else {
+            (total, Money::zero())
+        };
+        sub.adjustment = carried;
+        let period_end = add_months(sub.next_bill, plan.interval.months());
+        if amount > Money::zero() {
+            store.invoices.push(InvoiceRequestRow {
+                id: Id::<InvoiceRequest>::new(),
+                subscription: sub.id,
+                run,
+                amount,
+                period_start: sub.next_bill,
+                period_end,
+            });
+            created += 1;
+        }
+        sub.usage = 0;
+        sub.period_start = sub.next_bill;
+        sub.next_bill = period_end;
+    }
+    (created, failures)
+}
+
+// ---- metrics --------------------------------------------------------------------------------
+
+/// `GET /subs/metrics`: MRR (active subscriptions; annual prices divided by twelve), churn
+/// (cancelled subscriptions as a share of all subscriptions), and the active count.
+async fn metrics(State(app): State<SubsApp>, principal: Option<Extension<Principal>>) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    let mut mrr = Money::<Usd>::zero();
+    let mut active = 0u64;
+    for sub in store
+        .subscriptions
+        .iter()
+        .filter(|s| s.status == SubStatus::Active)
+    {
+        if let Some(plan) = store.plans.iter().find(|p| p.id == sub.plan) {
+            active += 1;
+            mrr += monthly(plan.price, plan.interval);
+        }
+    }
+    let total = store.subscriptions.len();
+    let cancelled = store
+        .subscriptions
+        .iter()
+        .filter(|s| s.status == SubStatus::Cancelled)
+        .count();
+    let churn = if total == 0 {
+        Decimal::ZERO
+    } else {
+        (Decimal::from(cancelled) / Decimal::from(total)).round_dp(4)
+    };
+    Json(json!({ "mrr": mrr, "churn": churn, "active": active })).into_response()
+}
+
+// ---- helpers --------------------------------------------------------------------------------
+
+/// A price over one period, as a monthly amount to the minor unit.
+fn monthly(price: Money<Usd>, interval: Interval) -> Money<Usd> {
+    let amount = match interval {
+        Interval::Month => price.amount(),
+        Interval::Year => price.amount() / Decimal::from(12),
+    };
+    let mut value = amount.round_dp(2);
+    value.rescale(2);
+    Money::new(value)
+}
+
+/// The change in price for the rest of a paid period: `(new - old)` times the share of the period
+/// still to run. Zero for a period that has not started or has ended.
+fn prorate(
+    old: Money<Usd>,
+    new: Money<Usd>,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    as_of: NaiveDate,
+) -> Money<Usd> {
+    let period = (period_end - period_start).num_days();
+    if period <= 0 {
+        return Money::zero();
+    }
+    let remaining = (period_end - as_of).num_days().clamp(0, period);
+    let share = Decimal::from(remaining) / Decimal::from(period);
+    let mut value = ((new.amount() - old.amount()) * share).round_dp(2);
+    value.rescale(2);
+    Money::new(value)
+}
+
+fn add_months(date: NaiveDate, months: u32) -> NaiveDate {
+    date.checked_add_months(Months::new(months)).unwrap_or(date)
+}
+
+fn add_days(date: NaiveDate, days: u32) -> NaiveDate {
+    date.checked_add_days(Days::new(u64::from(days)))
+        .unwrap_or(date)
+}
+
+/// Prices are not negative, and the usage price is a price too.
+fn check_money(price: Money<Usd>, usage: Option<Money<Usd>>) -> Result<(), Box<Response>> {
+    if price.amount().is_sign_negative() || usage.is_some_and(|u| u.amount().is_sign_negative()) {
+        return Err(Box::new(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a price cannot be negative",
+        )));
+    }
+    Ok(())
+}
+
+/// The trimmed text, or nothing when it is blank.
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Parse a request body as JSON. A malformed body is a 400 with a JSON error.
+fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+    serde_json::from_slice(body).map_err(|e| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("malformed body: {e}"),
+        ))
+    })
+}

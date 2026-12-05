@@ -76,6 +76,11 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   with stage moves refused on closed deals; activities; a pipeline by stage and a weighted forecast for managers.
   Reps see and edit only their own records; managers see all; viewers read all. Contacts can be erased and exported by
   managers. `win` records an order or invoice handoff with status `requested`; the creating vertical is not called yet.
+- Subscriptions vertical, `examples/subs` (framework ask A18), mounted at `/subs` on the server: plans (archive on
+  delete; an archived plan takes no new subscriptions and fails billing); subscriptions with a trial, pause, resume,
+  cancel and a billing-roles move to past due; change of plan prorated for the rest of the paid period; usage at the
+  plan's unit price; billing runs that raise invoice requests; and MRR, churn and active count. The `ar` vertical is
+  not called by a run.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

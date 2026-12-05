@@ -122,6 +122,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/cmms", cmms::CmmsApp::new(tenant).router())
         .nest("/wms", wms::WmsApp::new(tenant).router())
         .nest("/crm", crm::CrmApp::new(tenant).router())
+        .nest("/subs", subs::SubsApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

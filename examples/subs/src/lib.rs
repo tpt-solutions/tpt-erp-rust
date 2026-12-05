@@ -1,0 +1,257 @@
+//! # subs — reference subscriptions and recurring billing on TPT ERP (framework ask A18).
+//!
+//! - Plans set a price, an interval (month or year), a trial length, and an optional per-unit usage
+//!   price. An archived plan takes no new subscriptions and cannot be billed.
+//! - A subscription is `Trial => Active`, `Active <=> Paused`, `Active|PastDue|Trial => Cancelled`,
+//!   and `Active <=> PastDue`. Changing plan is computed with proration on the server.
+//! - A billing run raises one invoice request per due subscription: the plan price, plus pending usage
+//!   at the plan's unit price, plus any proration adjustment. Requests are recorded here; the `ar`
+//!   vertical is not called (its invoice creation is an HTTP route only). A run that finds a plan
+//!   archived records a failure and leaves the subscription as it is.
+//! - Metrics are server-computed: MRR (active subscriptions, annual prices divided by twelve), churn (cancelled
+//!   subscriptions as a share of all subscriptions), and the active count.
+//!
+//! The design is `docs/domains/subs.md`; the routes are in [`routes`]. Roles come from the token. This
+//! crate does not authenticate anyone: the server puts a verified [`Principal`] in the request
+//! extensions, and a request without one gets 401.
+//!
+//! Decisions taken in the build, for the owner to confirm:
+//! - `Trial => Cancelled` is allowed, because a trial is often cancelled before it converts. The
+//!   design lists no such move.
+//! - `Active <=> PastDue` moves go through `/transition` (billing roles). Without a route, no subscription
+//!   could ever reach `PastDue`.
+//! - Billing runs complete before the request returns, under one lock, so a second run cannot start
+//!   while one is running. The design's "run in progress" 409 is therefore unreachable here.
+
+pub mod routes;
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::Extension;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use chrono::NaiveDate;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tpt_erp_entity::Principal;
+use tpt_erp_primitives::{Entity, Id, Money, StateMachine, Usd};
+use tpt_erp_tenant::{TenantId, TenantSlug};
+
+/// Build a tenant for example/demo use.
+pub fn demo_tenant() -> TenantId {
+    TenantSlug("subs-demo".to_string()).to_id()
+}
+
+/// Roles that may read plans, subscriptions, usage and metrics.
+pub const VIEW_ROLES: &[&str] = &["viewer", "support", "billing_admin", "admin"];
+/// Roles that manage subscriptions: create them, pause, resume, cancel and change plan.
+pub const SUPPORT_ROLES: &[&str] = &["support", "billing_admin", "admin"];
+/// Roles that define plans and run billing.
+pub const BILLING_ROLES: &[&str] = &["billing_admin", "admin"];
+/// Roles that record usage: support, billing, and the metering system.
+pub const USAGE_ROLES: &[&str] = &["support", "billing_admin", "admin", "system"];
+
+/// Whether `principal` holds any of `roles`.
+pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
+    principal.roles.iter().any(|r| roles.contains(&r.as_str()))
+}
+
+#[derive(Debug)]
+pub struct Plan;
+impl Entity for Plan {}
+
+#[derive(Debug)]
+pub struct Subscription;
+impl Entity for Subscription {}
+
+#[derive(Debug)]
+pub struct Usage;
+impl Entity for Usage {}
+
+#[derive(Debug)]
+pub struct BillingRun;
+impl Entity for BillingRun {}
+
+#[derive(Debug)]
+pub struct InvoiceRequest;
+impl Entity for InvoiceRequest {}
+
+/// How often a plan bills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interval {
+    Month,
+    Year,
+}
+
+impl Interval {
+    /// Months in one billing period.
+    pub fn months(self) -> u32 {
+        match self {
+            Interval::Month => 1,
+            Interval::Year => 12,
+        }
+    }
+}
+
+/// A price the business sells: a recurring amount on an interval, with an optional trial and an
+/// optional per-unit usage price.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanRow {
+    pub id: Id<Plan>,
+    pub name: String,
+    pub price: Money<Usd>,
+    pub interval: Interval,
+    pub trial_days: u32,
+    pub usage_price: Option<Money<Usd>>,
+    pub active: bool,
+}
+
+/// A subscription's lifecycle. Trials convert to active; active and past-due subscriptions can be
+/// paused or cancelled; a cancelled subscription is final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, StateMachine)]
+#[state_machine(transitions(
+    Trial => Active,
+    Trial => Cancelled,
+    Active => Paused,
+    Paused => Active,
+    Active => PastDue,
+    PastDue => Active,
+    PastDue => Cancelled,
+    Active => Cancelled,
+))]
+pub enum SubStatus {
+    Trial,
+    Active,
+    Paused,
+    PastDue,
+    Cancelled,
+}
+
+/// One customer's subscription to a plan.
+#[derive(Debug, Clone, Serialize)]
+pub struct SubRow {
+    pub id: Id<Subscription>,
+    pub customer: String,
+    pub plan: Id<Plan>,
+    pub status: SubStatus,
+    /// Start of the period the subscription is in. Equal to `start` before the first billing.
+    pub period_start: NaiveDate,
+    /// The date the next period is billed, and the end of the current paid period.
+    pub next_bill: NaiveDate,
+    /// Usage recorded since the last billing, in units.
+    pub usage: u64,
+    /// Proration and carried credit, added to the next invoice. Negative when credit is owed.
+    pub adjustment: Money<Usd>,
+}
+
+/// A usage record: units consumed on a subscription.
+#[derive(Debug, Clone, Serialize)]
+pub struct UsageRow {
+    pub id: Id<Usage>,
+    pub subscription: Id<Subscription>,
+    pub quantity: u64,
+    pub at: NaiveDate,
+    pub recorded_by: String,
+}
+
+/// A billing run's outcome.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunRow {
+    pub id: Id<BillingRun>,
+    pub as_of: NaiveDate,
+    pub invoices_created: u32,
+    pub failures: Vec<RunFailure>,
+    pub status: &'static str,
+}
+
+/// A subscription a run could not bill.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunFailure {
+    pub subscription: Id<Subscription>,
+    pub reason: &'static str,
+}
+
+/// An invoice raised by a billing run, for the `ar` vertical to turn into an invoice.
+#[derive(Debug, Clone, Serialize)]
+pub struct InvoiceRequestRow {
+    pub id: Id<InvoiceRequest>,
+    pub subscription: Id<Subscription>,
+    pub run: Id<BillingRun>,
+    pub amount: Money<Usd>,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+}
+
+/// Every subscription record, behind one lock so that a billing run sees a consistent set.
+#[derive(Debug, Default)]
+pub(crate) struct Store {
+    pub(crate) plans: Vec<PlanRow>,
+    pub(crate) subscriptions: Vec<SubRow>,
+    pub(crate) usage: Vec<UsageRow>,
+    pub(crate) runs: Vec<RunRow>,
+    pub(crate) invoices: Vec<InvoiceRequestRow>,
+}
+
+/// The subscriptions application.
+#[derive(Clone)]
+pub struct SubsApp {
+    #[allow(dead_code)]
+    tenant: TenantId,
+    pub(crate) store: Arc<Mutex<Store>>,
+}
+
+impl SubsApp {
+    /// An empty subscriptions book for `tenant`.
+    pub fn new(tenant: TenantId) -> Self {
+        Self {
+            tenant,
+            store: Arc::new(Mutex::new(Store::default())),
+        }
+    }
+
+    /// The router, to be nested under `/subs`.
+    pub fn router(&self) -> Router {
+        routes::routes(self.clone())
+    }
+}
+
+/// Require a principal holding one of `roles`. Returns the principal, or the refusal to send.
+pub(crate) fn require(
+    principal: Option<Extension<Principal>>,
+    roles: &[&str],
+) -> Result<Principal, Box<Response>> {
+    let Extension(principal) =
+        principal.ok_or_else(|| Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized")))?;
+    if holds(&principal, roles) {
+        Ok(principal)
+    } else {
+        Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden")))
+    }
+}
+
+/// JSON error body `{"error": "..."}`, the shape every vertical uses (ask A10).
+pub(crate) fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_subscription_is_final() {
+        assert!(SubStatus::Cancelled.transition(SubStatus::Active).is_err());
+        assert!(SubStatus::Active.transition(SubStatus::Paused).is_ok());
+        assert!(SubStatus::Paused.transition(SubStatus::PastDue).is_err());
+    }
+
+    #[test]
+    fn a_year_is_twelve_months() {
+        assert_eq!(Interval::Year.months(), 12);
+        assert_eq!(Interval::Month.months(), 1);
+    }
+}
