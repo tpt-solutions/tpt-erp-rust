@@ -1419,3 +1419,40 @@ async fn rentals_are_mounted_and_role_gated_under_rent() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn brewery_is_mounted_and_role_gated_under_brew() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let brewmaster = token("acme", &["brewmaster"]);
+    let cellar = token("acme", &["cellar"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/brew/recipes", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/brew/recipes", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let recipe = json!({ "name": "Pale", "target_gravity": "1.050", "target_strength_pct": "5" });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/brew/recipes",
+        Some(&cellar),
+        Some(recipe.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the cellar does not set recipes"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/brew/recipes",
+        Some(&brewmaster),
+        Some(recipe),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

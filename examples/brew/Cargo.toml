@@ -1,0 +1,30 @@
+[package]
+name = "brew"
+readme = "README.md"
+keywords = ["erp", "brewing", "production", "traceability", "lots"]
+categories = ["web-programming"]
+description = "Reference craft beverage production vertical on TPT ERP: recipes, vessels, batches, transfers, readings, packaging and lot trace."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+tpt-erp-entity = { workspace = true }
+tpt-erp-primitives = { workspace = true }
+tpt-erp-tenant = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rust_decimal = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

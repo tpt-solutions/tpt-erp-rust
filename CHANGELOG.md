@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Craft beverage production vertical, `examples/brew` (framework ask A25): recipes, vessels, batches with a lifecycle, fills and transfers with capacity and single-batch rules, range-checked readings, packaging into lots with lot codes, lot trace, and dumping; duty answers 501 until its plugin is wired; mounted under `/brew`.
 - Rentals and bookings vertical, `examples/rent` (framework ask A24): resources with rate cards, availability, bookings
   with clash checks and server quotes, deposits taken and returned through the ledger, check-out and check-in with
   condition notes, charges, and close with the deposit less fees; mounted under `/rent`.

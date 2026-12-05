@@ -72,6 +72,7 @@
 //! - `GET|POST /re/leases`, `GET|PUT /re/leases/{id}`, `POST /re/leases/{id}/activate|cancel|terminate|renew`  leases (managers)
 //! - `POST /re/charge-runs`, `POST /re/leases/{id}/payments`, `GET /re/leases/{id}/ledger`, `GET /re/arrears`, `GET /re/owners/{owner}/statement`  rent (managers charge, bookkeepers receive, owners read their own statement)
 //! - `GET|POST /rent/resources`, `GET|PUT /rent/resources/{id}`, `GET|POST /rent/customers`, `GET /rent/availability`  rental catalogue (managers set rates)
+//! - `GET|POST /brew/recipes`, `GET|POST /brew/vessels`, `GET|POST /brew/batches`, `POST /brew/batches/{id}/fill|transition|readings`, `GET|POST /brew/transfers`, `POST /brew/packaging-runs`, `GET /brew/lots/{lot}/trace`  brewery: recipes, vessels, batches, transfers, readings, packaging and trace (brewmasters, cellar); `GET /brew/duty` answers 501 until the duty plugin is wired
 //! - `GET|POST /rent/bookings`, `GET|PUT /rent/bookings/{id}`, `GET /rent/bookings/{id}/quote`  bookings with clash checks and quotes (agents)
 //! - `POST /rent/bookings/{id}/confirm|cancel|no-show|checkout|checkin|close`, `POST /rent/bookings/{id}/charges`  the counter: deposits, returns, fees and close (agents; managers add charges)
 //!
@@ -144,6 +145,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/con", construction::ConApp::new(tenant).router())
         .nest("/re", property::PropertyApp::new(tenant).router())
         .nest("/rent", rent::RentApp::new(tenant).router())
+        .nest("/brew", brew::BrewApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 
