@@ -12,6 +12,12 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- POS returns, exchanges, sale lookup, drawer reconciliation and loyalty routes (framework ask A32,
+  part 2): `POST /pos/returns`, `POST /pos/exchanges`, `GET /pos/sales` (by `date`, `terminal`, `limit`),
+  `GET /pos/sales/{txn_id}` (a cashier reads their own sales; 404 for another cashier's), `POST
+  /pos/drawer/reconcile` and `GET /pos/loyalty/{customer}`. The three write routes accept an
+  `Idempotency-Key` header: a repeat with the same body replays the first reply, and a different body is
+  a 409. Failed first attempts are not stored, so a retry runs again.
 - TMS geofences, driver duty and hours, and latest positions (framework ask A30, part): `/tms/geofences`
   CRUD (planners change, viewers read); `POST /tms/drivers/{id}/duty` appends a duty interval to the
   driver's hours-of-service log (409 for a status change the graph forbids, 422 for an interval that ends
@@ -38,6 +44,10 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   any signed-in principal could use them.
 
 ### Changed
+- **Breaking:** POS sale prices, tax, tender amounts and drawer counts are exact `Money` objects
+  (`{"amount": "4.99", "currency": "USD"}`), not whole major units (framework ask A32, part 1,
+  finding F9). A bare whole number is still read as major units for one release; the reply then carries
+  `Deprecation: true`. A currency other than USD, or more than two decimal places, is a JSON 422.
 - **Breaking:** those three routes return JSON errors `{"error": "..."}`, not plain text. Status
   codes: 400 malformed body, 401 no principal, 403 wrong role, 404 unknown sale, 409 rule conflict,
   422 tender does not cover the total, 500 `internal error`, 503 no dispatch plugin. Engine text is

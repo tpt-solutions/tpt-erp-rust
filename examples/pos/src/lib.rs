@@ -16,6 +16,7 @@
 //!   the store's loyalty balance drives the plugin's balance-tiered discount, hot-swappable
 //!   at runtime.
 
+pub mod http;
 pub mod loyalty;
 pub mod pricing;
 pub mod returns;
@@ -29,7 +30,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::Extension;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use axum::{Json, Router, http::StatusCode};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -51,21 +52,22 @@ pub fn demo_tenant() -> TenantId {
     TenantSlug("pos-demo".to_string()).to_id()
 }
 
-/// A line in a sale request (price and tax in major units, e.g. dollars).
+/// A line in a sale request. Prices and tax are exact `Money` on the wire (`{"amount": "4.99",
+/// "currency": "USD"}`); see [`http`] for the bare-integer fallback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaleLine {
     pub item: Id<crate::txn::PosItem>,
     pub name: String,
     pub qty: u32,
-    pub unit_price: i64,
-    pub tax: i64,
+    pub unit_price: Money<Usd>,
+    pub tax: Money<Usd>,
 }
 
-/// A tender in a sale request (amount in major units).
+/// A tender in a sale request (exact `Money` on the wire).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaleTender {
     pub kind: TenderKind,
-    pub amount: i64,
+    pub amount: Money<Usd>,
 }
 
 /// The result of ringing a sale at the register.
@@ -143,6 +145,8 @@ pub struct PosApp {
     pub sales: Arc<parking_lot::Mutex<HashMap<String, SaleRecord>>>,
     /// Loyalty engine that accrues and redeems per-customer balances.
     pub loyalty: Arc<LoyaltyEngine>,
+    /// Replies to `Idempotency-Key` headers on the write routes.
+    pub idempotency: Arc<http::IdempotencyStore>,
 }
 
 impl PosApp {
@@ -159,6 +163,7 @@ impl PosApp {
             sync: Arc::new(PosSync::new(tenant, terminal)),
             sales: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             loyalty: Arc::new(LoyaltyEngine::new()),
+            idempotency: Arc::new(http::IdempotencyStore::default()),
         }
     }
 
@@ -189,8 +194,19 @@ impl PosApp {
         lines: Vec<SaleLine>,
         tenders: Vec<SaleTender>,
     ) -> Result<SaleOutcome, PosError> {
+        self.sale_as(None, lines, tenders).await
+    }
+
+    /// Ring a sale for `cashier` (the token's subject). The record keeps the cashier, so that
+    /// cashier can read the sale back.
+    pub async fn sale_as(
+        &self,
+        cashier: Option<String>,
+        lines: Vec<SaleLine>,
+        tenders: Vec<SaleTender>,
+    ) -> Result<SaleOutcome, PosError> {
         let r = self
-            .ring_sale(lines, tenders, None, Money::zero(), Money::zero())
+            .ring_sale(lines, tenders, None, Money::zero(), Money::zero(), cashier)
             .await?;
         Ok(SaleOutcome {
             txn_id: r.txn_id,
@@ -213,7 +229,7 @@ impl PosApp {
         lines: Vec<SaleLine>,
         tenders: Vec<SaleTender>,
     ) -> Result<RingOutcome, PosError> {
-        self.ring_sale(lines, tenders, Some(customer), redeem, Money::zero())
+        self.ring_sale(lines, tenders, Some(customer), redeem, Money::zero(), None)
             .await
     }
 
@@ -234,6 +250,7 @@ impl PosApp {
         customer: Option<Id<PosCustomer>>,
         loyalty_redeem: Money<Usd>,
         exchange_credit: Money<Usd>,
+        cashier: Option<String>,
     ) -> Result<RingOutcome, PosError> {
         let mut txn = Transaction::new();
         for l in &lines {
@@ -241,8 +258,8 @@ impl PosApp {
                 item: l.item,
                 name: l.name.clone(),
                 qty: l.qty,
-                unit_price: Money::<Usd>::from_major(l.unit_price),
-                tax: Money::<Usd>::from_major(l.tax),
+                unit_price: l.unit_price,
+                tax: l.tax,
             })?;
         }
         let subtotal = txn.subtotal();
@@ -302,7 +319,7 @@ impl PosApp {
             .iter()
             .map(|t| Tender {
                 kind: t.kind,
-                amount: Money::<Usd>::from_major(t.amount),
+                amount: t.amount,
             })
             .collect();
         let applied_remaining = if remaining > Money::zero() {
@@ -353,6 +370,9 @@ impl PosApp {
                 total,
                 tenders: applied_tenders.clone(),
                 lines: txn.lines.clone(),
+                terminal: self.terminal.as_str(),
+                at: chrono::Utc::now(),
+                cashier,
             },
         );
 
@@ -480,6 +500,7 @@ impl PosApp {
                 customer,
                 Money::zero(),
                 refund.refund_amount,
+                None,
             )
             .await?;
         Ok(ExchangeOutcome {
@@ -488,46 +509,10 @@ impl PosApp {
         })
     }
 
-    /// Build the Axum router: a `/sale` handler that rings a transaction.
+    /// Build the Axum router for the register: sales, returns, exchanges, drawer reconciliation,
+    /// loyalty and sale lookups. See [`http`].
     pub fn router(&self) -> Router {
-        Router::new()
-            .route("/sale", post(sale_handler).put(sale_handler))
-            .with_state(PosState { app: self.clone() })
-    }
-}
-
-/// Axum state shared by the POS handlers.
-#[derive(Clone)]
-pub struct PosState {
-    app: PosApp,
-}
-
-/// `POST|PUT /pos/sale`: only the register roles may ring a sale.
-async fn sale_handler(
-    State(st): State<PosState>,
-    principal: Option<Extension<Principal>>,
-    body: Bytes,
-) -> Response {
-    if let Err(refusal) = require_principal(principal, &["cashier", "shift_lead", "admin"]) {
-        return *refusal;
-    }
-    let req: PosSaleRequest = match parse_body(&body) {
-        Ok(req) => req,
-        Err(refusal) => return *refusal,
-    };
-    match st.app.sale(req.lines, req.tenders).await {
-        Ok(outcome) => Json(outcome).into_response(),
-        // The messages below are the engine's own rule texts (amounts, status), not backend text.
-        Err(PosError::Underfunded { .. }) => json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "tender does not cover the total",
-        ),
-        Err(PosError::NoSuchSale(_)) => json_error(StatusCode::NOT_FOUND, "sale not found"),
-        Err(PosError::NotEditable) | Err(PosError::Transition(_)) => json_error(
-            StatusCode::CONFLICT,
-            "the sale is not in a state that allows this",
-        ),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        http::routes(self.clone())
     }
 }
 
@@ -550,13 +535,13 @@ fn points_to_wasm_money(points: Decimal) -> tpt_erp_wasm::Money {
 }
 
 /// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
-fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
 
 /// Require an authenticated principal, and one of `roles` unless `roles` is empty.
 /// 401 when there is no principal; 403 when the principal lacks every listed role.
-fn require_principal(
+pub(crate) fn require_principal(
     principal: Option<Extension<Principal>>,
     roles: &[&str],
 ) -> Result<(), Box<Response>> {
@@ -571,7 +556,7 @@ fn require_principal(
 
 /// Parse a request body as JSON. A malformed body is 400 with a JSON error, not a plain-text
 /// rejection from the extractor.
-fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
     serde_json::from_slice(body).map_err(|e| {
         Box::new(json_error(
             StatusCode::BAD_REQUEST,
@@ -590,8 +575,8 @@ mod tests {
             item,
             name: "Item".into(),
             qty,
-            unit_price: price,
-            tax,
+            unit_price: Money::<Usd>::from_major(price),
+            tax: Money::<Usd>::from_major(tax),
         }
     }
 
@@ -604,7 +589,7 @@ mod tests {
                 vec![line(item, 2, 9, 1)],
                 vec![SaleTender {
                     kind: TenderKind::Cash,
-                    amount: 20,
+                    amount: Money::<Usd>::from_major(20),
                 }],
             )
             .await
@@ -626,7 +611,7 @@ mod tests {
                 vec![line(item, 1, 50, 0)],
                 vec![SaleTender {
                     kind: TenderKind::Cash,
-                    amount: 10,
+                    amount: Money::<Usd>::from_major(10),
                 }],
             )
             .await;
@@ -645,11 +630,11 @@ mod tests {
                 vec![
                     SaleTender {
                         kind: TenderKind::Cash,
-                        amount: 10,
+                        amount: Money::<Usd>::from_major(10),
                     },
                     SaleTender {
                         kind: TenderKind::Card,
-                        amount: 9,
+                        amount: Money::<Usd>::from_major(9),
                     },
                 ],
             )
@@ -692,11 +677,11 @@ mod tests {
                 vec![
                     SaleTender {
                         kind: TenderKind::Cash,
-                        amount: 10,
+                        amount: Money::<Usd>::from_major(10),
                     },
                     SaleTender {
                         kind: TenderKind::Card,
-                        amount: 10,
+                        amount: Money::<Usd>::from_major(10),
                     },
                 ],
             )
@@ -742,11 +727,11 @@ mod tests {
                 vec![
                     SaleTender {
                         kind: TenderKind::Cash,
-                        amount: 10,
+                        amount: Money::<Usd>::from_major(10),
                     },
                     SaleTender {
                         kind: TenderKind::Card,
-                        amount: 9,
+                        amount: Money::<Usd>::from_major(9),
                     },
                 ],
             )
@@ -762,7 +747,7 @@ mod tests {
                 vec![line(c, 1, 30, 0)],
                 vec![SaleTender {
                     kind: TenderKind::Cash,
-                    amount: 11,
+                    amount: Money::<Usd>::from_major(11),
                 }],
                 None,
             )
@@ -815,7 +800,7 @@ mod tests {
                 vec![line(item, 2, 9, 1)],
                 vec![SaleTender {
                     kind: TenderKind::Cash,
-                    amount: 20,
+                    amount: Money::<Usd>::from_major(20),
                 }],
             )
             .await
@@ -832,7 +817,7 @@ mod tests {
                 vec![line(item2, 1, 10, 0)],
                 vec![SaleTender {
                     kind: TenderKind::Cash,
-                    amount: 20,
+                    amount: Money::<Usd>::from_major(20),
                 }],
             )
             .await

@@ -17,7 +17,9 @@
 //! value becomes a `StoreCredit` tender applied to the new purchase, so the customer
 //! only pays the net difference.
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use tpt_erp_primitives::{Id, Money, Usd};
 
 use crate::tender::{Tender, split_total};
@@ -44,10 +46,16 @@ pub struct SaleRecord {
     pub tenders: Vec<Tender>,
     /// The line items that were sold.
     pub lines: Vec<LineItem>,
+    /// The terminal that rang the sale.
+    pub terminal: String,
+    /// When the sale was rung.
+    pub at: DateTime<Utc>,
+    /// The cashier (the token's subject) who rang it over HTTP, if any.
+    pub cashier: Option<String>,
 }
 
 /// A request to return a quantity of a given item (by catalog id).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReturnLine {
     pub item: Id<PosItem>,
     pub qty: u32,
@@ -170,6 +178,9 @@ mod tests {
         let b = Id::new();
         SaleRecord {
             id: "txn1".into(),
+            terminal: "t1".into(),
+            at: Utc::now(),
+            cashier: None,
             status: TxnStatus::Captured,
             subtotal: Money::<Usd>::from_major(18),
             discount: Money::<Usd>::zero(),

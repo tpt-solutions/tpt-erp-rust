@@ -15,6 +15,10 @@
 //! - `GET  /tms/drivers/{id}/hours`  driving and on-duty time left (the driver, dispatcher or admin)
 //! - `GET  /tms/positions`          latest position per vehicle (viewer and up)
 //! - `POST|PUT /pos/sale`           ring a sale at the register
+//! - `POST /pos/returns`, `POST /pos/exchanges`  return or exchange a captured sale (shift leads, admins)
+//! - `GET /pos/sales`, `GET /pos/sales/{txn_id}`  sale lookup (cashiers read their own sales)
+//! - `POST /pos/drawer/reconcile`   counted cash against expected cash (shift leads, admins)
+//! - `GET /pos/loyalty/{customer}`  points and store credit
 //! - `GET  /gl/accounts`           chart of accounts (roles `accountant`, `viewer` or `admin`)
 //! - `GET  /gl/accounts/{id}/balance`  account balance (same roles)
 //! - `GET  /gl/journal`             posted transactions, newest first (same roles)
