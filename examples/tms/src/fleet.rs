@@ -20,7 +20,7 @@ use tpt_erp_entity::{
 };
 use tpt_erp_primitives::{Entity, Id};
 
-use crate::geo::LatLng;
+use crate::geo::{Geofence, LatLng};
 use crate::route::{Stop, optimize, tour_distance};
 use crate::{TmsState, json_error, require_principal};
 
@@ -48,6 +48,11 @@ impl Entity for FleetStop {}
 #[derive(Debug)]
 pub struct FleetTrip;
 impl Entity for FleetTrip {}
+
+/// A geofence: a named zone, a circle or a polygon.
+#[derive(Debug)]
+pub struct FleetGeofence;
+impl Entity for FleetGeofence {}
 
 // --- rows ------------------------------------------------------------------
 
@@ -131,6 +136,64 @@ pub struct TripRow {
     pub updated_by: Option<String>,
 }
 
+/// A geofence row. A polygon with fewer than three points contains nothing.
+#[derive(Clone, Serialize, Deserialize, TptEntity)]
+#[tpt_entity(table = "tms_geofences")]
+pub struct GeofenceRow {
+    #[id]
+    pub id: Id<FleetGeofence>,
+    #[validate(required, len(min = 1, max = 128))]
+    pub name: String,
+    pub fence: Geofence,
+    #[audit]
+    pub created_at: DateTime<Utc>,
+    #[audit]
+    pub updated_at: DateTime<Utc>,
+    #[audit]
+    pub created_by: Option<String>,
+    #[audit]
+    pub updated_by: Option<String>,
+}
+
+/// A new driver row, with the audit fields set to `by`. Personal data: see the data-protection
+/// TODO before adding fields.
+pub fn new_driver(
+    name: impl Into<String>,
+    licence_no: impl Into<String>,
+    by: impl Into<String>,
+) -> DriverRow {
+    let now = Utc::now();
+    let by = by.into();
+    DriverRow {
+        id: Id::new(),
+        name: name.into(),
+        licence_no: licence_no.into(),
+        created_at: now,
+        updated_at: now,
+        created_by: Some(by.clone()),
+        updated_by: Some(by),
+    }
+}
+
+/// A new geofence row over `fence`.
+pub fn new_geofence(
+    name: impl Into<String>,
+    fence: Geofence,
+    by: impl Into<String>,
+) -> GeofenceRow {
+    let now = Utc::now();
+    let by = by.into();
+    GeofenceRow {
+        id: Id::new(),
+        name: name.into(),
+        fence,
+        created_at: now,
+        updated_at: now,
+        created_by: Some(by.clone()),
+        updated_by: Some(by),
+    }
+}
+
 /// A new vehicle row, with the audit fields set to `by`.
 pub fn new_vehicle(
     plate: impl Into<String>,
@@ -208,6 +271,11 @@ pub struct StopApi;
 #[tpt_api(entity = TripRow, path = "/trips", auth = FleetAuth)]
 pub struct TripApi;
 
+/// `/geofences` CRUD.
+#[derive(TptApi)]
+#[tpt_api(entity = GeofenceRow, path = "/geofences", auth = FleetAuth)]
+pub struct GeofenceApi;
+
 /// Roles that may change the fleet and plan trips.
 pub const PLANNER_ROLES: &[&str] = &["dispatcher", "admin"];
 
@@ -246,6 +314,7 @@ pub struct FleetStore {
     pub drivers: Arc<InMemoryRepository<DriverRow>>,
     pub stops: Arc<InMemoryRepository<StopRow>>,
     pub trips: Arc<InMemoryRepository<TripRow>>,
+    pub geofences: Arc<InMemoryRepository<GeofenceRow>>,
 }
 
 impl FleetStore {
@@ -256,6 +325,7 @@ impl FleetStore {
             drivers: Arc::new(InMemoryRepository::new()),
             stops: Arc::new(InMemoryRepository::new()),
             trips: Arc::new(InMemoryRepository::new()),
+            geofences: Arc::new(InMemoryRepository::new()),
         }
     }
 
@@ -270,6 +340,7 @@ impl FleetStore {
             .merge(DriverApi::router::<_, FleetAuth>(self.drivers.clone()))
             .merge(StopApi::router::<_, FleetAuth>(self.stops.clone()))
             .merge(TripApi::router::<_, FleetAuth>(self.trips.clone()))
+            .merge(GeofenceApi::router::<_, FleetAuth>(self.geofences.clone()))
             .merge(optimise)
     }
 }

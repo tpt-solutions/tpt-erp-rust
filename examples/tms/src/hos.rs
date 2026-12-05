@@ -35,8 +35,8 @@ pub struct Driver;
 impl Entity for Driver {}
 
 /// U.S. FMCSA HOS limits (property-carrying).
-const H11: Duration = Duration::from_secs(11 * 3600);
-const H14: Duration = Duration::from_secs(14 * 3600);
+pub const H11: Duration = Duration::from_secs(11 * 3600);
+pub const H14: Duration = Duration::from_secs(14 * 3600);
 /// 8 cumulative hours of driving before a 30-minute break is required.
 const H8_BREAK: Duration = Duration::from_secs(8 * 3600);
 /// A qualifying break is an off-duty/sleeper-berth period of at least 30 minutes.

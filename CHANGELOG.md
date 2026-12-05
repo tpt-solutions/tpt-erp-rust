@@ -12,6 +12,13 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- TMS geofences, driver duty and hours, and latest positions (framework ask A30, part): `/tms/geofences`
+  CRUD (planners change, viewers read); `POST /tms/drivers/{id}/duty` appends a duty interval to the
+  driver's hours-of-service log (409 for a status change the graph forbids, 422 for an interval that ends
+  before it starts; rule breaches are reported, not refused); `GET /tms/drivers/{id}/hours` reports
+  driving and on-duty time left; `GET /tms/positions` returns the newest frame per vehicle. Nothing in the
+  server feeds the position store from the telemetry bus yet, so the list is empty until a deployment
+  calls `PositionStore::record`.
 - OMS order operation routes (framework ask A31): `POST /oms/orders/{id}/transition` (staff; moves an
   order along its state machine; 409 for a move the machine does not allow, 422 for `ReturnRequested`,
   which goes through the returns route), `POST /oms/orders/{id}/returns` (the customer who placed the

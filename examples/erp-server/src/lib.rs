@@ -10,6 +10,10 @@
 //! - `POST /oms/orders/{id}/transition`  staff move an order along its state machine
 //! - `POST /oms/orders/{id}/returns`    request a return of shipped units (the customer or staff)
 //! - `POST /oms/backorders/fulfill`    staff fulfil backordered lines once stock arrives
+//! - `GET|POST /tms/geofences`, `/tms/geofences/{id}`  fence CRUD (dispatcher or admin change; viewers read)
+//! - `POST /tms/drivers/{id}/duty`  record a duty interval (the driver or admin)
+//! - `GET  /tms/drivers/{id}/hours`  driving and on-duty time left (the driver, dispatcher or admin)
+//! - `GET  /tms/positions`          latest position per vehicle (viewer and up)
 //! - `POST|PUT /pos/sale`           ring a sale at the register
 //! - `GET  /gl/accounts`           chart of accounts (roles `accountant`, `viewer` or `admin`)
 //! - `GET  /gl/accounts/{id}/balance`  account balance (same roles)

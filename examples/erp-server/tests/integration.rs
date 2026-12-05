@@ -558,3 +558,58 @@ async fn fleet_crud_is_role_gated_and_trip_optimisation_keeps_the_depot_first() 
     let (status, body) = send(&server, Method::POST, &unknown, Some(&dispatcher), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+#[tokio::test]
+async fn geofences_are_planner_only_and_positions_need_a_viewer_role() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let dispatcher = token("acme", &["dispatcher"]);
+    let viewer = token("acme", &["viewer"]);
+    let staff = token("acme", &["staff"]);
+
+    let depot = tms::fleet::new_geofence(
+        "Depot",
+        tms::geo::Geofence::Circle {
+            center: tms::geo::LatLng::new(51.5, -0.1),
+            radius_m: 500.0,
+        },
+        "tester",
+    );
+    let body = serde_json::to_value(depot).unwrap();
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/tms/geofences",
+        Some(&viewer),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a viewer cannot create geofences"
+    );
+    let (status, created) = send(
+        &server,
+        Method::POST,
+        "/tms/geofences",
+        Some(&dispatcher),
+        Some(body),
+    )
+    .await;
+    assert!(status.is_success(), "geofence failed: {created}");
+    let (status, listed) = send(&server, Method::GET, "/tms/geofences", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let rows = listed
+        .get("items")
+        .unwrap_or(&listed)
+        .as_array()
+        .map(Vec::len);
+    assert_eq!(rows, Some(1), "{listed}");
+
+    let (status, _) = send(&server, Method::GET, "/tms/positions", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "a viewer reads positions");
+    let (status, _) = send(&server, Method::GET, "/tms/positions", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "staff have no fleet role");
+    let (status, _) = send(&server, Method::GET, "/tms/positions", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

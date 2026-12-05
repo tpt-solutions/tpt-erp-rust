@@ -15,10 +15,12 @@
 //!   per-stop demand drives the plugin's dispatch scoring, hot-swappable at runtime.
 
 pub mod dispatch;
+pub mod duty;
 pub mod fleet;
 pub mod geo;
 pub mod hos;
 pub mod ingest;
+pub mod positions;
 pub mod route;
 
 use std::collections::HashMap;
@@ -64,6 +66,10 @@ pub struct TmsApp {
     pub bus: Option<Arc<dyn tpt_erp_bus::EventBus>>,
     /// Fleet master data and trips (ask A30).
     pub fleet: fleet::FleetStore,
+    /// Driver duty logs for hours of service (ask A30).
+    pub duty: duty::DutyStore,
+    /// Latest vehicle positions (ask A30).
+    pub positions: positions::PositionStore,
 }
 
 impl TmsApp {
@@ -77,6 +83,8 @@ impl TmsApp {
             ))),
             bus: None,
             fleet: fleet::FleetStore::new(),
+            duty: duty::DutyStore::default(),
+            positions: positions::PositionStore::default(),
         }
     }
 
@@ -116,7 +124,9 @@ impl TmsApp {
             .with_state(state.clone());
         Router::new()
             .merge(dispatch)
-            .merge(self.fleet.router(state))
+            .merge(self.fleet.router(state.clone()))
+            .merge(duty::router(state.clone()))
+            .merge(positions::router(state))
     }
 }
 
