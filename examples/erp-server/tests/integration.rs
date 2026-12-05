@@ -447,3 +447,114 @@ async fn malformed_bodies_are_json_400_after_the_role_check() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].is_string(), "{body}");
 }
+
+#[tokio::test]
+async fn fleet_crud_is_role_gated_and_trip_optimisation_keeps_the_depot_first() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let dispatcher = token("acme", &["dispatcher"]);
+    let viewer = token("acme", &["viewer"]);
+    let staff = token("acme", &["staff"]);
+
+    // Four stops on one meridian, listed in a poor order: A(0), B(3), C(1), D(2) degrees.
+    let mut stop_ids = Vec::new();
+    for (code, lat) in [("A", 0.0), ("B", 3.0), ("C", 1.0), ("D", 2.0)] {
+        let body = serde_json::to_value(tms::fleet::new_stop(code, lat, 0.0, "tester")).unwrap();
+        let (status, created) = send(
+            &server,
+            Method::POST,
+            "/tms/stops",
+            Some(&dispatcher),
+            Some(body),
+        )
+        .await;
+        assert!(status.is_success(), "stop {code} failed: {created}");
+        stop_ids.push(created["id"].clone());
+    }
+
+    // A viewer can read the fleet but not change it.
+    let (status, _) = send(&server, Method::GET, "/tms/stops", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "a viewer reads stops");
+    let stray = serde_json::to_value(tms::fleet::new_stop("Z", 0.0, 0.0, "viewer")).unwrap();
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/tms/stops",
+        Some(&viewer),
+        Some(stray),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a viewer cannot create stops"
+    );
+
+    let mut trip = serde_json::to_value(tms::fleet::new_trip("Route 1", vec![], "tester")).unwrap();
+    trip["stop_ids"] = json!(stop_ids);
+    let (status, created) = send(
+        &server,
+        Method::POST,
+        "/tms/trips",
+        Some(&dispatcher),
+        Some(trip),
+    )
+    .await;
+    assert!(status.is_success(), "trip failed: {created}");
+    let trip_id = created["id"].as_str().unwrap().to_string();
+
+    let optimise = format!("/tms/trips/{trip_id}/optimise");
+    let (status, _) = send(&server, Method::POST, &optimise, Some(&viewer), None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "optimising needs a planner role"
+    );
+    let (status, _) = send(&server, Method::POST, &optimise, Some(&staff), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = send(&server, Method::POST, &optimise, Some(&dispatcher), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ordered = body["stops"].as_array().unwrap();
+    // A is the start. The best visiting order along the line is A, C, D, B.
+    assert_eq!(
+        ordered,
+        &vec![
+            stop_ids[0].clone(),
+            stop_ids[2].clone(),
+            stop_ids[3].clone(),
+            stop_ids[1].clone()
+        ]
+    );
+    assert!(body["distance_km"].as_f64().unwrap() > 0.0);
+
+    // A trip with one stop cannot be optimised.
+    let mut short = serde_json::to_value(tms::fleet::new_trip("Short", vec![], "tester")).unwrap();
+    short["stop_ids"] = json!([stop_ids[0]]);
+    let (_, created) = send(
+        &server,
+        Method::POST,
+        "/tms/trips",
+        Some(&dispatcher),
+        Some(short),
+    )
+    .await;
+    let short_id = created["id"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        &format!("/tms/trips/{short_id}/optimise"),
+        Some(&dispatcher),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body["error"].is_string());
+
+    // An unknown trip is 404.
+    let unknown = format!(
+        "/tms/trips/{}/optimise",
+        tpt_erp_primitives::Id::<tms::fleet::FleetTrip>::new()
+    );
+    let (status, body) = send(&server, Method::POST, &unknown, Some(&dispatcher), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}

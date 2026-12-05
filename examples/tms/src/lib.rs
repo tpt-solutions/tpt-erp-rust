@@ -15,6 +15,7 @@
 //!   per-stop demand drives the plugin's dispatch scoring, hot-swappable at runtime.
 
 pub mod dispatch;
+pub mod fleet;
 pub mod geo;
 pub mod hos;
 pub mod ingest;
@@ -61,6 +62,8 @@ pub struct TmsApp {
     tenant: TenantId,
     pub dispatch: Arc<tokio::sync::Mutex<DispatchEngine>>,
     pub bus: Option<Arc<dyn tpt_erp_bus::EventBus>>,
+    /// Fleet master data and trips (ask A30).
+    pub fleet: fleet::FleetStore,
 }
 
 impl TmsApp {
@@ -73,6 +76,7 @@ impl TmsApp {
                 "tms",
             ))),
             bus: None,
+            fleet: fleet::FleetStore::new(),
         }
     }
 
@@ -104,11 +108,15 @@ impl TmsApp {
         }
     }
 
-    /// Build the Axum router: a `/dispatch/score` handler.
+    /// Build the Axum router: `/dispatch/score`, the fleet CRUD routes, and trip optimisation.
     pub fn router(&self) -> Router {
-        Router::new()
+        let state = TmsState { app: self.clone() };
+        let dispatch = Router::new()
             .route("/dispatch/score", post(score_handler))
-            .with_state(TmsState { app: self.clone() })
+            .with_state(state.clone());
+        Router::new()
+            .merge(dispatch)
+            .merge(self.fleet.router(state))
     }
 }
 

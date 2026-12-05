@@ -11,6 +11,12 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 
 ## [Unreleased]
 
+### Added
+- TMS fleet routes (framework ask A30, part): CRUD for `/tms/vehicles`, `/tms/drivers`, `/tms/stops`
+  and `/tms/trips`, and `POST /tms/trips/{id}/optimise`, which returns the stops in a shorter visiting
+  order with the loop distance. The trip's first stop is the start. Viewers read the fleet; dispatchers
+  and admins change it and plan trips. Geofences, duty, hours and positions are not built yet.
+
 ### Security
 - **Breaking:** the OMS checkout, POS sale and TMS dispatch-score routes now check the caller
   (framework ask A10, findings F7 and F8). Checkout needs any authenticated principal. A POS sale
