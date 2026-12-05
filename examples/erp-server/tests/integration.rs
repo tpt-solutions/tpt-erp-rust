@@ -1376,3 +1376,46 @@ async fn rental_portfolio_is_mounted_and_role_gated_under_re() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn rentals_are_mounted_and_role_gated_under_rent() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let manager = token("acme", &["rental_manager"]);
+    let agent = token("acme", &["agent"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/rent/resources", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/rent/resources", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let resource = json!({
+        "name": "Canoe 3",
+        "kind": "equipment",
+        "capacity": 2,
+        "rates": {
+            "hourly": { "amount": "10.00", "currency": "USD" },
+            "daily": { "amount": "100.00", "currency": "USD" },
+            "weekly": { "amount": "500.00", "currency": "USD" },
+            "deposit": { "amount": "50.00", "currency": "USD" },
+        },
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/rent/resources",
+        Some(&agent),
+        Some(resource.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "agents do not set rates");
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/rent/resources",
+        Some(&manager),
+        Some(resource),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

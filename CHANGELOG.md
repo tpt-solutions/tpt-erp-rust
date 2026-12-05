@@ -12,6 +12,9 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Rentals and bookings vertical, `examples/rent` (framework ask A24): resources with rate cards, availability, bookings
+  with clash checks and server quotes, deposits taken and returned through the ledger, check-out and check-in with
+  condition notes, charges, and close with the deposit less fees; mounted under `/rent`.
 - Construction job costing vertical, `examples/construction` (framework ask A22): jobs with retention, cost codes, budgets,
   subcontracts, change orders that adjust the contract once on approval, costs with an over-budget warning,
   cumulative progress claims with retention, and the costing view; mounted under `/con`.

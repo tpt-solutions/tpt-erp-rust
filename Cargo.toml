@@ -42,6 +42,7 @@ members = [
     "examples/fsm",
     "examples/construction",
     "examples/property",
+    "examples/rent",
     "examples/flow",
     "examples/bus-visualizer",
 ]
@@ -97,6 +98,7 @@ psa = { path = "examples/psa", version = "0.1.0" }
 fsm = { path = "examples/fsm", version = "0.1.0" }
 construction = { path = "examples/construction", version = "0.1.0" }
 property = { path = "examples/property", version = "0.1.0" }
+rent = { path = "examples/rent", version = "0.1.0" }
 mes = { path = "examples/mes", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }
