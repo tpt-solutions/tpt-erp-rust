@@ -18,6 +18,7 @@ oms = { workspace = true }
 pos = { workspace = true }
 tms = { workspace = true }
 inv = { workspace = true }
+ar = { workspace = true }
 bus-visualizer = { path = "../bus-visualizer" }
 tpt-erp-bus = { workspace = true }
 tpt-erp-primitives = { workspace = true }

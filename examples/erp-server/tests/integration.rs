@@ -646,3 +646,56 @@ async fn inventory_is_mounted_and_role_gated_under_inv() {
         "a storekeeper does not edit locations"
     );
 }
+
+#[tokio::test]
+async fn receivables_are_mounted_and_role_gated_under_ar() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let biller = token("acme", &["biller"]);
+    let collector = token("acme", &["collector"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/ar/ageing", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["buckets"].as_array().map(Vec::len), Some(5));
+    let (status, _) = send(&server, Method::GET, "/ar/ageing", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row = serde_json::to_value(ar::customers::new_customer(
+        "Acme Buyer",
+        30,
+        Money::<Usd>::from_major(0),
+        "tester",
+    ))
+    .unwrap();
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/ar/customers",
+        Some(&biller),
+        Some(row.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/ar/customers",
+        Some(&collector),
+        Some(row),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a collector does not edit customers"
+    );
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/ar/invoices/00000000-0000-0000-0000-000000000000/void",
+        Some(&biller),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only admins void invoices");
+}

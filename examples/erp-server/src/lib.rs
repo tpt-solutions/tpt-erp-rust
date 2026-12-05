@@ -30,6 +30,10 @@
 //! - `POST /inv/moves`, `GET /inv/moves`   stock moves: receive, issue, transfer (storekeepers, admins)
 //! - `GET /inv/stock`, `GET /inv/valuation`  stock levels and average-cost valuation (inventory roles)
 //! - `POST /inv/counts`, `PUT|GET /inv/counts/{id}`  count sheets; `/submit`, `/approve` (admin), `/cancel`
+//! - `GET|POST /ar/customers`  customer CRUD (billers change customers)
+//! - `GET|POST /ar/invoices`, `GET|PUT /ar/invoices/{id}`  invoices; `/issue` (billers) numbers and posts to the ledger, `/void` (admin), `/cancel` a draft
+//! - `POST /ar/invoices/{id}/payments`  record a payment (collectors, admins); `POST /ar/credit-notes` (billers)
+//! - `GET /ar/ageing`, `GET /ar/customers/{id}/statement`  ageing buckets and statements (receivables roles)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -87,6 +91,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/tms", TmsApp::new(tenant).router())
         .nest("/gl", GlApp::new(tenant).router())
         .nest("/inv", inv::InvApp::new(tenant).router())
+        .nest("/ar", ar::ArApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

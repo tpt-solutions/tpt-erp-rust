@@ -18,6 +18,15 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   count sheets (`POST /inv/counts`, `PUT|GET /inv/counts/{id}`, `/submit`, `/approve` by admins only, `/cancel`),
   where approval posts one adjustment per variance or none at all; and `GET /inv/valuation` at average
   cost. Lots are recorded but not split; serial tracking is refused; WMS and inventory do not share stock yet.
+- Receivables vertical, `examples/ar` (framework ask A12), mounted at `/ar` on the server: customers CRUD
+  (billers change, anyone in the receivables roles reads); invoices with `POST|GET /ar/invoices`,
+  `GET|PUT /ar/invoices/{id}` (drafts only), `/cancel` (drafts), `/issue` (numbers `INV-000001` and posts
+  receivable against revenue and sales tax), `/void` (admins; issued and unpaid only); payments
+  `POST /ar/invoices/{id}/payments` (collectors and admins; overpayment is 409); credit notes
+  `POST /ar/credit-notes` (billers); `GET /ar/ageing` (buckets as of `as_of`, default today) and
+  `GET /ar/customers/{id}/statement`. Tax rates by code (`S` 10%, `Z`/`E` 0%) are placeholders. The vertical
+  keeps its own ledger, like OMS, so it does not share the server's GL journal.
+- GL demo chart gains `2200 Sales Tax Payable` (liability), used by receivables tax postings.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.
