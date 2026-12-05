@@ -1054,6 +1054,7 @@ dependencies = [
  "bus-visualizer",
  "cmms",
  "crm",
+ "fa",
  "gl",
  "inv",
  "mes",
@@ -1112,6 +1113,24 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "fa"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
 ]
 
 [[package]]

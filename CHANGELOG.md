@@ -81,6 +81,12 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   cancel and a billing-roles move to past due; change of plan prorated for the rest of the paid period; usage at the
   plan's unit price; billing runs that raise invoice requests; and MRR, churn and active count. The `ar` vertical is
   not called by a run.
+- Fixed-assets vertical, `examples/fa` (framework ask A19), mounted at `/fa` on the server: categories (straight line
+  or declining balance, life, residual share); assets with a version for `If-Match` (only a draft is edited); placing
+  in service posts the cost against accounts payable and builds the schedule; one depreciation run per period posted to
+  the ledger; disposal with a gain or loss; and the register by category. The vertical keeps its own ledger.
+- GL demo chart: fixed assets (1500), accumulated depreciation (1510), depreciation expense (6100) and gain or loss on
+  disposal (7000), for the fa vertical.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

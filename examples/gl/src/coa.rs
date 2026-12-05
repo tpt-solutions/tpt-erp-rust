@@ -152,6 +152,14 @@ pub struct DemoAccounts<C: Currency> {
     /// Cumulative translation adjustment (a reporting-currency equity account that
     /// receives the foreign-side leg of FX revaluation; never a foreign account id).
     pub cum_translation_adjustment: AccountId,
+    /// Cost of fixed assets held for use (an asset).
+    pub fixed_assets: AccountId,
+    /// Depreciation taken to date against fixed assets (a contra asset, credit normal).
+    pub accumulated_depreciation: AccountId,
+    /// Depreciation charged for a period (an expense).
+    pub depreciation_expense: AccountId,
+    /// Gain or loss when a fixed asset is disposed of (other income or expense).
+    pub disposal_gain_loss: AccountId,
     _c: PhantomData<C>,
 }
 
@@ -208,6 +216,22 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "Cumulative Translation Adjustment",
         AccountType::Equity,
     ));
+    let fixed_assets = coa.add(Account::new("1500", "Fixed Assets", AccountType::Asset));
+    let accum_dep = coa.add(Account::new(
+        "1510",
+        "Accumulated Depreciation",
+        AccountType::Asset,
+    ));
+    let dep_expense = coa.add(Account::new(
+        "6100",
+        "Depreciation Expense",
+        AccountType::Expense,
+    ));
+    let disposal = coa.add(Account::new(
+        "7000",
+        "Gain/Loss on Disposal",
+        AccountType::Expense,
+    ));
 
     let demo = DemoAccounts {
         cash,
@@ -224,6 +248,10 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         cogs,
         fx_gain_loss: fx,
         cum_translation_adjustment: cta,
+        fixed_assets,
+        accumulated_depreciation: accum_dep,
+        depreciation_expense: dep_expense,
+        disposal_gain_loss: disposal,
         _c: PhantomData,
     };
     (coa, demo)

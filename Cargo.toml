@@ -37,6 +37,7 @@ members = [
     "examples/cmms",
     "examples/crm",
     "examples/subs",
+    "examples/fa",
     "examples/flow",
     "examples/bus-visualizer",
 ]
@@ -87,6 +88,7 @@ cmms = { path = "examples/cmms", version = "0.1.0" }
 wms = { path = "examples/wms", version = "0.1.0" }
 crm = { path = "examples/crm", version = "0.1.0" }
 subs = { path = "examples/subs", version = "0.1.0" }
+fa = { path = "examples/fa", version = "0.1.0" }
 mes = { path = "examples/mes", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }

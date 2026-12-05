@@ -1179,3 +1179,44 @@ async fn subscriptions_are_mounted_and_role_gated_under_subs() {
         "support does not run billing: {body}"
     );
 }
+
+#[tokio::test]
+async fn fixed_assets_are_mounted_and_role_gated_under_fa() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let accountant = token("acme", &["accountant"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/fa/register", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/fa/register", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let category = json!({
+        "name": "Equipment",
+        "method": "straight_line",
+        "life_years": 5,
+        "residual_pct": "0.00",
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/fa/categories",
+        Some(&viewer),
+        Some(category.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "viewers do not maintain categories"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/fa/categories",
+        Some(&accountant),
+        Some(category),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
