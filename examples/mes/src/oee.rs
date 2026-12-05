@@ -8,8 +8,10 @@
 //!
 //! `OEE = Availability × Performance × Quality`. World-class is ~85%; typical is ~60%.
 
+use serde::{Deserialize, Serialize};
+
 /// One production run's raw inputs for an OEE calculation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ProductionRun {
     /// Scheduled production time (seconds), including planned stops.
     pub planned_time_secs: f64,

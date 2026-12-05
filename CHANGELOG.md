@@ -62,6 +62,15 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   preventive orders and never a second while one is open; backlog by priority; and downtime per asset from
   started and completed breakdown orders. Parts stock is kept in cmms, not `inv`.
 - GL demo chart: maintenance uses the existing operating expense, inventory and payables accounts; no new account.
+- Warehouse HTTP API, `examples/wms` (framework ask A7), mounted at `/wms` on the server: stock by bin and item with
+  its lots and version; receipts and picks (by lot, by expiry, or from a pallet), with `expected_version` refused as 412
+  when stale; pallets with putaway; cycle counts generated per bin and reconciled once with reason codes; serial location;
+  pick waves comparing the four route strategies; and ingest health, with a synthetic feed run for demos.
+- Manufacturing HTTP API, `examples/mes` (framework ask A7), mounted at `/mes` on the server: parts, bills of materials
+  and work orders (CRUD, planners write); MRP explosion with shortages read by plan id; WIP from `Raw` through the
+  state machine, with defects by catalogue code, a three-cycle rework budget, and finish, scrap or quarantine for
+  inspectors; machine run inputs and OEE; and the defect code catalogue. Run inputs use `PUT /mes/machines/{id}/run`,
+  which A7 did not name, because OEE has no input otherwise.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

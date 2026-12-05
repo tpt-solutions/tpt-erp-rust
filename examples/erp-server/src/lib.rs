@@ -53,6 +53,11 @@
 //! - `GET|POST /cmms/schedules`, `POST /cmms/schedules/run`  preventive schedules by days or meter; the run generates approved preventive orders (planners)
 //! - `GET|POST /cmms/parts/receipts`, `GET /cmms/parts`  parts stock at average cost (planners receive)
 //! - `GET /cmms/backlog`  open work by priority (planners)
+//! - `POST /wms/receipts`, `POST /wms/picks`, `POST /wms/pallets`, `POST /wms/pallets/{lpn}/move`  stock in and out (receivers receive and putaway; pickers pick); `GET /wms/stock?item=&bin=`, `GET /wms/pallets/{lpn}`, `GET /wms/serials/{sn}`  stock reads (any warehouse role)
+//! - `POST /wms/counts`, `POST /wms/counts/{id}/reconcile`, `POST /wms/waves`, `POST /wms/ingest/run`, `GET /wms/ingest/stats`  cycle counts (supervisors), pick waves (supervisors), scanner feed health
+//! - `GET|POST /mes/parts`, `GET|POST /mes/boms`, `GET|POST /mes/work-orders`  catalogue (planners change); `POST /mes/mrp/explode`, `GET /mes/mrp/{plan}/shortages`  MRP (planners)
+//! - `POST /mes/wip`, `GET /mes/wip/{id}`, `POST /mes/wip/{id}/advance|defects|rework`  shop-floor WIP (operators); `POST /mes/wip/{id}/finish|scrap|quarantine`  dispositions (inspectors)
+//! - `PUT /mes/machines/{id}/run`, `GET /mes/machines/{id}/oee`, `GET /mes/defect-codes`  machine run inputs (operators), OEE and the defect catalogue (plant roles)/
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -115,6 +120,8 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/proc", proc::ProcApp::new(tenant).router())
         .nest("/qms", qms::QmsApp::new(tenant).router())
         .nest("/cmms", cmms::CmmsApp::new(tenant).router())
+        .nest("/wms", wms::WmsApp::new(tenant).router())
+        .nest("/mes", mes::MesApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

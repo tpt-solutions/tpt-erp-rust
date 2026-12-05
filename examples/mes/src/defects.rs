@@ -6,7 +6,7 @@
 //! may override the code default) drives the recommended [`Disposition`] and therefore the
 //! rework-vs-scrap decision, as well as downstream reporting.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use tpt_erp_primitives::{Entity, Id};
 
@@ -37,7 +37,7 @@ impl fmt::Display for DefectCategory {
 
 /// Defect severity. The worst severity among a unit's findings drives the
 /// recommended disposition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Severity {
     Minor,
     Major,

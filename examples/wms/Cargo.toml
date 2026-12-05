@@ -19,6 +19,8 @@ tpt-erp-ledger = { workspace = true }
 tpt-erp-bus = { workspace = true }
 tpt-erp-cache = { workspace = true }
 tpt-erp-tenant = { workspace = true }
+tpt-erp-entity = { workspace = true }
+axum = { workspace = true }
 chrono = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -37,6 +39,7 @@ mqtt = ["dep:tpt-erp-mqtt"]
 
 [dev-dependencies]
 uuid = { workspace = true }
+tower = { workspace = true }
 
 [lints]
 workspace = true

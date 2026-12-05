@@ -82,6 +82,8 @@ ap = { path = "examples/ap", version = "0.1.0" }
 proc = { path = "examples/proc", version = "0.1.0" }
 qms = { path = "examples/qms", version = "0.1.0" }
 cmms = { path = "examples/cmms", version = "0.1.0" }
+wms = { path = "examples/wms", version = "0.1.0" }
+mes = { path = "examples/mes", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }
 

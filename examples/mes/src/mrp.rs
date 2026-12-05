@@ -7,6 +7,7 @@
 
 use parking_lot::Mutex;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tpt_erp_primitives::{Entity, Id};
 
@@ -16,7 +17,7 @@ pub struct Part;
 impl Entity for Part {}
 
 /// A node in the Bill-of-Materials tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BomNode {
     pub part: Id<Part>,
     /// How many of this part are consumed per parent unit.

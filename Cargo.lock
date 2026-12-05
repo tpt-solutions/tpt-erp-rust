@@ -1038,6 +1038,7 @@ dependencies = [
  "cmms",
  "gl",
  "inv",
+ "mes",
  "oms",
  "pos",
  "proc",
@@ -1051,6 +1052,7 @@ dependencies = [
  "tpt-erp-entity",
  "tpt-erp-primitives",
  "tpt-erp-tenant",
+ "wms",
 ]
 
 [[package]]
@@ -2169,13 +2171,19 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "mes"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "chrono",
  "parking_lot 0.13.0",
  "rayon",
  "rust_decimal",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
  "tpt-erp-primitives",
+ "tpt-erp-tenant",
  "uuid",
 ]
 
@@ -5165,6 +5173,7 @@ name = "wms"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "futures",
  "parking_lot 0.13.0",
@@ -5173,8 +5182,10 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tpt-erp-bus",
  "tpt-erp-cache",
+ "tpt-erp-entity",
  "tpt-erp-ledger",
  "tpt-erp-mqtt",
  "tpt-erp-primitives",

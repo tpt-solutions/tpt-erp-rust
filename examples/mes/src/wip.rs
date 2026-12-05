@@ -11,6 +11,7 @@
 //! spec is forced to `Scrapped` or `Quarantined` instead of looping forever.
 
 use crate::defects::DefectFinding;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tpt_erp_primitives::{Entity, Id, StateMachine};
 
@@ -30,7 +31,7 @@ pub const MAX_REWORK_CYCLES: u32 = 3;
 /// defect — `Reworking`. A reworked unit re-enters production at `Assembled` and is
 /// re-inspected; once the rework budget is exhausted it must be `Scrapped` or
 /// `Quarantined`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, StateMachine)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, StateMachine, Serialize, Deserialize)]
 #[state_machine(transitions(
     Raw => Machined,
     Raw => Welded,

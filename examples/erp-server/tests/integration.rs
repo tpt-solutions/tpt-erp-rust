@@ -893,3 +893,188 @@ async fn receivables_are_mounted_and_role_gated_under_ar() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "only admins void invoices");
 }
+
+#[tokio::test]
+async fn warehouse_is_mounted_and_role_gated_under_wms() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let receiver = token("acme", &["receiver"]);
+    let picker = token("acme", &["picker"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(
+        &server,
+        Method::GET,
+        "/wms/ingest/stats",
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/wms/ingest/stats", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let bin = serde_json::to_value(tpt_erp_primitives::Id::<wms::inventory::Bin>::new()).unwrap();
+    let sku = serde_json::to_value(tpt_erp_primitives::Id::<wms::inventory::Sku>::new()).unwrap();
+    let receipt = serde_json::json!({ "bin": bin, "item": sku, "lot": "LOT-1", "qty": 5 });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/wms/receipts",
+        Some(&picker),
+        Some(receipt.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "pickers do not receive stock"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/wms/receipts",
+        Some(&receiver),
+        Some(receipt),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let stock = format!(
+        "/wms/stock?bin={}&item={}",
+        bin.as_str().unwrap(),
+        sku.as_str().unwrap()
+    );
+    let (status, body) = send(&server, Method::GET, &stock, Some(&picker), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["on_hand"], 5);
+
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/wms/picks",
+        Some(&picker),
+        Some(serde_json::json!({ "item": sku, "bin": bin, "qty": 9 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/wms/picks",
+        Some(&picker),
+        Some(serde_json::json!({ "item": sku, "bin": bin, "qty": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&server, Method::GET, &stock, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["on_hand"], 3);
+}
+
+#[tokio::test]
+async fn plant_is_mounted_and_role_gated_under_mes() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let operator = token("acme", &["operator"]);
+    let planner = token("acme", &["planner"]);
+    let inspector = token("acme", &["inspector"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(
+        &server,
+        Method::GET,
+        "/mes/defect-codes",
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/mes/defect-codes", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let part = serde_json::to_value(tpt_erp_primitives::Id::<mes::mrp::Part>::new()).unwrap();
+    let bom = serde_json::json!({
+        "bom": { "part": part, "qty_per": 1, "lead_time_days": 2, "on_hand": 0, "children": [] },
+        "demand": 3,
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/mes/mrp/explode",
+        Some(&operator),
+        Some(bom.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "operators do not plan");
+    let (status, plan) = send(
+        &server,
+        Method::POST,
+        "/mes/mrp/explode",
+        Some(&planner),
+        Some(bom),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    let plan_id = plan["plan"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &server,
+        Method::GET,
+        &format!("/mes/mrp/{plan_id}/shortages"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["shortages"][0]["quantity"], 3);
+
+    let (status, unit) = send(&server, Method::POST, "/mes/wip", Some(&operator), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{unit}");
+    assert_eq!(unit["state"], "Raw");
+    let id = unit["id"].as_str().unwrap().to_string();
+    for to in ["Machined", "Assembled", "Inspected"] {
+        let (status, body) = send(
+            &server,
+            Method::POST,
+            &format!("/mes/wip/{id}/advance"),
+            Some(&operator),
+            Some(serde_json::json!({ "to": to })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        &format!("/mes/wip/{id}/advance"),
+        Some(&operator),
+        Some(serde_json::json!({ "to": "Finished" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "only inspectors disposition a unit"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        &format!("/mes/wip/{id}/finish"),
+        Some(&inspector),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "Finished");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        &format!("/mes/wip/{id}/defects"),
+        Some(&operator),
+        Some(serde_json::json!({ "code": "DIM-001" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a finished unit takes no defects"
+    );
+}
