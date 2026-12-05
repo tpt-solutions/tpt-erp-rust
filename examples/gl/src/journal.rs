@@ -196,6 +196,30 @@ where
         self.period_status.lock().insert(period.to_string(), status);
     }
 
+    /// The close status of `period`. A period nobody has moved is `Open`.
+    pub fn period_status_of(&self, period: &str) -> PeriodStatus {
+        self.period_status
+            .lock()
+            .get(period)
+            .copied()
+            .unwrap_or(PeriodStatus::Open)
+    }
+
+    /// Move `period` one step along the close state machine. The check and the write happen under
+    /// one lock, so two requests cannot both make the same move. Returns the new status, or the
+    /// move the state machine does not allow.
+    pub fn advance_period(
+        &self,
+        period: &str,
+        to: PeriodStatus,
+    ) -> Result<PeriodStatus, crate::close::PeriodStatusTransitionError> {
+        let mut statuses = self.period_status.lock();
+        let current = statuses.get(period).copied().unwrap_or(PeriodStatus::Open);
+        let next = current.transition(to)?;
+        statuses.insert(period.to_string(), next);
+        Ok(next)
+    }
+
     /// Mark a period as closed (no further postings allowed).
     pub fn close_period(&self, period: &str) {
         self.set_period_status(period, PeriodStatus::Closed);

@@ -12,6 +12,10 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
+  along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
+  Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.
+  The check and the write happen under one lock. The reports the ask also lists were already routed.
 - POS returns, exchanges, sale lookup, drawer reconciliation and loyalty routes (framework ask A32,
   part 2): `POST /pos/returns`, `POST /pos/exchanges`, `GET /pos/sales` (by `date`, `terminal`, `limit`),
   `GET /pos/sales/{txn_id}` (a cashier reads their own sales; 404 for another cashier's), `POST

@@ -25,6 +25,7 @@
 //! - `POST /gl/journal`             post a balanced transaction (roles `accountant` or `admin`)
 //! - `GET  /gl/periods`, `/gl/trial-balance`, `/gl/reports/income-statement`, `/gl/reports/balance-sheet`
 //!   period status and reports (same roles as the balances)
+//! - `POST /gl/periods/{id}/transition`  move a period one step in the close (roles `accountant` or `admin`; closing needs a balanced ledger)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation

@@ -462,3 +462,79 @@ async fn trial_balance_and_reports_agree_with_a_posting() {
     assert_eq!(sheet["balanced"], true);
     assert_eq!(dec(&sheet["total_assets"]), Decimal::from(100));
 }
+
+#[tokio::test]
+async fn period_moves_follow_the_close_graph() {
+    let (app, _engine, demo) = setup();
+    let accountant = Some(who(&["accountant"]));
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/journal",
+        accountant.clone(),
+        Some(posting_in(&demo, "2026-12", "5")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let uri = "/periods/2026-12/transition";
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        uri,
+        accountant.clone(),
+        Some(json!({ "to": "closed" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "open cannot jump to closed: {body}"
+    );
+
+    for to in ["soft_close", "reconciling", "closed", "locked"] {
+        let (status, body) = send(
+            &app,
+            Method::POST,
+            uri,
+            accountant.clone(),
+            Some(json!({ "to": to })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{to}: {body}");
+        assert_eq!(body["status"], to);
+    }
+    let (_, body) = send(&app, Method::GET, "/periods", accountant.clone(), None).await;
+    assert_eq!(body["periods"][0]["status"], "locked");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/periods/2001-01/transition",
+        accountant.clone(),
+        Some(json!({ "to": "soft_close" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        uri,
+        accountant.clone(),
+        Some(json!({ "to": "bogus" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let viewer = Some(who(&["viewer"]));
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        uri,
+        viewer,
+        Some(json!({ "to": "open" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

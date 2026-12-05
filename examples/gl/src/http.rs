@@ -72,6 +72,10 @@ impl GlApp {
             .route("/accounts/{id}/balance", get(account_balance))
             .route("/journal", get(list_journal).post(post_journal))
             .route("/periods", get(list_periods))
+            .route(
+                "/periods/{id}/transition",
+                axum::routing::post(transition_period),
+            )
             .route("/trial-balance", get(trial_balance))
             .route("/reports/income-statement", get(income_statement))
             .route("/reports/balance-sheet", get(balance_sheet))
@@ -88,6 +92,7 @@ pub enum GlError {
     BadRequest(String),
     Invalid(String),
     PeriodClosed(String),
+    Conflict(String),
     Internal,
 }
 
@@ -99,6 +104,7 @@ impl IntoResponse for GlError {
             GlError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
             GlError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             GlError::Invalid(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
+            GlError::Conflict(m) => (StatusCode::CONFLICT, m),
             GlError::PeriodClosed(p) => (
                 StatusCode::CONFLICT,
                 format!("period {p} is closed or locked"),
@@ -337,6 +343,72 @@ async fn list_periods(
         .map(|(name, status)| json!({ "name": name, "status": status_name(status) }))
         .collect();
     Ok(Json(json!({ "periods": periods })))
+}
+
+/// JSON body for `POST /periods/{id}/transition`.
+#[derive(Debug, Deserialize)]
+pub struct TransitionRequest {
+    /// The status to move to, by its name (`open`, `soft_close`, `reconciling`, `closed`, `locked`).
+    pub to: String,
+}
+
+/// The close statuses in graph order, for matching a requested name.
+const ALL_STATUSES: [PeriodStatus; 5] = [
+    PeriodStatus::Open,
+    PeriodStatus::SoftClose,
+    PeriodStatus::Reconciling,
+    PeriodStatus::Closed,
+    PeriodStatus::Locked,
+];
+
+/// `POST /periods/{id}/transition`: move a period one step in the close (`Open -> SoftClose ->
+/// Reconciling -> Closed -> Locked`, with the reopen steps back). Moving to `closed` needs a
+/// balanced ledger. Needs `accountant` or `admin`.
+///
+/// Errors: 401; 403; 404 unknown period; 409 a move the close does not allow; 422 an unknown
+/// status name, or an unbalanced ledger when closing.
+async fn transition_period(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+    axum::extract::Path(period): axum::extract::Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, POSTING_ROLES)?;
+    let req: TransitionRequest = serde_json::from_slice(&body)
+        .map_err(|e| GlError::BadRequest(format!("malformed body: {e}")))?;
+    let to = ALL_STATUSES
+        .into_iter()
+        .find(|status| status_name(*status) == req.to)
+        .ok_or_else(|| GlError::Invalid(format!("unknown period status {:?}", req.to)))?;
+    if !app
+        .engine
+        .periods()?
+        .iter()
+        .any(|(name, _)| *name == period)
+    {
+        return Err(GlError::NotFound);
+    }
+    let current = app.engine.period_status_of(&period);
+    if current.transition(to).is_err() {
+        return Err(GlError::Conflict(format!(
+            "period {period} cannot move from {} to {}",
+            status_name(current),
+            status_name(to)
+        )));
+    }
+    if to == PeriodStatus::Closed && !reporting::trial_balance_now(&app.engine).is_balanced() {
+        return Err(GlError::Invalid(
+            "the trial balance does not balance, so the period cannot close".to_string(),
+        ));
+    }
+    let next = app.engine.advance_period(&period, to).map_err(|_| {
+        GlError::Conflict(format!(
+            "period {period} cannot move from {} to {}",
+            status_name(current),
+            status_name(to)
+        ))
+    })?;
+    Ok(Json(json!({ "name": period, "status": status_name(next) })))
 }
 
 /// `GET /trial-balance`: every account's totals. `balanced` is true when debits equal credits.
