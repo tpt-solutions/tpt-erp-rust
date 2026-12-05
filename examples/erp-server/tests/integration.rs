@@ -648,6 +648,52 @@ async fn inventory_is_mounted_and_role_gated_under_inv() {
 }
 
 #[tokio::test]
+async fn quality_is_mounted_and_role_gated_under_qms() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let inspector = token("acme", &["inspector"]);
+    let auditor = token("acme", &["auditor"]);
+
+    let (status, body) = send(
+        &server,
+        Method::GET,
+        "/qms/inspections",
+        Some(&auditor),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/qms/inspections", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/qms/checklists",
+        Some(&inspector),
+        Some(json!({ "name": "x", "items": [{ "text": "y", "kind": "text" }] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "inspectors do not write checklists"
+    );
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/qms/nonconformances",
+        Some(&inspector),
+        Some(json!({ "subject": "LOT-1", "description": "dented carton" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "inspectors raise non-conformances"
+    );
+}
+
+#[tokio::test]
 async fn procurement_is_mounted_and_role_gated_under_proc() {
     let server = app(SECRET.as_bytes().to_vec());
     let requester = token("acme", &["requester"]);

@@ -42,6 +42,12 @@
 //! - `GET|POST /proc/requisitions`, `GET|PUT /proc/requisitions/{id}`  requisitions (requesters see their own); `/submit` (requester), `/approve` and `/reject` (approvers), `/to-po` (buyers)
 //! - `GET|POST /proc/orders`, `GET|PUT /proc/orders/{id}`  purchase orders; `/submit` and `/approve` (never by the submitter; above the limit an approver), `/cancel`, `/close`
 //! - `POST /proc/orders/{id}/receipts`  book goods in (receivers; over-receipt is 409; a client reference replays); `GET` lists them
+//! - `GET|POST /qms/checklists`, `GET|PUT /qms/checklists/{id}`  checklists (quality managers write)
+//! - `GET|POST /qms/inspections`, `GET|PUT /qms/inspections/{id}`, `POST /qms/inspections/{id}/complete`  inspections (inspectors); a fail raises a non-conformance
+//! - `GET|POST /qms/nonconformances`, `POST /qms/nonconformances/{id}/transition`  non-conformances (inspectors raise, managers triage and close)
+//! - `GET|POST /qms/actions`, `GET|PUT /qms/actions/{id}`  corrective and preventive actions (managers)
+//! - `GET|POST /qms/documents`, `PUT /qms/documents/{id}`, `/submit`, `/approve`  controlled documents with revisions (managers)
+//! - `GET /qms/trace?lot=`  quality history of a subject (auditors and up)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -102,6 +108,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/ar", ar::ArApp::new(tenant).router())
         .nest("/ap", ap::ApApp::new(tenant).router())
         .nest("/proc", proc::ProcApp::new(tenant).router())
+        .nest("/qms", qms::QmsApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.

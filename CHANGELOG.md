@@ -45,6 +45,14 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   is 409; a repeated client reference replays the first receipt; each receipt posts inventory against goods
   received not invoiced). Stock is not moved in `inv`, which keeps its own ledger.
 - GL demo chart gains `2100 Goods Received Not Invoiced` (liability), used by procurement receipts.
+- Quality and compliance vertical, `examples/qms` (framework ask A15), mounted at `/qms` on the server:
+  checklists (pass/fail, number with limits, text; edits bump a revision and inspections keep the items they
+  copied); inspections with results recorded per item, completed only with every item answered, and a failed
+  inspection raises a non-conformance in the same step; non-conformances with a state machine (managers
+  triage, closing or verifying needs a verified action, every move kept in history); corrective and preventive
+  actions; controlled documents where an effective revision is never edited in place (a change is a new draft
+  revision, and approval supersedes the old one); and `GET /qms/trace?lot=` over this vertical's records.
+  Records are never deleted. No ledger posting.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.
