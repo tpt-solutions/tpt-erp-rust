@@ -737,6 +737,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "crm"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "parking_lot 0.13.0",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1036,6 +1053,7 @@ dependencies = [
  "axum",
  "bus-visualizer",
  "cmms",
+ "crm",
  "gl",
  "inv",
  "mes",

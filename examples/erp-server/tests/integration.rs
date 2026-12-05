@@ -1078,3 +1078,48 @@ async fn plant_is_mounted_and_role_gated_under_mes() {
         "a finished unit takes no defects"
     );
 }
+
+#[tokio::test]
+async fn crm_is_mounted_and_role_gated_under_crm() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let rep = token("acme", &["rep"]);
+    let manager = token("acme", &["sales_manager"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/crm/accounts", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/crm/accounts", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send(&server, Method::GET, "/crm/pipeline", Some(&rep), None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the pipeline is for managers"
+    );
+    let (status, body) = send(&server, Method::GET, "/crm/pipeline", Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/crm/accounts",
+        Some(&rep),
+        Some(json!({ "name": "Wayne Logistics" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/crm/accounts",
+        Some(&viewer),
+        Some(json!({ "name": "Nope Ltd" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "viewers do not create accounts"
+    );
+}

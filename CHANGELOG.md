@@ -71,6 +71,11 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   state machine, with defects by catalogue code, a three-cycle rework budget, and finish, scrap or quarantine for
   inspectors; machine run inputs and OEE; and the defect code catalogue. Run inputs use `PUT /mes/machines/{id}/run`,
   which A7 did not name, because OEE has no input otherwise.
+- CRM vertical, `examples/crm` (framework ask A17), mounted at `/crm` on the server: accounts (unique names) and
+  contacts; leads with a state machine and conversion to an account, a contact and a deal; deals in a fixed stage order
+  with stage moves refused on closed deals; activities; a pipeline by stage and a weighted forecast for managers.
+  Reps see and edit only their own records; managers see all; viewers read all. Contacts can be erased and exported by
+  managers. `win` records an order or invoice handoff with status `requested`; the creating vertical is not called yet.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.
