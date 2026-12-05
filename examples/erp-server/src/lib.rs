@@ -8,9 +8,12 @@
 //! - `GET|POST /oms/orders`, `/oms/orders/{id}`      order records (customers may not update or delete)
 //! - `POST /oms/checkout`           checkout of a basket of lines
 //! - `POST|PUT /pos/sale`           ring a sale at the register
-//! - `GET  /gl/accounts`           chart of accounts (any authenticated principal)
-//! - `GET  /gl/accounts/{id}/balance`  account balance (any authenticated principal)
+//! - `GET  /gl/accounts`           chart of accounts (roles `accountant`, `viewer` or `admin`)
+//! - `GET  /gl/accounts/{id}/balance`  account balance (same roles)
+//! - `GET  /gl/journal`             posted transactions, newest first (same roles)
 //! - `POST /gl/journal`             post a balanced transaction (roles `accountant` or `admin`)
+//! - `GET  /gl/periods`, `/gl/trial-balance`, `/gl/reports/income-statement`, `/gl/reports/balance-sheet`
+//!   period status and reports (same roles as the balances)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation

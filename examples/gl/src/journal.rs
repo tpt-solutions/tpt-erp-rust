@@ -71,6 +71,13 @@ pub struct PostedLeg<C: Currency> {
     pub memo: String,
 }
 
+/// A posted leg with the time the ledger recorded it.
+#[derive(Debug, Clone)]
+pub struct RecordedLeg<C: Currency> {
+    pub leg: PostedLeg<C>,
+    pub recorded_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Errors raised by the journal engine.
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -373,6 +380,46 @@ where
         let idx = Self::shard_index(&account);
         let shard = self.shards[idx].lock();
         shard.store.version(&account)
+    }
+
+    /// Every posted leg in every shard's log, newest first. Each leg is stored once, in the log
+    /// of the account it hits, so each leg appears exactly once. Pass `period` to keep one
+    /// period's legs. Scans every log, so the cost grows with the number of legs.
+    pub fn recorded_legs(&self, period: Option<&str>) -> Result<Vec<RecordedLeg<C>>, JournalError> {
+        let mut legs = Vec::new();
+        for shard in &self.shards {
+            let guard = shard.lock();
+            for stored in guard.store.log() {
+                if stored.event_type != "leg-posted" {
+                    continue;
+                }
+                let leg: PostedLeg<C> = stored.typed_payload()?;
+                if period.is_none_or(|p| leg.period == p) {
+                    legs.push(RecordedLeg {
+                        leg,
+                        recorded_at: stored.occurred_at,
+                    });
+                }
+            }
+        }
+        legs.sort_by_key(|recorded| std::cmp::Reverse(recorded.recorded_at));
+        Ok(legs)
+    }
+
+    /// The close status of every period, sorted by name. A period with legs but no recorded
+    /// status is `Open`.
+    pub fn periods(&self) -> Result<Vec<(String, PeriodStatus)>, JournalError> {
+        let mut periods: std::collections::BTreeMap<String, PeriodStatus> =
+            std::collections::BTreeMap::new();
+        for recorded in self.recorded_legs(None)? {
+            periods
+                .entry(recorded.leg.period)
+                .or_insert(PeriodStatus::Open);
+        }
+        for (name, status) in self.period_status.lock().iter() {
+            periods.insert(name.clone(), *status);
+        }
+        Ok(periods.into_iter().collect())
     }
 
     /// Rebuild the balance read model from the event log from scratch (CQRS replay),

@@ -2,21 +2,27 @@
 //!
 //! Routes (every route needs an authenticated [`Principal`]; the upstream auth layer supplies it):
 //!
-//! - `GET  /accounts`                 the chart of accounts (any principal)
+//! - `GET  /accounts`                 the chart of accounts (roles `accountant`, `viewer`, `admin`)
 //! - `GET  /accounts/{id}/balance`    debits, credits and the balance in the account's normal side
+//! - `GET  /journal`                  posted transactions, newest first; `?period=` and `?limit=`
 //! - `POST /journal`                  post a balanced transaction (roles `accountant` or `admin`)
+//! - `GET  /periods`                  each period and its close status
+//! - `GET  /trial-balance`            every account's totals, and whether debits equal credits
+//! - `GET  /reports/income-statement` revenue, expense and net income
+//! - `GET  /reports/balance-sheet`    assets, liabilities and equity, and whether they balance
 //!
 //! Amounts are decimal strings in the reporting currency. A posting is validated before it is
 //! written: at least two legs, every leg positive and at minor-unit scale, and debits equal to
 //! credits. A period that is closed or locked refuses postings.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -26,11 +32,20 @@ use tpt_erp_ledger::{EntrySide, LedgerEntry};
 use tpt_erp_primitives::{Money, Usd};
 use tpt_erp_tenant::TenantId;
 
-use crate::journal::{JournalEngine, JournalError};
+use crate::close::PeriodStatus;
+use crate::journal::{JournalEngine, JournalError, RecordedLeg};
+use crate::reporting;
 use tpt_erp_ledger::AccountId;
 
 /// Roles that may post to the journal.
 pub const POSTING_ROLES: &[&str] = &["accountant", "admin"];
+
+/// Roles that may read the ledger.
+pub const READ_ROLES: &[&str] = &["accountant", "viewer", "admin"];
+
+/// Journal listing: the default and largest page size.
+const DEFAULT_PAGE: usize = 100;
+const MAX_PAGE: usize = 1000;
 
 /// The GL routes for one tenant, backed by that tenant's journal engine.
 #[derive(Clone)]
@@ -55,7 +70,11 @@ impl GlApp {
         Router::new()
             .route("/accounts", get(list_accounts))
             .route("/accounts/{id}/balance", get(account_balance))
-            .route("/journal", post(post_journal))
+            .route("/journal", get(list_journal).post(post_journal))
+            .route("/periods", get(list_periods))
+            .route("/trial-balance", get(trial_balance))
+            .route("/reports/income-statement", get(income_statement))
+            .route("/reports/balance-sheet", get(balance_sheet))
             .with_state(self.clone())
     }
 }
@@ -121,7 +140,7 @@ async fn list_accounts(
     State(app): State<GlApp>,
     principal: Option<axum::extract::Extension<Principal>>,
 ) -> Result<Json<Value>, GlError> {
-    require_role(principal, &["accountant", "viewer", "admin"])?;
+    require_role(principal, READ_ROLES)?;
     let accounts: Vec<Value> = app
         .engine
         .chart_of_accounts()
@@ -143,7 +162,7 @@ async fn account_balance(
     principal: Option<axum::extract::Extension<Principal>>,
     Path(id): Path<AccountId>,
 ) -> Result<Json<Value>, GlError> {
-    require_role(principal, &["accountant", "viewer", "admin"])?;
+    require_role(principal, READ_ROLES)?;
     let coa = app.engine.chart_of_accounts();
     let account = coa.get(&id).ok_or(GlError::NotFound)?;
     let kind = account.kind;
@@ -217,4 +236,193 @@ async fn post_journal(
         StatusCode::CREATED,
         Json(json!({ "transaction_id": id.to_string() })),
     ))
+}
+
+/// Query for `GET /journal`.
+#[derive(Debug, Deserialize)]
+pub struct JournalQuery {
+    /// Keep only this period's transactions.
+    pub period: Option<String>,
+    /// Transactions per page, from 1 to 1000. Defaults to 100.
+    pub limit: Option<usize>,
+}
+
+fn side_name(side: EntrySide) -> &'static str {
+    match side {
+        EntrySide::Debit => "debit",
+        EntrySide::Credit => "credit",
+    }
+}
+
+fn status_name(status: PeriodStatus) -> &'static str {
+    match status {
+        PeriodStatus::Open => "open",
+        PeriodStatus::SoftClose => "soft_close",
+        PeriodStatus::Reconciling => "reconciling",
+        PeriodStatus::Closed => "closed",
+        PeriodStatus::Locked => "locked",
+    }
+}
+
+/// `GET /journal`: the newest transactions first. Legs are grouped by transaction id. The
+/// response reports the total count, so a client can see whether there is more than one page.
+async fn list_journal(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+    Query(query): Query<JournalQuery>,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, READ_ROLES)?;
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE);
+    if limit == 0 || limit > MAX_PAGE {
+        return Err(GlError::BadRequest(format!(
+            "limit must be between 1 and {MAX_PAGE}"
+        )));
+    }
+    let legs = app.engine.recorded_legs(query.period.as_deref())?;
+
+    // Legs arrive newest first, so the first leg seen for a transaction gives its time.
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<&RecordedLeg<Usd>>> = HashMap::new();
+    for recorded in &legs {
+        let key = recorded.leg.tx_id.to_string();
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(recorded);
+    }
+
+    let total = order.len();
+    let transactions: Vec<Value> = order
+        .iter()
+        .take(limit)
+        .map(|key| {
+            let group = &groups[key];
+            let first = group[0];
+            let legs: Vec<Value> = group
+                .iter()
+                .map(|r| {
+                    json!({
+                        "account": r.leg.account.to_string(),
+                        "side": side_name(r.leg.side),
+                        "amount": r.leg.amount.amount().to_string(),
+                    })
+                })
+                .collect();
+            json!({
+                "id": key,
+                "period": first.leg.period,
+                "memo": first.leg.memo,
+                "recorded_at": first.recorded_at.to_rfc3339(),
+                "legs": legs,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "transactions": transactions,
+        "total": total,
+        "limit": limit,
+    })))
+}
+
+/// `GET /periods`: every period with legs, and its close status.
+async fn list_periods(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, READ_ROLES)?;
+    let periods: Vec<Value> = app
+        .engine
+        .periods()?
+        .into_iter()
+        .map(|(name, status)| json!({ "name": name, "status": status_name(status) }))
+        .collect();
+    Ok(Json(json!({ "periods": periods })))
+}
+
+/// `GET /trial-balance`: every account's totals. `balanced` is true when debits equal credits.
+async fn trial_balance(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, READ_ROLES)?;
+    let tb = reporting::trial_balance_now(&app.engine);
+    let rows: Vec<Value> = tb
+        .rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.account.to_string(),
+                "code": r.code,
+                "name": r.name,
+                "type": r.kind,
+                "debits": r.account_balance.debits.amount().to_string(),
+                "credits": r.account_balance.credits.amount().to_string(),
+                "balance": r.signed_balance.amount().to_string(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "balanced": tb.is_balanced(),
+        "total_debits": tb.total_debits.amount().to_string(),
+        "total_credits": tb.total_credits.amount().to_string(),
+        "rows": rows,
+    })))
+}
+
+/// `GET /reports/income-statement`: revenue, expense and net income, from the posted legs.
+async fn income_statement(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, READ_ROLES)?;
+    let report = reporting::income_statement_now(&app.engine);
+    let rows: Vec<Value> = report
+        .rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.account.to_string(),
+                "name": r.name,
+                "type": r.kind,
+                "amount": r.amount.amount().to_string(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "rows": rows,
+        "total_revenue": report.total_revenue.amount().to_string(),
+        "total_expense": report.total_expense.amount().to_string(),
+        "net_income": report.net_income.amount().to_string(),
+    })))
+}
+
+/// `GET /reports/balance-sheet`. `balanced` is true when assets equal liabilities plus equity.
+async fn balance_sheet(
+    State(app): State<GlApp>,
+    principal: Option<axum::extract::Extension<Principal>>,
+) -> Result<Json<Value>, GlError> {
+    require_role(principal, READ_ROLES)?;
+    let report = reporting::balance_sheet_now(&app.engine);
+    let section = |rows: &[reporting::BalanceSheetRow<Usd>]| -> Vec<Value> {
+        rows.iter()
+            .map(|r| {
+                json!({
+                    "code": r.code,
+                    "name": r.name,
+                    "type": r.kind,
+                    "balance": r.balance.amount().to_string(),
+                })
+            })
+            .collect()
+    };
+    Ok(Json(json!({
+        "balanced": report.is_balanced(),
+        "assets": section(&report.assets),
+        "liabilities": section(&report.liabilities),
+        "equity": section(&report.equity),
+        "total_assets": report.total_assets.amount().to_string(),
+        "total_liabilities": report.total_liabilities.amount().to_string(),
+        "total_equity": report.total_equity.amount().to_string(),
+        "net_income": report.net_income.amount().to_string(),
+    })))
 }

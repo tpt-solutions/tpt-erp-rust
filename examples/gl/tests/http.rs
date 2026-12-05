@@ -268,3 +268,197 @@ async fn an_unknown_account_is_not_found() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+fn posting_in(demo: &DemoAccounts<Usd>, period: &str, amount: &str) -> Value {
+    json!({
+        "period": period,
+        "memo": "sale",
+        "entries": [
+            { "account": demo.cash.to_string(), "side": "debit", "amount": amount },
+            { "account": demo.sales_revenue.to_string(), "side": "credit", "amount": amount },
+        ],
+    })
+}
+
+#[tokio::test]
+async fn journal_lists_transactions_with_their_legs() {
+    let (app, _engine, demo) = setup();
+    let accountant = Some(who(&["accountant"]));
+    for (period, amount) in [("2026-12", "100.00"), ("2026-11", "40.00")] {
+        let (status, _) = send(
+            &app,
+            Method::POST,
+            "/journal",
+            accountant.clone(),
+            Some(posting_in(&demo, period, amount)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    let (status, body) = send(&app, Method::GET, "/journal", accountant.clone(), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 2);
+    let transactions = body["transactions"].as_array().unwrap();
+    assert_eq!(transactions.len(), 2);
+    for tx in transactions {
+        assert_eq!(
+            tx["legs"].as_array().unwrap().len(),
+            2,
+            "two legs per posting"
+        );
+        assert!(tx["recorded_at"].is_string());
+    }
+
+    let (_, body) = send(
+        &app,
+        Method::GET,
+        "/journal?period=2026-11",
+        accountant,
+        None,
+    )
+    .await;
+    assert_eq!(body["total"], 1, "period filter keeps one transaction");
+    let legs = body["transactions"][0]["legs"].as_array().unwrap();
+    assert!(
+        legs.iter()
+            .all(|leg| dec(&leg["amount"]) == Decimal::from_str("40.00").unwrap())
+    );
+}
+
+#[tokio::test]
+async fn journal_paging_is_bounded_and_reports_the_total() {
+    let (app, _engine, demo) = setup();
+    let accountant = Some(who(&["accountant"]));
+    for _ in 0..2 {
+        send(
+            &app,
+            Method::POST,
+            "/journal",
+            accountant.clone(),
+            Some(posting(&demo, "5")),
+        )
+        .await;
+    }
+
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/journal?limit=1",
+        accountant.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["transactions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["total"], 2,
+        "the total counts every transaction, not the page"
+    );
+
+    for bad in ["/journal?limit=0", "/journal?limit=1001"] {
+        let (status, _) = send(&app, Method::GET, bad, accountant.clone(), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn ledger_reads_need_a_read_role() {
+    let (app, _engine, _demo) = setup();
+    for uri in [
+        "/journal",
+        "/periods",
+        "/trial-balance",
+        "/reports/income-statement",
+        "/reports/balance-sheet",
+    ] {
+        let (status, _) = send(&app, Method::GET, uri, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} without a principal"
+        );
+        let (status, _) = send(&app, Method::GET, uri, Some(who(&["viewer"])), None).await;
+        assert_eq!(status, StatusCode::OK, "{uri} for a viewer");
+        let (status, _) = send(&app, Method::GET, uri, Some(who(&["cashier"])), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{uri} for a role with no ledger access"
+        );
+    }
+}
+
+#[tokio::test]
+async fn periods_report_open_until_they_are_closed() {
+    let (app, engine, demo) = setup();
+    let accountant = Some(who(&["accountant"]));
+    send(
+        &app,
+        Method::POST,
+        "/journal",
+        accountant.clone(),
+        Some(posting(&demo, "5")),
+    )
+    .await;
+
+    let (status, body) = send(&app, Method::GET, "/periods", accountant.clone(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["periods"],
+        json!([{ "name": "2026-12", "status": "open" }])
+    );
+
+    engine.close_period("2026-12");
+    let (_, body) = send(&app, Method::GET, "/periods", accountant, None).await;
+    assert_eq!(body["periods"][0]["status"], "closed");
+}
+
+#[tokio::test]
+async fn trial_balance_and_reports_agree_with_a_posting() {
+    let (app, _engine, demo) = setup();
+    let accountant = Some(who(&["accountant"]));
+    send(
+        &app,
+        Method::POST,
+        "/journal",
+        accountant.clone(),
+        Some(posting(&demo, "100.00")),
+    )
+    .await;
+
+    let (status, tb) = send(
+        &app,
+        Method::GET,
+        "/trial-balance",
+        accountant.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tb["balanced"], true);
+    assert_eq!(dec(&tb["total_debits"]), dec(&tb["total_credits"]));
+    assert_eq!(dec(&tb["total_debits"]), Decimal::from(100));
+
+    let (_, income) = send(
+        &app,
+        Method::GET,
+        "/reports/income-statement",
+        accountant.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(dec(&income["total_revenue"]), Decimal::from(100));
+    assert_eq!(dec(&income["net_income"]), Decimal::from(100));
+
+    let (_, sheet) = send(
+        &app,
+        Method::GET,
+        "/reports/balance-sheet",
+        accountant,
+        None,
+    )
+    .await;
+    assert_eq!(sheet["balanced"], true);
+    assert_eq!(dec(&sheet["total_assets"]), Decimal::from(100));
+}
