@@ -12,6 +12,9 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Construction job costing vertical, `examples/construction` (framework ask A22): jobs with retention, cost codes, budgets,
+  subcontracts, change orders that adjust the contract once on approval, costs with an over-budget warning,
+  cumulative progress claims with retention, and the costing view; mounted under `/con`.
 - Field service vertical, `examples/fsm` (framework ask A21): customers, sites and equipment; jobs with
   dispatch and technician overlap checks, the on-site lifecycle, time and parts (parts post to the ledger),
   sign-off references, invoice requests, and the day schedule; mounted under `/fsm`.

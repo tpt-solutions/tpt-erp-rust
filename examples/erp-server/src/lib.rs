@@ -65,6 +65,9 @@
 //! - `GET|POST /fsm/customers`, `GET|POST /fsm/sites`, `GET|POST /fsm/equipment`  reference data (dispatchers create)
 //! - `GET|POST /fsm/jobs`, `GET|PUT /fsm/jobs/{id}`, `POST /fsm/jobs/{id}/assign|transition`  jobs and dispatch (technicians see their own)
 //! - `POST /fsm/jobs/{id}/time|parts|signoff`, `POST /fsm/jobs/{id}/invoice`, `GET /fsm/schedule`  on-site work (the assigned technician), invoice requests (office), the day board (dispatchers)
+//! - `GET|POST /con/jobs`, `GET|PUT /con/jobs/{id}`, `GET /con/jobs/{id}/costing`, `GET|POST /con/cost-codes|budgets|subcontracts`  job costing (project managers set up, everyone reads)
+//! - `GET|POST /con/change-orders`, `POST /con/change-orders/{id}/submit|approve|reject|apply`  change orders (never approved by their raiser)
+//! - `GET|POST /con/costs`, `GET|POST /con/claims`, `POST /con/claims/{id}/issue|certify|pay`  costs (foremen), progress claims with retention (project managers and accounts)
 //!
 //! # Tenant isolation
 //!
@@ -132,6 +135,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/fa", fa::FaApp::new(tenant).router())
         .nest("/psa", psa::PsaApp::new(tenant).router())
         .nest("/fsm", fsm::FsmApp::new(tenant).router())
+        .nest("/con", construction::ConApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

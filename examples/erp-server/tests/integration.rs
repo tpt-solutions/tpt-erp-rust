@@ -1299,3 +1299,41 @@ async fn field_service_is_mounted_and_role_gated_under_fsm() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn job_costing_is_mounted_and_role_gated_under_con() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let manager = token("acme", &["project_manager"]);
+    let foreman = token("acme", &["foreman"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/con/jobs", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/con/jobs", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let job = json!({
+        "client": "Harbour Council",
+        "name": "Wharf repair",
+        "contract_value": { "amount": "1000.00", "currency": "USD" },
+        "retention_pct": "10",
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/con/jobs",
+        Some(&foreman),
+        Some(job.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "foremen do not open jobs");
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/con/jobs",
+        Some(&manager),
+        Some(job),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
