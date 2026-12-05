@@ -26,10 +26,14 @@ pub mod txn;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
+use axum::extract::Extension;
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
+use tpt_erp_entity::Principal;
 use tpt_erp_primitives::{Id, Money, Usd};
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
@@ -498,15 +502,33 @@ pub struct PosState {
     app: PosApp,
 }
 
+/// `POST|PUT /pos/sale`: only the register roles may ring a sale.
 async fn sale_handler(
     State(st): State<PosState>,
-    Json(req): Json<PosSaleRequest>,
-) -> Result<Json<SaleOutcome>, (StatusCode, String)> {
-    st.app
-        .sale(req.lines, req.tenders)
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, &["cashier", "shift_lead", "admin"]) {
+        return *refusal;
+    }
+    let req: PosSaleRequest = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    match st.app.sale(req.lines, req.tenders).await {
+        Ok(outcome) => Json(outcome).into_response(),
+        // The messages below are the engine's own rule texts (amounts, status), not backend text.
+        Err(PosError::Underfunded { .. }) => json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "tender does not cover the total",
+        ),
+        Err(PosError::NoSuchSale(_)) => json_error(StatusCode::NOT_FOUND, "sale not found"),
+        Err(PosError::NotEditable) | Err(PosError::Transition(_)) => json_error(
+            StatusCode::CONFLICT,
+            "the sale is not in a state that allows this",
+        ),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+    }
 }
 
 /// JSON body for the `/sale` endpoint.
@@ -525,6 +547,37 @@ fn points_to_wasm_money(points: Decimal) -> tpt_erp_wasm::Money {
         .to_i64()
         .unwrap_or(0);
     tpt_erp_wasm::Money::new(major, minor)
+}
+
+/// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
+fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+}
+
+/// Require an authenticated principal, and one of `roles` unless `roles` is empty.
+/// 401 when there is no principal; 403 when the principal lacks every listed role.
+fn require_principal(
+    principal: Option<Extension<Principal>>,
+    roles: &[&str],
+) -> Result<(), Box<Response>> {
+    let Extension(principal) =
+        principal.ok_or_else(|| Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized")))?;
+    if roles.is_empty() || principal.roles.iter().any(|r| roles.contains(&r.as_str())) {
+        Ok(())
+    } else {
+        Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden")))
+    }
+}
+
+/// Parse a request body as JSON. A malformed body is 400 with a JSON error, not a plain-text
+/// rejection from the extractor.
+fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+    serde_json::from_slice(body).map_err(|e| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("malformed body: {e}"),
+        ))
+    })
 }
 
 #[cfg(test)]

@@ -23,8 +23,12 @@ pub mod route;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::Bytes;
+use axum::extract::Extension;
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use serde::{Deserialize, Serialize};
+use tpt_erp_entity::Principal;
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
 use crate::dispatch::{DispatchEngine, StopDemand};
@@ -114,23 +118,61 @@ pub struct TmsState {
     app: TmsApp,
 }
 
+/// `POST /tms/dispatch/score`: only dispatchers and administrators may score a stop.
 async fn score_handler(
     State(st): State<TmsState>,
-    Json(req): Json<ScoreRequest>,
-) -> Result<Json<ScoreResponse>, (StatusCode, String)> {
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, &["dispatcher", "admin"]) {
+        return *refusal;
+    }
+    let req: ScoreRequest = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
     let score = st.app.score_stop(&req.stop, req.weight).await;
     let plugin_loaded = st.app.dispatch.lock().await.is_loaded();
     match score {
-        Some(score) => Ok(Json(ScoreResponse {
+        Some(score) => Json(ScoreResponse {
             stop: req.stop,
             score,
             plugin_loaded,
-        })),
-        None => Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no dispatch plugin loaded".into(),
-        )),
+        })
+        .into_response(),
+        None => json_error(StatusCode::SERVICE_UNAVAILABLE, "no dispatch plugin loaded"),
     }
+}
+
+/// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
+fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+}
+
+/// Require an authenticated principal, and one of `roles` unless `roles` is empty.
+/// 401 when there is no principal; 403 when the principal lacks every listed role.
+fn require_principal(
+    principal: Option<Extension<Principal>>,
+    roles: &[&str],
+) -> Result<(), Box<Response>> {
+    let Extension(principal) =
+        principal.ok_or_else(|| Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized")))?;
+    if roles.is_empty() || principal.roles.iter().any(|r| roles.contains(&r.as_str())) {
+        Ok(())
+    } else {
+        Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden")))
+    }
+}
+
+/// Parse a request body as JSON. A malformed body is 400 with a JSON error, not a plain-text
+/// rejection from the extractor.
+fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+    serde_json::from_slice(body).map_err(|e| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("malformed body: {e}"),
+        ))
+    })
 }
 
 #[cfg(test)]

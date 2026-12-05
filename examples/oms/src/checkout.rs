@@ -9,12 +9,16 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::Extension;
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use tpt_erp_bus::{BusError, EventBus, MessageStream};
 use tpt_erp_entity::InMemoryRepository;
+use tpt_erp_entity::Principal;
 use tpt_erp_primitives::{Id, Money, Usd};
 use tpt_erp_tenant::TenantId;
 
@@ -219,15 +223,59 @@ pub struct OmsState {
     app: OmsApp,
 }
 
+/// `POST /oms/checkout`: any authenticated principal may check out (customers included).
 async fn checkout_handler(
     State(st): State<OmsState>,
-    Json(req): Json<Vec<CheckoutLine>>,
-) -> Result<Json<CheckoutOutcome>, (StatusCode, String)> {
-    st.app
-        .checkout(req)
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, &[]) {
+        return *refusal;
+    }
+    let lines: Vec<CheckoutLine> = match parse_body(&body) {
+        Ok(lines) => lines,
+        Err(refusal) => return *refusal,
+    };
+    match st.app.checkout(lines).await {
+        Ok(outcome) => Json(outcome).into_response(),
+        // The saga already compensated or failed at a named stage. The message says that and
+        // no backend text, so it is a rule conflict (409), not a server fault.
+        Err(OmsError::Saga(_)) => json_error(
+            StatusCode::CONFLICT,
+            "checkout could not be completed; the basket was not kept",
+        ),
+    }
+}
+
+/// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
+fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": message.into() }))).into_response()
+}
+
+/// Require an authenticated principal, and one of `roles` unless `roles` is empty.
+/// 401 when there is no principal; 403 when the principal lacks every listed role.
+fn require_principal(
+    principal: Option<Extension<Principal>>,
+    roles: &[&str],
+) -> Result<(), Box<Response>> {
+    let Extension(principal) =
+        principal.ok_or_else(|| Box::new(json_error(StatusCode::UNAUTHORIZED, "unauthorized")))?;
+    if roles.is_empty() || principal.roles.iter().any(|r| roles.contains(&r.as_str())) {
+        Ok(())
+    } else {
+        Err(Box::new(json_error(StatusCode::FORBIDDEN, "forbidden")))
+    }
+}
+
+/// Parse a request body as JSON. A malformed body is 400 with a JSON error, not a plain-text
+/// rejection from the extractor.
+fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
+    serde_json::from_slice(body).map_err(|e| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("malformed body: {e}"),
+        ))
+    })
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+tpt-erp-entity = { workspace = true }
 tpt-erp-primitives = { workspace = true }
 tpt-erp-ledger = { workspace = true }
 tpt-erp-bus = { workspace = true }

@@ -11,6 +11,18 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 
 ## [Unreleased]
 
+### Security
+- **Breaking:** the OMS checkout, POS sale and TMS dispatch-score routes now check the caller
+  (framework ask A10, findings F7 and F8). Checkout needs any authenticated principal. A POS sale
+  needs `cashier`, `shift_lead` or `admin`. Dispatch scoring needs `dispatcher` or `admin`. Before,
+  any signed-in principal could use them.
+
+### Changed
+- **Breaking:** those three routes return JSON errors `{"error": "..."}`, not plain text. Status
+  codes: 400 malformed body, 401 no principal, 403 wrong role, 404 unknown sale, 409 rule conflict,
+  422 tender does not cover the total, 500 `internal error`, 503 no dispatch plugin. Engine text is
+  not echoed for server faults.
+
 ### Removed
 - **Breaking:** the per-tenant usage billing API in `tpt-erp-wasm` (`UsageMeter`, `UsageRecord`,
   `BillingReport`, `PluginRuntime::usage_meter`). The product is self-hosted by one customer, so

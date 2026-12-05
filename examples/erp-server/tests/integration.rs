@@ -347,3 +347,103 @@ async fn gl_journal_is_isolated_per_tenant_and_role_gated() {
     .await;
     assert_eq!(globex_balance["debits"], "0");
 }
+
+/// Like `send`, but the body is sent exactly as given. Used to test malformed JSON.
+async fn send_raw(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    raw: &str,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = builder.body(Body::from(raw.to_string())).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let json = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    (status, json)
+}
+
+#[tokio::test]
+async fn register_and_dispatch_refuse_wrong_roles_with_json_errors() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let staff = token("acme", &["staff"]);
+
+    let sale = json!({ "lines": [], "tenders": [] });
+    let (status, body) = send(&server, Method::POST, "/pos/sale", Some(&staff), Some(sale)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["error"], "forbidden",
+        "a JSON error, not plain text: {body}"
+    );
+
+    let score = json!({ "stop": "A", "weight": 10 });
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/tms/dispatch/score",
+        Some(&staff),
+        Some(score.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "forbidden");
+
+    // A dispatcher passes the role gate; with no plugin loaded the answer is a JSON 503.
+    let dispatcher = token("acme", &["dispatcher"]);
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/tms/dispatch/score",
+        Some(&dispatcher),
+        Some(score),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "no dispatch plugin loaded");
+}
+
+#[tokio::test]
+async fn malformed_bodies_are_json_400_after_the_role_check() {
+    let server = app(SECRET.as_bytes().to_vec());
+
+    let admin = token("acme", &["admin"]);
+    let (status, body) = send_raw(
+        &server,
+        Method::POST,
+        "/pos/sale",
+        Some(&admin),
+        "{not json",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("malformed body"),
+        "{body}"
+    );
+
+    // Checkout is open to any signed-in principal, customers included, so a customer reaches
+    // the body check.
+    let customer = token("acme", &["customer"]);
+    let (status, body) = send_raw(
+        &server,
+        Method::POST,
+        "/oms/checkout",
+        Some(&customer),
+        "{nope",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].is_string(), "{body}");
+}
