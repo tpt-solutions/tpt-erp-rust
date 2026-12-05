@@ -542,6 +542,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "cmms"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1017,6 +1035,7 @@ dependencies = [
  "ar",
  "axum",
  "bus-visualizer",
+ "cmms",
  "gl",
  "inv",
  "oms",

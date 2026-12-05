@@ -648,6 +648,56 @@ async fn inventory_is_mounted_and_role_gated_under_inv() {
 }
 
 #[tokio::test]
+async fn maintenance_is_mounted_and_role_gated_under_cmms() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let technician = token("acme", &["technician"]);
+    let planner = token("acme", &["planner"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/cmms/assets", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/cmms/assets", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row =
+        serde_json::to_value(cmms::assets::new_asset("PMP-01", "Coolant pump", "tester")).unwrap();
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/cmms/assets",
+        Some(&technician),
+        Some(row.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "technicians do not change the asset register"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/cmms/assets",
+        Some(&planner),
+        Some(row),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, _) = send(
+        &server,
+        Method::GET,
+        "/cmms/backlog",
+        Some(&technician),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the backlog is for planners");
+    let (status, _) = send(&server, Method::GET, "/cmms/backlog", Some(&planner), None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn quality_is_mounted_and_role_gated_under_qms() {
     let server = app(SECRET.as_bytes().to_vec());
     let inspector = token("acme", &["inspector"]);

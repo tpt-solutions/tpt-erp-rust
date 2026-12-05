@@ -53,6 +53,15 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   actions; controlled documents where an effective revision is never edited in place (a change is a new draft
   revision, and approval supersedes the old one); and `GET /qms/trace?lot=` over this vertical's records.
   Records are never deleted. No ledger posting.
+- Maintenance vertical, `examples/cmms` (framework ask A16), mounted at `/cmms` on the server: asset
+  register CRUD (planners change); meter readings that cannot decrease; work orders moved by a state machine
+  (planners approve, schedule with an assignee, reject and close; the assignee starts, holds, resumes and
+  completes; unassigned technicians do not see the order); time at a fixed labour rate, accrued to payables;
+  parts used against stock at average cost, refused above stock, and posted to maintenance expense; completion
+  needs a time entry; preventive schedules by days or meter, with `POST /cmms/schedules/run` generating approved
+  preventive orders and never a second while one is open; backlog by priority; and downtime per asset from
+  started and completed breakdown orders. Parts stock is kept in cmms, not `inv`.
+- GL demo chart: maintenance uses the existing operating expense, inventory and payables accounts; no new account.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

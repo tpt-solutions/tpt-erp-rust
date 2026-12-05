@@ -48,6 +48,11 @@
 //! - `GET|POST /qms/actions`, `GET|PUT /qms/actions/{id}`  corrective and preventive actions (managers)
 //! - `GET|POST /qms/documents`, `PUT /qms/documents/{id}`, `/submit`, `/approve`  controlled documents with revisions (managers)
 //! - `GET /qms/trace?lot=`  quality history of a subject (auditors and up)
+//! - `GET|POST /cmms/assets`, `GET|PUT /cmms/assets/{id}`, `POST /cmms/assets/{id}/meter`, `GET /cmms/assets/{id}/downtime`  asset register (planners change), meter readings (never lower), downtime
+//! - `GET|POST /cmms/work-orders`, `GET|PUT /cmms/work-orders/{id}`, `POST /cmms/work-orders/{id}/transition`, `/time`, `/parts`  work orders (planners plan, the assignee works)
+//! - `GET|POST /cmms/schedules`, `POST /cmms/schedules/run`  preventive schedules by days or meter; the run generates approved preventive orders (planners)
+//! - `GET|POST /cmms/parts/receipts`, `GET /cmms/parts`  parts stock at average cost (planners receive)
+//! - `GET /cmms/backlog`  open work by priority (planners)
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -109,6 +114,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/ap", ap::ApApp::new(tenant).router())
         .nest("/proc", proc::ProcApp::new(tenant).router())
         .nest("/qms", qms::QmsApp::new(tenant).router())
+        .nest("/cmms", cmms::CmmsApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.
