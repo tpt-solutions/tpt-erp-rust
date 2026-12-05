@@ -613,3 +613,36 @@ async fn geofences_are_planner_only_and_positions_need_a_viewer_role() {
     let (status, _) = send(&server, Method::GET, "/tms/positions", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn inventory_is_mounted_and_role_gated_under_inv() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let storekeeper = token("acme", &["storekeeper"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, body) = send(&server, Method::GET, "/inv/stock", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&server, Method::GET, "/inv/stock", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row = serde_json::to_value(inv::items::new_location(
+        "A1",
+        "Aisle",
+        inv::items::LocationKind::Store,
+        "tester",
+    ))
+    .unwrap();
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/inv/locations",
+        Some(&storekeeper),
+        Some(row),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a storekeeper does not edit locations"
+    );
+}

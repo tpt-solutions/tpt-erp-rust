@@ -12,6 +12,12 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Inventory vertical, `examples/inv` (framework ask A11): items and locations CRUD (buyers and admins change
+  items, admins locations); `POST|GET /inv/moves` (receipt, issue, transfer, adjustment, damage, found, count)
+  with decimal quantities, refused when a location would go below zero (409); `GET /inv/stock`;
+  count sheets (`POST /inv/counts`, `PUT|GET /inv/counts/{id}`, `/submit`, `/approve` by admins only, `/cancel`),
+  where approval posts one adjustment per variance or none at all; and `GET /inv/valuation` at average
+  cost. Lots are recorded but not split; serial tracking is refused; WMS and inventory do not share stock yet.
 - GL period-close route (framework ask A33): `POST /gl/periods/{id}/transition` moves a period one step
   along the close (`open`, `soft_close`, `reconciling`, `closed`, `locked`, with the reopen steps back).
   Illegal moves are 409; moving to `closed` needs a balanced ledger (422). Accountants and admins only.

@@ -980,6 +980,7 @@ dependencies = [
  "axum",
  "bus-visualizer",
  "gl",
+ "inv",
  "oms",
  "pos",
  "rust_decimal",
@@ -1715,6 +1716,22 @@ name = "interpolator"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71dd52191aae121e8611f1e8dc3e324dd0dd1dee1e6dd91d10ee07a3cfb4d9d8"
+
+[[package]]
+name = "inv"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
 
 [[package]]
 name = "inventory"

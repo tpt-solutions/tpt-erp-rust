@@ -29,6 +29,7 @@ members = [
     "examples/pos-ui",
     "examples/tms",
     "examples/tms-ui",
+    "examples/inv",
     "examples/flow",
     "examples/bus-visualizer",
 ]
@@ -70,6 +71,7 @@ gl = { path = "examples/gl", version = "0.1.0" }
 oms = { path = "examples/oms", version = "0.1.0" }
 pos = { path = "examples/pos", version = "0.1.0" }
 tms = { path = "examples/tms", version = "0.1.0" }
+inv = { path = "examples/inv", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }
 

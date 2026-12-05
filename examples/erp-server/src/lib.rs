@@ -26,6 +26,10 @@
 //! - `GET  /gl/periods`, `/gl/trial-balance`, `/gl/reports/income-statement`, `/gl/reports/balance-sheet`
 //!   period status and reports (same roles as the balances)
 //! - `POST /gl/periods/{id}/transition`  move a period one step in the close (roles `accountant` or `admin`; closing needs a balanced ledger)
+//! - `GET|POST /inv/items`, `/inv/locations`  item and location CRUD (buyers change items, admins locations)
+//! - `POST /inv/moves`, `GET /inv/moves`   stock moves: receive, issue, transfer (storekeepers, admins)
+//! - `GET /inv/stock`, `GET /inv/valuation`  stock levels and average-cost valuation (inventory roles)
+//! - `POST /inv/counts`, `PUT|GET /inv/counts/{id}`  count sheets; `/submit`, `/approve` (admin), `/cancel`
 //! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
 //!
 //! # Tenant isolation
@@ -82,6 +86,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/pos", PosApp::new(tenant).router())
         .nest("/tms", TmsApp::new(tenant).router())
         .nest("/gl", GlApp::new(tenant).router())
+        .nest("/inv", inv::InvApp::new(tenant).router())
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.
