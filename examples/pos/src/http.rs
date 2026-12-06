@@ -23,6 +23,7 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use axum::body::Bytes;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -42,7 +43,7 @@ use crate::tender::{Drawer, Tender};
 use crate::txn::PosCustomer;
 use crate::{
     PosApp, PosError, PosSaleRequest, RingOutcome, SaleLine, SaleTender, json_error, parse_body,
-    require_principal,
+    path_param, require_principal,
 };
 
 /// Roles that ring sales and look up loyalty.
@@ -476,11 +477,15 @@ const DEFAULT_PAGE: usize = 100;
 async fn list_sales(
     State(app): State<PosApp>,
     principal: Option<Extension<Principal>>,
-    Query(query): Query<ListQuery>,
+    query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Response {
     if let Err(refusal) = require_principal(principal, SUPERVISOR) {
         return *refusal;
     }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "malformed query"),
+    };
     let date = match query.date.as_deref() {
         None => None,
         Some(text) => match NaiveDate::parse_from_str(text, "%Y-%m-%d") {
@@ -584,11 +589,15 @@ async fn reconcile_drawer(principal: Option<Extension<Principal>>, body: Bytes) 
 async fn loyalty_balance(
     State(app): State<PosApp>,
     principal: Option<Extension<Principal>>,
-    Path(customer): Path<Id<PosCustomer>>,
+    path: Result<Path<Id<PosCustomer>>, PathRejection>,
 ) -> Response {
     if let Err(refusal) = require_principal(principal, REGISTER) {
         return *refusal;
     }
+    let customer = match path_param(path) {
+        Ok(customer) => customer,
+        Err(refusal) => return *refusal,
+    };
     let balance = app.loyalty.balance(customer);
     Json(json!({
         "customer": customer.as_str(),

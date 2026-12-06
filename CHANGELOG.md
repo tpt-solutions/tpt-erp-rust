@@ -145,6 +145,9 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   (framework ask A10, findings F7 and F8). Checkout needs any authenticated principal. A POS sale
   needs `cashier`, `shift_lead` or `admin`. Dispatch scoring needs `dispatcher` or `admin`. Before,
   any signed-in principal could use them.
+- OMS order transition and return, POS loyalty and sales list, and TMS duty and trip optimise now
+  answer a malformed id or query with a JSON 400 (`{"error": ...}`), not axum's plain text. The
+  role check still runs first, so an anonymous caller gets 401 whatever the id.
 
 ### Changed
 - **Breaking:** POS sale prices, tax, tender amounts and drawer counts are exact `Money` objects

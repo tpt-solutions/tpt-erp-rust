@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -22,7 +23,7 @@ use tpt_erp_primitives::{Entity, Id};
 
 use crate::geo::{Geofence, LatLng};
 use crate::route::{Stop, optimize, tour_distance};
-use crate::{TmsState, json_error, require_principal};
+use crate::{TmsState, json_error, path_param, require_principal};
 
 /// Passes of 2-opt improvement when optimising a trip.
 const MAX_PASSES: usize = 50;
@@ -359,11 +360,15 @@ impl Default for FleetStore {
 async fn optimise_trip(
     State(state): State<TmsState>,
     principal: Option<Extension<Principal>>,
-    Path(trip_id): Path<Id<FleetTrip>>,
+    path: Result<Path<Id<FleetTrip>>, PathRejection>,
 ) -> Response {
     if let Err(refusal) = require_principal(principal, PLANNER_ROLES) {
         return *refusal;
     }
+    let trip_id = match path_param(path) {
+        Ok(trip_id) => trip_id,
+        Err(refusal) => return *refusal,
+    };
     let fleet = &state.app.fleet;
     let trip = match fleet.trips.get(trip_id).await {
         Ok(Some(trip)) => trip,

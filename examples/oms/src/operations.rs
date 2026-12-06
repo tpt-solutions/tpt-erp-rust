@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use axum::body::Bytes;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -21,7 +22,7 @@ use tpt_erp_entity::{Principal, ReplaceOutcome, Repository, Version, Versioned};
 use tpt_erp_primitives::Id;
 
 use crate::catalog::{Order, OrderRow, OrderStatus, STAFF_ROLES};
-use crate::checkout::{OmsApp, json_error, parse_body, require_principal};
+use crate::checkout::{OmsApp, json_error, parse_body, path_param, require_principal};
 use crate::returns::{RmaLine, RmaProcessor, RmaStatus};
 use crate::saga::SagaLine;
 
@@ -89,12 +90,16 @@ async fn save_order(
 async fn transition_order(
     State(app): State<OmsApp>,
     principal: Option<Extension<Principal>>,
-    Path(id): Path<Id<Order>>,
+    path: Result<Path<Id<Order>>, PathRejection>,
     body: Bytes,
 ) -> Response {
     if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
         return *refusal;
     }
+    let id = match path_param(path) {
+        Ok(id) => id,
+        Err(refusal) => return *refusal,
+    };
     let TransitionBody { to } = match parse_body(&body) {
         Ok(parsed) => parsed,
         Err(refusal) => return *refusal,
@@ -156,11 +161,15 @@ fn returned_quantities(app: &OmsApp, order: Id<Order>) -> HashMap<String, u32> {
 async fn request_return(
     State(app): State<OmsApp>,
     principal: Option<Extension<Principal>>,
-    Path(id): Path<Id<Order>>,
+    path: Result<Path<Id<Order>>, PathRejection>,
     body: Bytes,
 ) -> Response {
     let Some(Extension(principal)) = principal else {
         return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let id = match path_param(path) {
+        Ok(id) => id,
+        Err(refusal) => return *refusal,
     };
     let lines: Vec<RmaLine> = match parse_body(&body) {
         Ok(lines) => lines,
@@ -536,5 +545,33 @@ mod tests {
         let (status, body) =
             send(&app, staff, "POST", "/backorders/fulfill", Some(json!([]))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_order_id_is_a_json_400_after_the_role_check() {
+        let app = OmsApp::new(demo_tenant());
+        let staff = Some(principal(Some("staff-1"), &["staff"]));
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            "/orders/not-an-id/transition",
+            Some(json!({ "to": "Reserved" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "malformed path parameter");
+
+        // No principal is refused before the path is read: 401, not the path error.
+        let (status, body) = send(
+            &app,
+            None,
+            "POST",
+            "/orders/not-an-id/transition",
+            Some(json!({ "to": "Reserved" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"], "unauthorized");
     }
 }

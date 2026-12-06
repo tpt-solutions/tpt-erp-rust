@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -25,7 +26,7 @@ use tpt_erp_primitives::Id;
 
 use crate::fleet::FleetDriver;
 use crate::hos::{Driver as HosDriver, DutyInterval, H11, H14, HosLog, HosLogError};
-use crate::{TmsState, json_error, parse_body};
+use crate::{TmsState, json_error, parse_body, path_param};
 
 /// The HOS log of each driver, keyed by the driver's fleet id.
 #[derive(Clone, Default)]
@@ -80,11 +81,15 @@ fn duty_state(key: &str, log: &HosLog) -> serde_json::Value {
 async fn record_duty(
     State(st): State<TmsState>,
     principal: Option<Extension<Principal>>,
-    Path(driver): Path<Id<FleetDriver>>,
+    path: Result<Path<Id<FleetDriver>>, PathRejection>,
     body: Bytes,
 ) -> Response {
     let Some(Extension(principal)) = principal else {
         return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let driver = match path_param(path) {
+        Ok(driver) => driver,
+        Err(refusal) => return *refusal,
     };
     let key = driver.as_str();
     let own = principal.subject.as_deref() == Some(key.as_str());
@@ -126,10 +131,14 @@ async fn record_duty(
 async fn hours(
     State(st): State<TmsState>,
     principal: Option<Extension<Principal>>,
-    Path(driver): Path<Id<FleetDriver>>,
+    path: Result<Path<Id<FleetDriver>>, PathRejection>,
 ) -> Response {
     let Some(Extension(principal)) = principal else {
         return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let driver = match path_param(path) {
+        Ok(driver) => driver,
+        Err(refusal) => return *refusal,
     };
     let key = driver.as_str();
     let own = principal.subject.as_deref() == Some(key.as_str());
@@ -305,5 +314,17 @@ mod tests {
         let unknown = format!("/drivers/{}/hours", Id::<FleetDriver>::new().as_str());
         let (status, body) = send(&app, dispatcher, "GET", &unknown, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_driver_id_is_a_json_400_and_anonymous_callers_get_401() {
+        let app = TmsApp::new(demo_tenant());
+        let dispatcher = Some(principal(Some("disp-1"), &["dispatcher"]));
+        let (status, body) = send(&app, dispatcher, "GET", "/drivers/not-an-id/hours", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "malformed path parameter");
+
+        let (status, body) = send(&app, None, "GET", "/drivers/not-an-id/hours", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 }

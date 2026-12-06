@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::Extension;
+use axum::extract::Path;
+use axum::extract::rejection::PathRejection;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use rust_decimal::Decimal;
@@ -285,6 +287,17 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result
         Box::new(json_error(
             StatusCode::BAD_REQUEST,
             format!("malformed body: {e}"),
+        ))
+    })
+}
+
+/// A path parameter, or the JSON 400 to send. Handlers read it after the role check, because
+/// axum's own rejection is plain text and would otherwise answer before the caller is checked.
+pub(crate) fn path_param<T>(path: Result<Path<T>, PathRejection>) -> Result<T, Box<Response>> {
+    path.map(|Path(value)| value).map_err(|_| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "malformed path parameter",
         ))
     })
 }

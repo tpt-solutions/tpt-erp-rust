@@ -6,19 +6,19 @@
 //! - `GET  /health`                 liveness, unauthenticated
 //! - `GET|POST /oms/products`, `/oms/products/{id}`  catalog CRUD, RBAC from the token's roles
 //! - `GET|POST /oms/orders`, `/oms/orders/{id}`      order records (customers may not update or delete)
-//! - `POST /oms/checkout`           checkout of a basket of lines
-//! - `POST /oms/orders/{id}/transition`  staff move an order along its state machine
+//! - `POST /oms/checkout`           checkout of a basket of lines (any authenticated principal; customers check out)
+//! - `POST /oms/orders/{id}/transition`  staff move an order along its state machine (roles `staff` or `admin`)
 //! - `POST /oms/orders/{id}/returns`    request a return of shipped units (the customer or staff)
 //! - `POST /oms/backorders/fulfill`    staff fulfil backordered lines once stock arrives
 //! - `GET|POST /tms/geofences`, `/tms/geofences/{id}`  fence CRUD (dispatcher or admin change; viewers read)
 //! - `POST /tms/drivers/{id}/duty`  record a duty interval (the driver or admin)
 //! - `GET  /tms/drivers/{id}/hours`  driving and on-duty time left (the driver, dispatcher or admin)
 //! - `GET  /tms/positions`          latest position per vehicle (viewer and up)
-//! - `POST|PUT /pos/sale`           ring a sale at the register
+//! - `POST|PUT /pos/sale`           ring a sale at the register (roles `cashier`, `shift_lead` or `admin`)
 //! - `POST /pos/returns`, `POST /pos/exchanges`  return or exchange a captured sale (shift leads, admins)
 //! - `GET /pos/sales`, `GET /pos/sales/{txn_id}`  sale lookup (cashiers read their own sales)
 //! - `POST /pos/drawer/reconcile`   counted cash against expected cash (shift leads, admins)
-//! - `GET /pos/loyalty/{customer}`  points and store credit
+//! - `GET /pos/loyalty/{customer}`  points and store credit (any register role)
 //! - `GET  /gl/accounts`           chart of accounts (roles `accountant`, `viewer` or `admin`)
 //! - `GET  /gl/accounts/{id}/balance`  account balance (same roles)
 //! - `GET  /gl/journal`             posted transactions, newest first (same roles)
@@ -58,7 +58,7 @@
 //! - `GET|POST /mes/parts`, `GET|POST /mes/boms`, `GET|POST /mes/work-orders`  catalogue (planners change); `POST /mes/mrp/explode`, `GET /mes/mrp/{plan}/shortages`  MRP (planners)
 //! - `POST /mes/wip`, `GET /mes/wip/{id}`, `POST /mes/wip/{id}/advance|defects|rework`  shop-floor WIP (operators); `POST /mes/wip/{id}/finish|scrap|quarantine`  dispositions (inspectors)
 //! - `PUT /mes/machines/{id}/run`, `GET /mes/machines/{id}/oee`, `GET /mes/defect-codes`  machine run inputs (operators), OEE and the defect catalogue (plant roles)/
-//! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin
+//! - `POST /tms/dispatch/score`     score a stop with the dispatch plugin (roles `dispatcher` or `admin`; 503 JSON when no plugin is loaded)
 //! - `GET|POST /psa/projects`, `GET|PUT /psa/projects/{id}`, `GET /psa/projects/{id}/budget`  projects (project managers create, owners change; members see their own)
 //! - `GET|POST /psa/tasks`, `POST /psa/time-entries`, `POST /psa/timesheets/{week}/submit`, `POST /psa/timesheets/{id}/approve|reject`  tasks, time and approval (consultants log, approvers never approve their own)
 //! - `POST /psa/expenses`, `POST /psa/projects/{id}/bill`, `GET /psa/bills`  expenses and billing (finance bills; time and materials, fixed, or milestone)

@@ -565,6 +565,19 @@ pub(crate) fn parse_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result
     })
 }
 
+/// A path parameter, or the JSON 400 to send. Handlers read it after the role check, because
+/// axum's own rejection is plain text and would otherwise answer before the caller is checked.
+pub(crate) fn path_param<T>(
+    path: Result<axum::extract::Path<T>, axum::extract::rejection::PathRejection>,
+) -> Result<T, Box<axum::response::Response>> {
+    path.map(|axum::extract::Path(value)| value).map_err(|_| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "malformed path parameter",
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
