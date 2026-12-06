@@ -1646,3 +1646,39 @@ async fn nursery_is_mounted_and_role_gated_under_nurs() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn rate_cards_are_mounted_and_role_gated_under_rates() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let admin = token("acme", &["rate_admin"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/rates/cards", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/rates/cards", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let card = json!({
+        "name": "Late fees",
+        "currency": "USD",
+        "rounding": { "mode": "half_up", "scale": 2, "scope": "per_line" }
+    });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/rates/cards",
+        Some(&viewer),
+        Some(card.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "viewers cannot create cards");
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/rates/cards",
+        Some(&admin),
+        Some(card),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

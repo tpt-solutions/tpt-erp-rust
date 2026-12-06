@@ -365,6 +365,11 @@ impl RateCard {
         Ok(())
     }
 
+    /// The version with `number`, if it exists.
+    pub fn version(&self, number: u32) -> Option<&Version> {
+        self.versions.iter().find(|v| v.number == number)
+    }
+
     /// The published version in force on `date`: the latest effective date not after `date`, ties
     /// going to the higher number. `None` if no version is in force.
     pub fn version_in_force(&self, date: NaiveDate) -> Option<&Version> {
@@ -373,4 +378,33 @@ impl RateCard {
             .filter(|v| v.state == VersionState::Published && v.effective_from <= date)
             .max_by_key(|v| (v.effective_from, v.number))
     }
+}
+
+/// How one version's rules differ from another's, matched by label. Used by the audit trail.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleDiff {
+    /// Labels present only in the newer version.
+    pub added: Vec<String>,
+    /// Labels present only in the older version.
+    pub removed: Vec<String>,
+    /// Labels in both whose rule (kind, conditions, priority or account) changed.
+    pub changed: Vec<String>,
+}
+
+/// Diff two rule sets by label. An empty `old` means every rule is added.
+pub fn diff_rules(old: &[Rule], new: &[Rule]) -> RuleDiff {
+    let mut diff = RuleDiff::default();
+    for rule in new {
+        match old.iter().find(|r| r.label == rule.label) {
+            None => diff.added.push(rule.label.clone()),
+            Some(prev) if prev != rule => diff.changed.push(rule.label.clone()),
+            Some(_) => {}
+        }
+    }
+    for rule in old {
+        if !new.iter().any(|r| r.label == rule.label) {
+            diff.removed.push(rule.label.clone());
+        }
+    }
+    diff
 }

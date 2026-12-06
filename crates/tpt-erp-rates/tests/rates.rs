@@ -534,3 +534,51 @@ fn a_rule_parses_from_json_with_its_kind_tag() {
     assert_eq!(parsed.kind, RuleKind::Flat { amount: d("25.00") });
     assert_eq!(parsed.when.len(), 1);
 }
+
+#[test]
+fn a_pinned_version_evaluates_regardless_of_date_and_drafts_are_refused() {
+    let mut c = card(RoundScope::PerLine, vec![]);
+    publish_v1(
+        &mut c,
+        "2026-01-01",
+        vec![rule("fee", RuleKind::Flat { amount: d("10.00") })],
+    );
+    let draft = c
+        .draft(
+            "alice",
+            day("2026-07-01"),
+            vec![rule("fee", RuleKind::Flat { amount: d("20.00") })],
+        )
+        .unwrap();
+    let f = facts("2026-08-01", "1", "0");
+    // Version 1 is in force by date for a 2026-08 fact only if no later version exists; pinning it works.
+    assert_eq!(
+        tpt_erp_rates::evaluate_version(&c, 1, &f).unwrap().total,
+        usd("10.00")
+    );
+    assert!(matches!(
+        tpt_erp_rates::evaluate_version(&c, draft, &f),
+        Err(RatesError::Immutable(_))
+    ));
+    assert_eq!(
+        tpt_erp_rates::evaluate_version(&c, 9, &f),
+        Err(RatesError::VersionNotFound(9))
+    );
+}
+
+#[test]
+fn diff_reports_added_removed_and_changed_rules_by_label() {
+    let old = vec![
+        rule("fee", RuleKind::Flat { amount: d("10.00") }),
+        rule("gone", RuleKind::Flat { amount: d("1.00") }),
+    ];
+    let new = vec![
+        rule("fee", RuleKind::Flat { amount: d("12.00") }),
+        rule("new", RuleKind::Flat { amount: d("3.00") }),
+    ];
+    let diff = tpt_erp_rates::diff_rules(&old, &new);
+    assert_eq!(diff.added, ["new"]);
+    assert_eq!(diff.removed, ["gone"]);
+    assert_eq!(diff.changed, ["fee"]);
+    assert_eq!(tpt_erp_rates::diff_rules(&[], &new).added.len(), 2);
+}

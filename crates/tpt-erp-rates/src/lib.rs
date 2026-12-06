@@ -22,9 +22,9 @@ mod model;
 mod validate;
 
 pub use error::RatesError;
-pub use eval::{Evaluation, Line, evaluate};
+pub use eval::{Evaluation, Line, evaluate, evaluate_version};
 pub use model::{
     CURRENCY, CardEntity, Condition, FactField, FactType, Facts, MAX_BANDS, MAX_FIELDS, MAX_RULES,
     MAX_SCALE, Off, PriceBand, RESERVED_FACTS, RateCard, RoundScope, Rounding, RoundingMode, Rule,
-    RuleKind, TierBand, Version, VersionState,
+    RuleDiff, RuleKind, TierBand, Version, VersionState, diff_rules,
 };

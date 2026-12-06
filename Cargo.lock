@@ -1121,6 +1121,7 @@ dependencies = [
  "property",
  "psa",
  "qms",
+ "rates",
  "rent",
  "rust_decimal",
  "scrap",
@@ -3041,6 +3042,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "rates"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-primitives",
+ "tpt-erp-rates",
+ "tpt-erp-tenant",
 ]
 
 [[package]]

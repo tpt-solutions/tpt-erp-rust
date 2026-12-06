@@ -10,7 +10,8 @@ use tpt_erp_primitives::{Id, Money, Usd};
 
 use crate::error::RatesError;
 use crate::model::{
-    CardEntity, Condition, FactType, Facts, Off, RateCard, RoundScope, Rule, RuleKind,
+    CardEntity, Condition, FactType, Facts, Off, RateCard, RoundScope, Rule, RuleKind, Version,
+    VersionState,
 };
 
 /// One rule's contribution to a total.
@@ -52,6 +53,30 @@ pub fn evaluate(card: &RateCard, facts: &Facts) -> Result<Evaluation, RatesError
     let version = card
         .version_in_force(facts.date)
         .ok_or(RatesError::NoVersion(facts.date))?;
+    evaluate_in(card, version, facts)
+}
+
+/// Evaluate `card` for `facts` using a named published version, whatever its effective date. Used
+/// when a caller pins a version (for example to reproduce an old document). A draft is refused.
+pub fn evaluate_version(
+    card: &RateCard,
+    number: u32,
+    facts: &Facts,
+) -> Result<Evaluation, RatesError> {
+    let version = card
+        .version(number)
+        .ok_or(RatesError::VersionNotFound(number))?;
+    if version.state != VersionState::Published {
+        return Err(RatesError::Immutable(number));
+    }
+    evaluate_in(card, version, facts)
+}
+
+fn evaluate_in(
+    card: &RateCard,
+    version: &Version,
+    facts: &Facts,
+) -> Result<Evaluation, RatesError> {
     let res = resolve(card, facts)?;
 
     let mut rules: Vec<&Rule> = version.rules.iter().collect();
