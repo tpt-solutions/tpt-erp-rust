@@ -17,8 +17,8 @@ use tpt_erp_bus::EventBus;
 
 use crate::geo::LatLng;
 
-/// A decoded GPS event from a vehicle.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A decoded GPS event from a vehicle. Deserialises too, so a subscriber can read a batch back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpsEvent {
     /// Vehicle identifier.
     pub vehicle: String,

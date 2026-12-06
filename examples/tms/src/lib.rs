@@ -101,6 +101,20 @@ impl TmsApp {
         self
     }
 
+    /// Start the position feed: every batch published on `gps.telemetry` is recorded in the
+    /// position store. Returns the feed's task, or `None` when no bus is attached, in which case
+    /// nothing is subscribed and `GET /tms/positions` stays empty.
+    pub async fn start_position_feed(
+        &self,
+    ) -> Result<Option<tokio::task::JoinHandle<()>>, tpt_erp_bus::BusError> {
+        match &self.bus {
+            Some(bus) => positions::feed(self.positions.clone(), bus.as_ref())
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Score a stop using the dispatch plugin (if loaded).
     pub async fn score_stop(&self, stop: &str, weight: i64) -> Option<i64> {
         let mut engine = self.dispatch.lock().await;

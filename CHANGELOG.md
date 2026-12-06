@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- TMS position feed (framework ask A30, part): `TmsApp::start_position_feed` subscribes to `gps.telemetry` and records each batch in the position store behind `GET /tms/positions`. Malformed payloads are skipped. The erp-server does not attach a bus to the TMS app yet, so its positions stay empty until it does.
 - OMS return steps (framework ask A31): `POST /oms/returns/{id}/authorize`, `/receive` and `/refund`, staff only. Each moves the return and the order together (`ReturnRequested` to `ReturnAuthorized` to `ReturnReceived` to `Refunded`). Receive restocks the returned units; refund posts the reversing ledger entry and replies `{"rma", "transaction_id"}`. Steps run under one lock so a return cannot be restocked or refunded twice, and an out-of-order step is a 409 that changes nothing.
 - OpenAPI document for the GL routes (framework ask A8), served at `GET /gl/openapi.json`. Hand-written, with two tests: every served route is documented, and every documented operation is served by the router.
 - Auth configuration discovery (framework ask A5): `GET /auth/config` is unauthenticated and reports `mode` (`oidc` or `token`), the issuer, and the sign-in and token endpoints from the provider's discovery document. Discovery runs once at startup for both the key set and the endpoints. Endpoints must pass the HTTPS rule; a bad one fails startup. The client id is not published and stays client configuration.

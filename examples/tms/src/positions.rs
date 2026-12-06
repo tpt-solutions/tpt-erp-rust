@@ -13,6 +13,8 @@ use axum::extract::{Extension, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use futures::StreamExt;
+use tpt_erp_bus::{BusError, EventBus};
 use tpt_erp_entity::Principal;
 
 use crate::TmsState;
@@ -57,6 +59,28 @@ pub fn router(state: TmsState) -> Router {
         .with_state(state)
 }
 
+/// The subject GPS batches are published on by [`crate::ingest`].
+pub const TELEMETRY_SUBJECT: &str = "gps.telemetry";
+
+/// Subscribe to [`TELEMETRY_SUBJECT`] and record every event of each batch into `store`, on a
+/// background task that runs until the stream ends. A payload that is not a batch of events is
+/// skipped. Subscribe before batches are published: a late subscriber misses earlier ones.
+pub async fn feed(
+    store: PositionStore,
+    bus: &dyn EventBus,
+) -> Result<tokio::task::JoinHandle<()>, BusError> {
+    let mut messages = bus.subscribe(TELEMETRY_SUBJECT).await?;
+    Ok(tokio::spawn(async move {
+        while let Some(message) = messages.next().await {
+            if let Ok(events) = serde_json::from_slice::<Vec<GpsEvent>>(&message.payload) {
+                for event in events {
+                    store.record(event);
+                }
+            }
+        }
+    }))
+}
+
 /// `GET /tms/positions`: the latest frame per vehicle. Needs a viewer role or above.
 async fn list_positions(
     State(st): State<TmsState>,
@@ -92,6 +116,50 @@ mod tests {
         assert_eq!(snapshot.len(), 2);
         assert_eq!(snapshot[0].vehicle, "V1");
         assert_eq!(snapshot[0].ts, 200);
+        assert_eq!(snapshot[1].vehicle, "V2");
+    }
+
+    #[tokio::test]
+    async fn the_feed_records_each_batch_and_skips_garbage() {
+        use tpt_erp_bus::EventBus;
+        use tpt_erp_bus::memory::InMemoryBus;
+
+        let bus = InMemoryBus::new();
+        let store = PositionStore::default();
+        let task = feed(store.clone(), &bus).await.expect("subscribe");
+
+        bus.publish(TELEMETRY_SUBJECT, b"not a batch")
+            .await
+            .expect("publish");
+        let batch = vec![
+            frame("V1", 100, 10.0),
+            frame("V2", 50, 20.0),
+            frame("V1", 300, 11.0),
+        ];
+        bus.publish(
+            TELEMETRY_SUBJECT,
+            &serde_json::to_vec(&batch).expect("encode"),
+        )
+        .await
+        .expect("publish");
+
+        // The feed runs on its own task; wait for the newest V1 frame to land.
+        for _ in 0..500 {
+            if store
+                .snapshot()
+                .iter()
+                .any(|e| e.vehicle == "V1" && e.ts == 300)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        task.abort();
+
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.len(), 2, "{snapshot:?}");
+        assert_eq!(snapshot[0].vehicle, "V1");
+        assert_eq!(snapshot[0].ts, 300);
         assert_eq!(snapshot[1].vehicle, "V2");
     }
 }
