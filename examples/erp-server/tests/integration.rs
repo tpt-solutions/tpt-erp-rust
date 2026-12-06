@@ -1456,3 +1456,51 @@ async fn brewery_is_mounted_and_role_gated_under_brew() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn scrap_yard_is_mounted_and_role_gated_under_scrap() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let buyer = token("acme", &["buyer"]);
+    let scale = token("acme", &["scale_operator"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/scrap/tickets", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/scrap/tickets", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Sellers are personal records, read by buyers only.
+    let (status, _) = send(&server, Method::GET, "/scrap/sellers", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Scale operators weigh and open tickets; a seller is needed for an inbound one.
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/scrap/tickets",
+        Some(&scale),
+        Some(json!({ "direction": "in" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/scrap/sellers",
+        Some(&buyer),
+        Some(json!({ "name": "Ada Mining", "id_reference": "ID-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, _) = send(
+        &server,
+        Method::GET,
+        "/scrap/scale/readings",
+        Some(&scale),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

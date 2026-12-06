@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Scrap and recycling yard vertical, `examples/scrap` (framework ask A26): sellers with identification required before payout, materials and a price list, weighbridge tickets with gross and tare, graded lines with deductions, closing into stock and payable, payouts with a large-cash flag, loads at average cost; the scale feed answers 503 until wired; mounted under `/scrap`.
 - Craft beverage production vertical, `examples/brew` (framework ask A25): recipes, vessels, batches with a lifecycle, fills and transfers with capacity and single-batch rules, range-checked readings, packaging into lots with lot codes, lot trace, and dumping; duty answers 501 until its plugin is wired; mounted under `/brew`.
 - Rentals and bookings vertical, `examples/rent` (framework ask A24): resources with rate cards, availability, bookings
   with clash checks and server quotes, deposits taken and returned through the ledger, check-out and check-in with
