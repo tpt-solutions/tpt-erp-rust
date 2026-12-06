@@ -76,6 +76,7 @@
 //! - `GET|POST /scrap/sellers`, `GET|POST /scrap/materials`, `GET|POST /scrap/price-list`, `GET|POST /scrap/tickets`, `POST /scrap/tickets/{id}/weigh|lines|close|void`, `GET|POST /scrap/payouts`, `GET|POST /scrap/loads`, `GET /scrap/stock`  scrap yard: weighbridge tickets, grading, payouts and loads (buyers, scale operators, dispatchers; voids are admin); `GET /scrap/scale/readings` answers 503 until the scale feed is wired
 //! - `GET|POST /aqua/units`, `GET|PUT /aqua/batches/{id}`, `POST /aqua/batches/{id}/feed|mortality|sample|move|harvest`, `GET /aqua/batches/{id}/performance`, `GET|POST /aqua/alarms`, `GET /aqua/lots/{id}/trace`  aquaculture: units, stocking, the daily round, harvest and trace (technicians record, managers move and harvest)
 //! - `GET|POST /marina/berths`, `GET /marina/berths/availability`, `GET|POST /marina/vessels`, `GET|POST /marina/bookings`, `POST /marina/bookings/{id}/transition|arrive|depart`, `POST /marina/meters/readings`, `GET|POST /marina/haulouts`, `GET|POST /marina/work-orders`, `POST /marina/billing-runs`  marina: berths, bookings, meters, haul-outs and billing (dockmasters book and meter, yard managers haul out, office bills)
+//! - `GET|POST /nurs/varieties`, `GET|POST /nurs/locations`, `GET|POST /nurs/batches`, `POST /nurs/batches/{id}/transition|move|loss|costs|health-records`, `GET /nurs/availability`, `GET|POST /nurs/orders`, `POST /nurs/orders/{id}/pick|dispatch|cancel`, `GET /nurs/reports/stock-value`  nursery: batches, stock, availability and orders (growers grow, sales takes orders, managers see value)
 //! - `GET|POST /rent/bookings`, `GET|PUT /rent/bookings/{id}`, `GET /rent/bookings/{id}/quote`  bookings with clash checks and quotes (agents)
 //! - `POST /rent/bookings/{id}/confirm|cancel|no-show|checkout|checkin|close`, `POST /rent/bookings/{id}/charges`  the counter: deposits, returns, fees and close (agents; managers add charges)
 //!
@@ -152,6 +153,7 @@ pub fn build_tenant_router(tenant: TenantId) -> Router {
         .nest("/scrap", scrap::ScrapApp::new(tenant).router())
         .nest("/aqua", aqua::AquaApp::new(tenant).router())
         .nest("/marina", marina::MarinaApp::new(tenant).router())
+        .nest("/nurs", nurs::NursApp::new(tenant).router())
         .nest("/mes", mes::MesApp::new(tenant).router())
 }
 

@@ -1599,3 +1599,50 @@ async fn marina_is_mounted_and_role_gated_under_marina() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
+
+#[tokio::test]
+async fn nursery_is_mounted_and_role_gated_under_nurs() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let grower = token("acme", &["grower"]);
+    let sales = token("acme", &["sales"]);
+    let manager = token("acme", &["manager"]);
+
+    let (status, _) = send(&server, Method::GET, "/nurs/batches", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/nurs/batches", Some(&sales), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Sales takes orders but does not grow, and only managers set the catalogue.
+    let variety = json!({ "name": "Lavender", "botanical": "Lavandula", "unit_price": { "amount": "4.50", "currency": "USD" } });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/nurs/varieties",
+        Some(&grower),
+        Some(variety.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "growers do not set the catalogue"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/nurs/varieties",
+        Some(&manager),
+        Some(variety),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/nurs/batches",
+        Some(&sales),
+        Some(json!({ "variety": "x", "count": 1, "source": "s", "ready_on": "2026-06-01" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
