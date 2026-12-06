@@ -19,6 +19,7 @@ tpt-erp-ledger = { workspace = true }
 tpt-erp-bus = { workspace = true }
 tpt-erp-cache = { workspace = true }
 tpt-erp-tenant = { workspace = true }
+tpt-erp-rates = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -33,6 +33,7 @@ pub mod http;
 pub mod journal;
 pub mod reporting;
 pub mod tax;
+pub mod tax_cards;
 
 use tpt_erp_tenant::{TenantId, TenantSlug};
 

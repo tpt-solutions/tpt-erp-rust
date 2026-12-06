@@ -1470,6 +1470,7 @@ dependencies = [
  "tpt-erp-entity",
  "tpt-erp-ledger",
  "tpt-erp-primitives",
+ "tpt-erp-rates",
  "tpt-erp-tenant",
  "uuid",
 ]

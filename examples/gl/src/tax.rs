@@ -97,6 +97,15 @@ impl TaxRateTable {
         }
     }
 
+    /// Every row in the table, with its key. Used to migrate the table to a rate card.
+    pub fn entries(&self) -> impl Iterator<Item = (&Jurisdiction, TaxType, &TaxRateRow)> + '_ {
+        self.rates
+            .iter()
+            .flat_map(|((jurisdiction, tax_type), rows)| {
+                rows.iter().map(move |row| (jurisdiction, *tax_type, row))
+            })
+    }
+
     /// The rate in effect at or before `as_of` for the given `(jurisdiction, tax_type)`.
     /// Returns `None` if no rate existed on or before that date.
     pub fn rate(
@@ -151,6 +160,9 @@ pub enum TaxError {
         jurisdiction: Jurisdiction,
         tax_type: TaxType,
     },
+    /// The tax rate card refused the computation (see `tpt_erp_rates::RatesError`).
+    #[error("tax rate card: {0}")]
+    Card(tpt_erp_rates::RatesError),
 }
 
 /// Compute tax payable per jurisdiction for a set of posted taxable lines, using the rate in
