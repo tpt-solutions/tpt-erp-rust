@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- OMS return steps (framework ask A31): `POST /oms/returns/{id}/authorize`, `/receive` and `/refund`, staff only. Each moves the return and the order together (`ReturnRequested` to `ReturnAuthorized` to `ReturnReceived` to `Refunded`). Receive restocks the returned units; refund posts the reversing ledger entry and replies `{"rma", "transaction_id"}`. Steps run under one lock so a return cannot be restocked or refunded twice, and an out-of-order step is a 409 that changes nothing.
 - OpenAPI document for the GL routes (framework ask A8), served at `GET /gl/openapi.json`. Hand-written, with two tests: every served route is documented, and every documented operation is served by the router.
 - Auth configuration discovery (framework ask A5): `GET /auth/config` is unauthenticated and reports `mode` (`oidc` or `token`), the issuer, and the sign-in and token endpoints from the provider's discovery document. Discovery runs once at startup for both the key set and the endpoints. Endpoints must pass the HTTPS rule; a bad one fails startup. The client id is not published and stays client configuration.
 - CORS for browser clients (framework ask A1): set `TPT_CORS_ORIGINS` to a comma-separated list of origins. Off by default, so the server stays same-origin unless configured. Preflight is answered before auth; no credentials are allowed.

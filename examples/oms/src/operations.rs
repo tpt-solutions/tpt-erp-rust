@@ -18,19 +18,24 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
+use serde_json::json;
 use tpt_erp_entity::{Principal, ReplaceOutcome, Repository, Version, Versioned};
 use tpt_erp_primitives::Id;
 
 use crate::catalog::{Order, OrderRow, OrderStatus, STAFF_ROLES};
 use crate::checkout::{OmsApp, json_error, parse_body, path_param, require_principal};
-use crate::returns::{RmaLine, RmaProcessor, RmaStatus};
+use crate::returns::{ReturnError, Rma, RmaLine, RmaProcessor, RmaStatus};
 use crate::saga::SagaLine;
+use gl::journal::JournalError;
 
 /// The operations routes, with `app` as their state.
 pub(crate) fn routes(app: OmsApp) -> Router {
     Router::new()
         .route("/orders/{id}/transition", post(transition_order))
         .route("/orders/{id}/returns", post(request_return))
+        .route("/returns/{id}/authorize", post(authorize_return))
+        .route("/returns/{id}/receive", post(receive_return))
+        .route("/returns/{id}/refund", post(refund_return))
         .route("/backorders/fulfill", post(fulfill_backorders))
         .with_state(app)
 }
@@ -246,6 +251,168 @@ async fn request_return(
         .expect("return store lock")
         .push(rma.clone());
     (StatusCode::CREATED, Json(rma)).into_response()
+}
+
+/// One step of a return. Each moves the RMA and the order together.
+#[derive(Clone, Copy)]
+enum ReturnStep {
+    Authorize,
+    Receive,
+    Refund,
+}
+
+impl ReturnStep {
+    /// The order status the step moves the order to.
+    fn order_status(self) -> OrderStatus {
+        match self {
+            Self::Authorize => OrderStatus::ReturnAuthorized,
+            Self::Receive => OrderStatus::ReturnReceived,
+            Self::Refund => OrderStatus::Refunded,
+        }
+    }
+}
+
+/// Map a return-engine error to a status. Ledger and stock faults are server faults, except a
+/// closed period, which is a conflict the caller can resolve.
+fn return_error(error: ReturnError) -> Response {
+    match error {
+        ReturnError::Transition(_) => json_error(
+            StatusCode::CONFLICT,
+            "the return cannot take this step from its current state",
+        ),
+        ReturnError::Ledger(JournalError::PeriodClosed { period }) => json_error(
+            StatusCode::CONFLICT,
+            format!("period {period} is closed; the refund cannot be posted"),
+        ),
+        ReturnError::Ledger(_) | ReturnError::Reservation(_) => {
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+    }
+}
+
+/// Run one return step under the return gate. The RMA and the order must both allow the step, and
+/// the engine runs before anything is written back, so a refused step changes nothing.
+///
+/// The engine's side effects (restock, GL posting) happen before the order is saved. If the order
+/// changed in between, the save is refused with 409 after the engine has run; the gate prevents
+/// that for two return steps, but not for a concurrent order transition.
+async fn advance_return(
+    app: &OmsApp,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+    step: ReturnStep,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
+        return *refusal;
+    }
+    let id = match path_param(path) {
+        Ok(id) => id,
+        Err(refusal) => return *refusal,
+    };
+
+    let _gate = app.return_gate.lock().await;
+    let found = app
+        .returns
+        .lock()
+        .expect("return store lock")
+        .iter()
+        .find(|rma| rma.id == id)
+        .cloned();
+    let Some(mut rma) = found else {
+        return json_error(StatusCode::NOT_FOUND, "return not found");
+    };
+
+    let Versioned {
+        entity: mut order,
+        version,
+    } = match load_order(app, rma.order).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let next = match order.status.transition(step.order_status()) {
+        Ok(next) => next,
+        Err(_) => {
+            return json_error(
+                StatusCode::CONFLICT,
+                format!(
+                    "an order in {:?} cannot take this return step",
+                    order.status
+                ),
+            );
+        }
+    };
+
+    let processor = RmaProcessor::new(
+        app.reservation.clone(),
+        app.journal.clone(),
+        app.coa.clone(),
+    );
+    let posted = match step {
+        ReturnStep::Authorize => processor.authorize(&mut rma).map(|()| None),
+        ReturnStep::Receive => processor.receive(&mut rma).await.map(|()| None),
+        ReturnStep::Refund => processor.refund(&mut rma).await.map(Some),
+    };
+    let transaction = match posted {
+        Ok(transaction) => transaction,
+        Err(error) => return return_error(error),
+    };
+
+    order.status = next;
+    order.updated_at = Utc::now();
+    if let Err(refusal) = save_order(app, rma.order, order, version).await {
+        return refusal;
+    }
+    {
+        let mut returns = app.returns.lock().expect("return store lock");
+        if let Some(slot) = returns.iter_mut().find(|slot| slot.id == id) {
+            *slot = rma.clone();
+        }
+    }
+
+    match transaction {
+        None => Json(rma).into_response(),
+        Some(transaction_id) => {
+            Json(json!({ "rma": rma, "transaction_id": transaction_id })).into_response()
+        }
+    }
+}
+
+/// `POST /oms/returns/{id}/authorize`: staff approve a requested return. The order moves to
+/// `ReturnAuthorized`.
+///
+/// Errors: 401, 403; 404 unknown return or order; 409 a step the return or order does not allow.
+async fn authorize_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+) -> Response {
+    advance_return(&app, principal, path, ReturnStep::Authorize).await
+}
+
+/// `POST /oms/returns/{id}/receive`: staff record the returned units. Stock goes back to the
+/// sellable pool and the order moves to `ReturnReceived`.
+///
+/// Errors: 401, 403; 404 unknown return or order; 409 a step the return or order does not allow;
+/// 500 when stock cannot be restored.
+async fn receive_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+) -> Response {
+    advance_return(&app, principal, path, ReturnStep::Receive).await
+}
+
+/// `POST /oms/returns/{id}/refund`: staff refund a received return. The reversing GL transaction
+/// posts and the order moves to `Refunded`. The reply is `{"rma": ..., "transaction_id": ...}`.
+///
+/// Errors: 401, 403; 404 unknown return or order; 409 a step the return or order does not allow,
+/// or a closed period; 500 when the posting fails.
+async fn refund_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+) -> Response {
+    advance_return(&app, principal, path, ReturnStep::Refund).await
 }
 
 /// `POST /oms/backorders/fulfill` body: the backordered lines to fulfil now that stock has come in.
@@ -573,5 +740,111 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         assert_eq!(body["error"], "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn a_return_moves_through_authorise_receive_and_refund() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let subject = customer.as_str();
+        let owner = Some(principal(Some(&subject), &[]));
+        let (status, body) = send(
+            &app,
+            owner,
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(sku, 1)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let rma = body["id"].as_str().expect("rma id").to_string();
+        let staff = || Some(principal(Some("ops-1"), &["staff"]));
+
+        // A return cannot be received before it is authorised; the order does not move.
+        let (status, body) = send(
+            &app,
+            staff(),
+            "POST",
+            &format!("/returns/{rma}/receive"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let stored = app.orders.get(id).await.expect("read").expect("order");
+        assert_eq!(stored.status, OrderStatus::ReturnRequested);
+
+        for step in ["authorize", "receive"] {
+            let (status, body) = send(
+                &app,
+                staff(),
+                "POST",
+                &format!("/returns/{rma}/{step}"),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{step}: {body}");
+        }
+
+        let (status, body) = send(
+            &app,
+            staff(),
+            "POST",
+            &format!("/returns/{rma}/refund"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["rma"]["status"], "Refunded", "{body}");
+        assert!(!body["transaction_id"].is_null(), "{body}");
+        let stored = app.orders.get(id).await.expect("read").expect("order");
+        assert_eq!(stored.status, OrderStatus::Refunded);
+
+        // Refunding twice is refused, and an unknown return is 404.
+        let (status, body) = send(
+            &app,
+            staff(),
+            "POST",
+            &format!("/returns/{rma}/refund"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let unknown = Id::<Rma>::new().as_str().to_string();
+        let (status, body) = send(
+            &app,
+            staff(),
+            "POST",
+            &format!("/returns/{unknown}/authorize"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    #[tokio::test]
+    async fn return_steps_are_staff_only() {
+        let app = OmsApp::new(demo_tenant());
+        let id = Id::<Rma>::new().as_str().to_string();
+        let customer = Some(principal(Some("someone"), &[]));
+        let (status, body) = send(
+            &app,
+            customer,
+            "POST",
+            &format!("/returns/{id}/authorize"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, _) = send(
+            &app,
+            None,
+            "POST",
+            &format!("/returns/{id}/authorize"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

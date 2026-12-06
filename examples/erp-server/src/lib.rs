@@ -9,6 +9,7 @@
 //! - `POST /oms/checkout`           checkout of a basket of lines (any authenticated principal; customers check out)
 //! - `POST /oms/orders/{id}/transition`  staff move an order along its state machine (roles `staff` or `admin`)
 //! - `POST /oms/orders/{id}/returns`    request a return of shipped units (the customer or staff)
+//! - `POST /oms/returns/{id}/authorize|receive|refund`  staff move a return on: approve, restock, then refund and post to the ledger
 //! - `POST /oms/backorders/fulfill`    staff fulfil backordered lines once stock arrives
 //! - `GET|POST /tms/geofences`, `/tms/geofences/{id}`  fence CRUD (dispatcher or admin change; viewers read)
 //! - `POST /tms/drivers/{id}/duty`  record a duty interval (the driver or admin)

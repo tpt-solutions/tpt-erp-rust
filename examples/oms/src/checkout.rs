@@ -90,6 +90,9 @@ pub struct OmsApp {
     pub(crate) orders: Arc<InMemoryRepository<OrderRow>>,
     /// Return authorisations, in the order they were requested.
     pub(crate) returns: Arc<Mutex<Vec<RmaRow>>>,
+    /// Held across each return step, so two requests cannot restock or refund the same return
+    /// twice. The engine awaits while it works, so this must be an async lock.
+    pub(crate) return_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl OmsApp {
@@ -111,6 +114,7 @@ impl OmsApp {
             products: Arc::new(InMemoryRepository::new()),
             orders: Arc::new(InMemoryRepository::new()),
             returns: Arc::new(Mutex::new(Vec::new())),
+            return_gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
