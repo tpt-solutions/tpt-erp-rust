@@ -148,6 +148,7 @@ impl GlApp {
             .route("/trial-balance", get(trial_balance))
             .route("/reports/income-statement", get(income_statement))
             .route("/reports/balance-sheet", get(balance_sheet))
+            .route("/openapi.json", get(openapi_document))
             .with_state(self.clone())
     }
 }
@@ -516,6 +517,11 @@ async fn transition_period(
         ))
     })?;
     Ok(Json(json!({ "name": period, "status": status_name(next) })))
+}
+
+/// `GET /openapi.json`: the OpenAPI document for these routes (ask A8).
+async fn openapi_document() -> Json<Value> {
+    Json(crate::openapi::document())
 }
 
 /// `GET /trial-balance`: every account's totals. `balanced` is true when debits equal credits.
