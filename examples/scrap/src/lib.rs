@@ -290,6 +290,10 @@ pub(crate) async fn post_to_ledger(
     memo: &str,
     entries: Vec<LedgerEntry<Usd>>,
 ) -> Result<(), Response> {
+    if entries.is_empty() {
+        // A zero-value movement (no cost yet, for example) has nothing to post.
+        return Ok(());
+    }
     app.journal
         .post_transaction(entries, period, memo)
         .await

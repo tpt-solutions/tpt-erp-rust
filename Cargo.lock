@@ -147,6 +147,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aqua"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
+]
+
+[[package]]
 name = "ar"
 version = "0.1.0"
 dependencies = [
@@ -1082,6 +1100,7 @@ name = "erp-server"
 version = "0.1.0"
 dependencies = [
  "ap",
+ "aqua",
  "ar",
  "axum",
  "brew",

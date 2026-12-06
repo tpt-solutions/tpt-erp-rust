@@ -1504,3 +1504,40 @@ async fn scrap_yard_is_mounted_and_role_gated_under_scrap() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn aquaculture_is_mounted_and_role_gated_under_aqua() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let manager = token("acme", &["farm_manager"]);
+    let technician = token("acme", &["technician"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/aqua/units", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/aqua/units", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let unit = json!({ "name": "Pond 1", "kind": "pond", "volume_m3": "400" });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/aqua/units",
+        Some(&technician),
+        Some(unit.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "technicians do not set up units"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/aqua/units",
+        Some(&manager),
+        Some(unit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
