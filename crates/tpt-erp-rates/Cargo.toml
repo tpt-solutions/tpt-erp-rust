@@ -1,0 +1,26 @@
+[package]
+name = "tpt-erp-rates"
+readme = "README.md"
+keywords = ["erp", "pricing", "fees", "tax", "rates"]
+categories = ["finance", "data-structures"]
+
+description = "Customer-editable rate cards for TPT ERP: rules for fees, rates, discounts and tax as versioned data, evaluated purely with Decimal and Money."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tpt-erp-primitives = { workspace = true }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

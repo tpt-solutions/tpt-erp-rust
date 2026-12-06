@@ -4720,6 +4720,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpt-erp-rates"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tpt-erp-primitives",
+]
+
+[[package]]
 name = "tpt-erp-tenant"
 version = "0.1.0"
 dependencies = [

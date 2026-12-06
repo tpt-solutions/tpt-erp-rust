@@ -12,6 +12,7 @@ members = [
     "crates/tpt-erp-frontend",
     "crates/tpt-erp-cli",
     "crates/tpt-erp-cache",
+    "crates/tpt-erp-rates",
     "crates/tpt-erp-bus",
     "crates/tpt-erp-observability",
     "examples/quickstart",
@@ -79,6 +80,7 @@ tpt-erp-macros = { path = "crates/tpt-erp-macros", version = "0.1.0" }
 tpt-erp-ledger = { path = "crates/tpt-erp-ledger", version = "0.1.0" }
 tpt-erp-tenant = { path = "crates/tpt-erp-tenant", version = "0.1.0" }
 tpt-erp-entity = { path = "crates/tpt-erp-entity", version = "0.1.0" }
+tpt-erp-rates = { path = "crates/tpt-erp-rates", version = "0.1.0" }
 tpt-erp-wasm = { path = "crates/tpt-erp-wasm", version = "0.1.0" }
 tpt-erp-plugin-sdk = { path = "crates/tpt-erp-plugin-sdk", version = "0.1.0" }
 tpt-erp-mqtt = { path = "crates/tpt-erp-mqtt", version = "0.1.0" }
