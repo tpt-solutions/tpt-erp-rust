@@ -54,23 +54,28 @@ pub fn routes(app: RatesApp) -> Router {
 }
 
 /// Parse a request body as JSON. A malformed body is a 400 with a JSON error.
-fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, Response> {
-    serde_json::from_slice(bytes)
-        .map_err(|e| json_error(StatusCode::BAD_REQUEST, format!("malformed body: {e}")))
+fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, Box<Response>> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            format!("malformed body: {e}"),
+        ))
+    })
 }
 
 /// Parse a card id. A malformed id is simply unknown, so it is a 404.
-fn card_id(raw: &str) -> Result<Id<CardEntity>, Response> {
-    Id::<CardEntity>::parse(raw).map_err(|_| json_error(StatusCode::NOT_FOUND, "card not found"))
+fn card_id(raw: &str) -> Result<Id<CardEntity>, Box<Response>> {
+    Id::<CardEntity>::parse(raw)
+        .map_err(|_| Box::new(json_error(StatusCode::NOT_FOUND, "card not found")))
 }
 
 /// The position of a card in the store, or a 404.
-fn card_index(store: &Store, id: Id<CardEntity>) -> Result<usize, Response> {
+fn card_index(store: &Store, id: Id<CardEntity>) -> Result<usize, Box<Response>> {
     store
         .cards
         .iter()
         .position(|c| c.id == id)
-        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "card not found"))
+        .ok_or_else(|| Box::new(json_error(StatusCode::NOT_FOUND, "card not found")))
 }
 
 /// The rules of the latest published version numbered below `before`, or none.
@@ -137,12 +142,12 @@ async fn get_card(
     }
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let store = app.store.lock().await;
     match card_index(&store, id) {
         Ok(i) => Json(store.cards[i].clone()).into_response(),
-        Err(refusal) => refusal,
+        Err(refusal) => *refusal,
     }
 }
 
@@ -161,7 +166,7 @@ async fn create_card(
     };
     let input: CardBody = match body(&body_bytes) {
         Ok(b) => b,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let allow_negative = input.allow_negative_total;
     let card = match RateCard::new(
@@ -203,11 +208,11 @@ async fn rename_card(
     };
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let input: RenameBody = match body(&body_bytes) {
         Ok(b) => b,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     if input.name.trim().is_empty() {
         return json_error(StatusCode::UNPROCESSABLE_ENTITY, "name must not be empty");
@@ -216,7 +221,7 @@ async fn rename_card(
     let store = &mut *guard;
     let i = match card_index(store, id) {
         Ok(i) => i,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     store.cards[i].name = input.name.trim().to_string();
     audit(store, id, &who, "renamed", None, None);
@@ -235,12 +240,12 @@ async fn list_versions(
     }
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let store = app.store.lock().await;
     match card_index(&store, id) {
         Ok(i) => Json(store.cards[i].versions.clone()).into_response(),
-        Err(refusal) => refusal,
+        Err(refusal) => *refusal,
     }
 }
 
@@ -267,17 +272,17 @@ async fn draft_version(
     };
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let input: DraftBody = match body(&body_bytes) {
         Ok(b) => b,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let mut guard = app.store.lock().await;
     let store = &mut *guard;
     let i = match card_index(store, id) {
         Ok(i) => i,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let card = &mut store.cards[i];
     let diff = diff_rules(&prior_rules(card, u32::MAX), &input.rules);
@@ -305,13 +310,13 @@ async fn publish_version(
     };
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let mut guard = app.store.lock().await;
     let store = &mut *guard;
     let i = match card_index(store, id) {
         Ok(i) => i,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let card = &mut store.cards[i];
     if card.tax && !holds(&principal, TAX_ROLES) {
@@ -343,11 +348,11 @@ async fn audit_trail(
     }
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let store = app.store.lock().await;
     if let Err(refusal) = card_index(&store, id) {
-        return refusal;
+        return *refusal;
     }
     let events: Vec<&AuditEvent> = store.audit.iter().filter(|e| e.card == id).collect();
     Json(events).into_response()
@@ -371,12 +376,12 @@ async fn impact(
     }
     let id = match card_id(&id) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let store = app.store.lock().await;
     let i = match card_index(&store, id) {
         Ok(i) => i,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let Some(version) = store.cards[i].version(query.version) else {
         return json_error(StatusCode::NOT_FOUND, "version not found");
@@ -420,17 +425,17 @@ async fn evaluate_card(
     }
     let input: EvaluateBody = match body(&body_bytes) {
         Ok(b) => b,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let id = match card_id(&input.card) {
         Ok(id) => id,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let mut guard = app.store.lock().await;
     let store = &mut *guard;
     let i = match card_index(store, id) {
         Ok(i) => i,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let card = &store.cards[i];
     let evaluation = match input.version {
