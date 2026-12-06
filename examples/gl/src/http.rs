@@ -51,6 +51,72 @@ const MAX_PAGE: usize = 1000;
 #[derive(Clone)]
 pub struct GlApp {
     engine: Arc<JournalEngine<Usd>>,
+    idempotency: Arc<JournalIdempotency>,
+}
+
+/// Replies to `Idempotency-Key` on `POST /journal`, in memory. The app is one tenant, so a key is
+/// scoped to that tenant. A key is bound to the request it first carried: the same key with the same
+/// request replays the first reply; with a different request it is refused (409).
+#[derive(Default)]
+pub struct JournalIdempotency {
+    slots: std::sync::Mutex<HashMap<String, JournalSlot>>,
+}
+
+enum JournalSlot {
+    /// A request with this key is running; its fingerprint.
+    InFlight(String),
+    /// A successful reply, with the request it answered.
+    Done {
+        fingerprint: String,
+        status: StatusCode,
+        value: Value,
+    },
+}
+
+const JOURNAL_IN_FLIGHT: &str = "a request with this Idempotency-Key is still in progress";
+const JOURNAL_OTHER_BODY: &str = "this Idempotency-Key was already used with a different request";
+
+impl JournalIdempotency {
+    fn begin(
+        &self,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<(StatusCode, Value)>, &'static str> {
+        let mut slots = self.slots.lock().expect("idempotency lock");
+        match slots.get(key) {
+            None => {
+                slots.insert(
+                    key.to_string(),
+                    JournalSlot::InFlight(fingerprint.to_string()),
+                );
+                Ok(None)
+            }
+            Some(JournalSlot::InFlight(held)) if held == fingerprint => Err(JOURNAL_IN_FLIGHT),
+            Some(JournalSlot::InFlight(_)) => Err(JOURNAL_OTHER_BODY),
+            Some(JournalSlot::Done {
+                fingerprint: held,
+                status,
+                value,
+            }) if held == fingerprint => Ok(Some((*status, value.clone()))),
+            Some(JournalSlot::Done { .. }) => Err(JOURNAL_OTHER_BODY),
+        }
+    }
+
+    fn finish(&self, key: &str, fingerprint: &str, status: StatusCode, value: &Value) {
+        let mut slots = self.slots.lock().expect("idempotency lock");
+        slots.insert(
+            key.to_string(),
+            JournalSlot::Done {
+                fingerprint: fingerprint.to_string(),
+                status,
+                value: value.clone(),
+            },
+        );
+    }
+
+    fn abandon(&self, key: &str) {
+        self.slots.lock().expect("idempotency lock").remove(key);
+    }
 }
 
 impl GlApp {
@@ -62,7 +128,10 @@ impl GlApp {
     /// Serve an existing engine, so the caller can keep a handle to it (for example to close a
     /// period in a test).
     pub fn with_engine(engine: Arc<JournalEngine<Usd>>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            idempotency: Arc::new(JournalIdempotency::default()),
+        }
     }
 
     /// The router, to be nested under `/gl`.
@@ -208,12 +277,50 @@ pub struct PostRequest {
     pub entries: Vec<EntryRequest>,
 }
 
+/// `POST /journal`. A caller may send `Idempotency-Key`: a retry with the same key and request gets the
+/// first reply and posts nothing again.
 async fn post_journal(
     State(app): State<GlApp>,
     principal: Option<axum::extract::Extension<Principal>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<PostRequest>,
-) -> Result<(StatusCode, Json<Value>), GlError> {
-    require_role(principal, POSTING_ROLES)?;
+) -> Response {
+    if let Err(refusal) = require_role(principal, POSTING_ROLES) {
+        return refusal.into_response();
+    }
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    let Some(key) = key else {
+        return match post_entries(&app, &request).await {
+            Ok((status, value)) => (status, Json(value)).into_response(),
+            Err(error) => error.into_response(),
+        };
+    };
+    let fingerprint = format!("{request:?}");
+    match app.idempotency.begin(&key, &fingerprint) {
+        Ok(Some((status, value))) => return (status, Json(value)).into_response(),
+        Err(message) => {
+            return (StatusCode::CONFLICT, Json(json!({ "error": message }))).into_response();
+        }
+        Ok(None) => {}
+    }
+    match post_entries(&app, &request).await {
+        Ok((status, value)) => {
+            app.idempotency.finish(&key, &fingerprint, status, &value);
+            (status, Json(value)).into_response()
+        }
+        Err(error) => {
+            app.idempotency.abandon(&key);
+            error.into_response()
+        }
+    }
+}
+
+async fn post_entries(app: &GlApp, request: &PostRequest) -> Result<(StatusCode, Value), GlError> {
     if request.period.trim().is_empty() {
         return Err(GlError::BadRequest("period is required".into()));
     }
@@ -240,7 +347,7 @@ async fn post_journal(
         .await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "transaction_id": id.to_string() })),
+        json!({ "transaction_id": id.to_string() }),
     ))
 }
 

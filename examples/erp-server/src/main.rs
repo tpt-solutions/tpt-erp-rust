@@ -58,10 +58,15 @@ async fn main() {
 
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
     println!("erp-server listening on {addr}");
-    axum::serve(
-        listener,
+    // Browser clients are same-origin unless TPT_CORS_ORIGINS lists their origins (comma-separated).
+    let origins =
+        erp_server::cors::origins_from_env(&std::env::var("TPT_CORS_ORIGINS").unwrap_or_default());
+    if !origins.is_empty() {
+        println!("CORS enabled for {} origin(s)", origins.len());
+    }
+    let router = erp_server::cors::with_cors(
         erp_server::app_with_auth_source(secret.into_bytes(), bus, keys),
-    )
-    .await
-    .expect("server error");
+        origins,
+    );
+    axum::serve(listener, router).await.expect("server error");
 }
