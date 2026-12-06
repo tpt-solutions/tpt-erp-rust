@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Auth configuration discovery (framework ask A5): `GET /auth/config` is unauthenticated and reports `mode` (`oidc` or `token`), the issuer, and the sign-in and token endpoints from the provider's discovery document. Discovery runs once at startup for both the key set and the endpoints. Endpoints must pass the HTTPS rule; a bad one fails startup. The client id is not published and stays client configuration.
 - CORS for browser clients (framework ask A1): set `TPT_CORS_ORIGINS` to a comma-separated list of origins. Off by default, so the server stays same-origin unless configured. Preflight is answered before auth; no credentials are allowed.
 - Idempotency-Key on `POST /gl/journal` (framework ask A4): a retry with the same key and request replays the first reply and posts nothing again; the same key with a different request is refused with 409; a failed attempt releases the key. Scoped to the tenant's ledger, in memory.
 - Tax table as a rate card, `examples/gl/src/tax_cards.rs` (framework ask A34, slice 3): `tax_card_from_table` migrates a `TaxRateTable` to a tax-flagged card with one version per rate change date, and `compute_tax_with_card` computes the same per-jurisdiction result through the card. A parity test checks the two agree on every date, including dates with no rate. `compute_tax` is unchanged; callers can move to the card path. Card effective dates are calendar dates (UTC), so a rate effective mid-day is in force for the whole day.

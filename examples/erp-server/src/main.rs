@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tpt_erp_bus::EventBus;
 use tpt_erp_bus::memory::InMemoryBus;
-use tpt_erp_tenant::outbound::JwksSource;
+use tpt_erp_tenant::outbound::{JwksSource, discover_provider};
 
 #[tokio::main]
 async fn main() {
@@ -36,16 +36,18 @@ async fn main() {
 
     // Optional OIDC: discover the provider's JWKS and verify RS256/ES256 tokens against it. Discovery
     // runs once, here, and fails closed: a server configured for OIDC does not start without keys.
-    let keys = match std::env::var("TPT_OIDC_ISSUER") {
+    // Discovery runs once: its metadata serves the key set and `GET /auth/config` (ask A5).
+    let (keys, provider) = match std::env::var("TPT_OIDC_ISSUER") {
         Ok(issuer) if !issuer.is_empty() => {
             let refresh = std::env::var("TPT_OIDC_REFRESH_SECS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(300);
-            match JwksSource::from_issuer(&issuer, Duration::from_secs(refresh)).await {
-                Ok(source) => {
+            match discover_provider(&issuer).await {
+                Ok(provider) => {
                     println!("OIDC enabled: issuer {issuer}, keys refresh every {refresh}s");
-                    Some(source)
+                    let source = JwksSource::from_metadata(&provider, Duration::from_secs(refresh));
+                    (Some(source), Some(provider))
                 }
                 Err(error) => {
                     eprintln!("refusing to start: OIDC discovery for {issuer} failed: {error}");
@@ -53,7 +55,7 @@ async fn main() {
                 }
             }
         }
-        _ => None,
+        _ => (None, None),
     };
 
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
@@ -65,7 +67,10 @@ async fn main() {
         println!("CORS enabled for {} origin(s)", origins.len());
     }
     let router = erp_server::cors::with_cors(
-        erp_server::app_with_auth_source(secret.into_bytes(), bus, keys),
+        erp_server::auth_config::with_auth_config(
+            erp_server::app_with_auth_source(secret.into_bytes(), bus, keys),
+            provider,
+        ),
         origins,
     );
     axum::serve(listener, router).await.expect("server error");

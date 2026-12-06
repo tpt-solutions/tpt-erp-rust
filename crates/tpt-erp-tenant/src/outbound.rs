@@ -92,13 +92,27 @@ pub async fn fetch_jwks(url: &str) -> Result<JwkSet, OutboundError> {
     JwkSet::from_json(&body).map_err(|e| OutboundError::Jwks(e.to_string()))
 }
 
-/// Find the JWKS URL for `issuer` through its OpenID Connect discovery document
-/// (`<issuer>/.well-known/openid-configuration`).
+/// What an issuer's discovery document says a client needs (ask A5). The endpoints are optional: a
+/// provider may omit them, and a client then needs them from configuration. A present endpoint must
+/// pass the same HTTPS rule as any outbound URL, so a bad one fails discovery rather than being dropped.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProviderMetadata {
+    /// The issuer, exactly as the document names it.
+    pub issuer: String,
+    /// Where the provider's signing keys are published.
+    pub jwks_uri: String,
+    /// Where a browser sends the user to sign in (authorization code flow), if published.
+    pub authorization_endpoint: Option<String>,
+    /// Where a client exchanges a code for tokens, if published.
+    pub token_endpoint: Option<String>,
+}
+
+/// Read `issuer`'s OpenID Connect discovery document (`<issuer>/.well-known/openid-configuration`).
 ///
 /// The document must name the same `issuer` it was asked for. That exact match is what OIDC requires, and
-/// it stops a document served from one place from pointing keys at another provider. The `jwks_uri` it
-/// returns goes through the same HTTPS rule as any other outbound URL.
-pub async fn discover_jwks_uri(issuer: &str) -> Result<String, OutboundError> {
+/// it stops a document served from one place from pointing keys at another provider. Every URL it returns
+/// goes through the HTTPS rule.
+pub async fn discover_provider(issuer: &str) -> Result<ProviderMetadata, OutboundError> {
     let base = issuer.trim_end_matches('/');
     let url = check_url(&format!("{base}/.well-known/openid-configuration"))?;
     let response = client()?
@@ -126,7 +140,26 @@ pub async fn discover_jwks_uri(issuer: &str) -> Result<String, OutboundError> {
         .as_str()
         .ok_or_else(|| OutboundError::Discovery("missing `jwks_uri`".into()))?;
     check_url(jwks_uri)?;
-    Ok(jwks_uri.to_string())
+    let endpoint = |name: &str| -> Result<Option<String>, OutboundError> {
+        match document[name].as_str() {
+            None => Ok(None),
+            Some(url) => {
+                check_url(url)?;
+                Ok(Some(url.to_string()))
+            }
+        }
+    };
+    Ok(ProviderMetadata {
+        issuer: claimed.to_string(),
+        jwks_uri: jwks_uri.to_string(),
+        authorization_endpoint: endpoint("authorization_endpoint")?,
+        token_endpoint: endpoint("token_endpoint")?,
+    })
+}
+
+/// Find the JWKS URL for `issuer` through its discovery document. See [`discover_provider`].
+pub async fn discover_jwks_uri(issuer: &str) -> Result<String, OutboundError> {
+    discover_provider(issuer).await.map(|m| m.jwks_uri)
 }
 
 /// Verify a bearer token using the keys that `source` currently holds. `config` supplies the
@@ -171,6 +204,12 @@ impl JwksSource {
     pub async fn from_issuer(issuer: &str, refresh_after: Duration) -> Result<Self, OutboundError> {
         let url = discover_jwks_uri(issuer).await?;
         Ok(Self::new(url, refresh_after))
+    }
+
+    /// A source for the JWKS URL already found in `metadata`, so discovery runs once for both keys and
+    /// endpoints.
+    pub fn from_metadata(metadata: &ProviderMetadata, refresh_after: Duration) -> Self {
+        Self::new(metadata.jwks_uri.clone(), refresh_after)
     }
 
     /// The current key set, refreshed if it is stale.
@@ -704,6 +743,56 @@ mod tests {
         assert_eq!(found, jwks_uri);
         let keys = fetch_jwks(&found).await.unwrap();
         assert!(keys == JwkSet::from_json(RS256_JWKS).unwrap());
+    }
+
+    #[tokio::test]
+    async fn provider_discovery_reads_the_sign_in_endpoints() {
+        let (listener, base) = bind_with_base();
+        let discovery = serde_json::json!({
+            "issuer": base,
+            "jwks_uri": format!("{base}/jwks.json"),
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+        })
+        .to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        let provider = discover_provider(&base).await.unwrap();
+        assert_eq!(provider.issuer, base);
+        assert_eq!(
+            provider.authorization_endpoint.as_deref(),
+            Some(format!("{base}/authorize").as_str())
+        );
+        assert_eq!(
+            provider.token_endpoint.as_deref(),
+            Some(format!("{base}/token").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_discovery_treats_endpoints_as_optional() {
+        let (listener, base) = bind_with_base();
+        let discovery =
+            serde_json::json!({ "issuer": base, "jwks_uri": format!("{base}/jwks.json") })
+                .to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        let provider = discover_provider(&base).await.unwrap();
+        assert!(provider.authorization_endpoint.is_none() && provider.token_endpoint.is_none());
+    }
+
+    #[tokio::test]
+    async fn provider_discovery_refuses_an_insecure_endpoint() {
+        let (listener, base) = bind_with_base();
+        let discovery = serde_json::json!({
+            "issuer": base,
+            "jwks_uri": format!("{base}/jwks.json"),
+            "authorization_endpoint": "http://login.example.com/authorize",
+        })
+        .to_string();
+        let _rx = serve_sequence(listener, vec![http_200(&discovery)]);
+        assert!(
+            discover_provider(&base).await.is_err(),
+            "a present endpoint must pass the HTTPS rule"
+        );
     }
 
     #[tokio::test]

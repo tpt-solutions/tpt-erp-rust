@@ -95,6 +95,7 @@
 //! answers `503` until a dispatch plugin is loaded into the tenant's TMS instance; this server
 //! does not load one yet.
 
+pub mod auth_config;
 pub mod cors;
 
 use std::collections::HashMap;
