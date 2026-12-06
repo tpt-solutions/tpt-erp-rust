@@ -35,6 +35,7 @@ rent = { workspace = true }
 brew = { workspace = true }
 scrap = { workspace = true }
 aqua = { workspace = true }
+marina = { workspace = true }
 mes = { workspace = true }
 bus-visualizer = { path = "../bus-visualizer" }
 tpt-erp-bus = { workspace = true }

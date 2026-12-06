@@ -46,6 +46,7 @@ members = [
     "examples/brew",
     "examples/scrap",
     "examples/aqua",
+    "examples/marina",
     "examples/flow",
     "examples/bus-visualizer",
 ]
@@ -105,6 +106,7 @@ rent = { path = "examples/rent", version = "0.1.0" }
 brew = { path = "examples/brew", version = "0.1.0" }
 scrap = { path = "examples/scrap", version = "0.1.0" }
 aqua = { path = "examples/aqua", version = "0.1.0" }
+marina = { path = "examples/marina", version = "0.1.0" }
 mes = { path = "examples/mes", version = "0.1.0" }
 erp-server = { path = "examples/erp-server", version = "0.1.0" }
 flow = { path = "examples/flow", version = "0.1.0" }

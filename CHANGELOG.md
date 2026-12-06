@@ -12,6 +12,7 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- Marina and boatyard vertical, `examples/marina` (framework ask A28): berths and vessels with fit checks, seasonal, monthly and transient bookings with overlap refusals and quotes, meters with non-decreasing readings, once-per-period billing runs posting to receivables and revenue, haul-outs with storage slots, work orders, and tariffs; mounted under `/marina`.
 - Aquaculture and hatchery vertical, `examples/aqua` (framework ask A27): units, stocking batches with a lifecycle, feed, bounded mortality, samples, readings with alarm rules and events, count-conserving splits, harvest into lots carrying cost, performance ratios and lot trace; mounted under `/aqua`. Adds a biological-assets account (1600) to the demo chart of accounts.
 - Scrap and recycling yard vertical, `examples/scrap` (framework ask A26): sellers with identification required before payout, materials and a price list, weighbridge tickets with gross and tare, graded lines with deductions, closing into stock and payable, payouts with a large-cash flag, loads at average cost; the scale feed answers 503 until wired; mounted under `/scrap`.
 - Craft beverage production vertical, `examples/brew` (framework ask A25): recipes, vessels, batches with a lifecycle, fills and transfers with capacity and single-batch rules, range-checked readings, packaging into lots with lot codes, lot trace, and dumping; duty answers 501 until its plugin is wired; mounted under `/brew`.

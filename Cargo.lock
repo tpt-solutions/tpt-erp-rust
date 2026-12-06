@@ -1112,6 +1112,7 @@ dependencies = [
  "fsm",
  "gl",
  "inv",
+ "marina",
  "mes",
  "oms",
  "pos",
@@ -2249,6 +2250,24 @@ dependencies = [
  "proc-macro-utils",
  "proc-macro2",
  "quote",
+]
+
+[[package]]
+name = "marina"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "gl",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tpt-erp-entity",
+ "tpt-erp-ledger",
+ "tpt-erp-primitives",
+ "tpt-erp-tenant",
 ]
 
 [[package]]

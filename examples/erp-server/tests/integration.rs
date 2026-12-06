@@ -1541,3 +1541,61 @@ async fn aquaculture_is_mounted_and_role_gated_under_aqua() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn marina_is_mounted_and_role_gated_under_marina() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let dockmaster = token("acme", &["dockmaster"]);
+    let office = token("acme", &["office"]);
+    let viewer = token("acme", &["viewer"]);
+
+    let (status, _) = send(&server, Method::GET, "/marina/berths", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&server, Method::GET, "/marina/berths", Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let berth =
+        json!({ "name": "A1", "dock": "North", "length": "12", "max_beam": "4", "max_draft": "2" });
+    let (status, _) = send(
+        &server,
+        Method::POST,
+        "/marina/berths",
+        Some(&viewer),
+        Some(berth.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "viewers do not register berths"
+    );
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/marina/berths",
+        Some(&dockmaster),
+        Some(berth),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Only the office runs billing.
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/marina/billing-runs",
+        Some(&dockmaster),
+        Some(json!({ "period": "2026-05" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(
+        &server,
+        Method::POST,
+        "/marina/billing-runs",
+        Some(&office),
+        Some(json!({ "period": "2026-05" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
