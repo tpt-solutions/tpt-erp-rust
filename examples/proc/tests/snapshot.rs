@@ -77,5 +77,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = ProcApp::restore(proc::demo_tenant(), &path).expect("restore").router();
     let (status, suppliers) = send(&router, Method::GET, "/suppliers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(suppliers.as_array().map_or(true, |s| s.is_empty()), "{suppliers}");
+    assert!(suppliers.as_array().is_none_or(|s| s.is_empty()), "{suppliers}");
 }

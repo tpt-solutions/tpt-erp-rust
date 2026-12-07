@@ -52,7 +52,7 @@ impl MesApp {
                 parts: self.parts.export(),
                 boms: self.boms.export(),
                 work_orders: self.work_orders.export(),
-                store: &*store,
+                store: &store,
             })?
         };
         let temporary = path.with_extension("tmp");

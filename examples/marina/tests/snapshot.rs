@@ -81,5 +81,5 @@ async fn a_missing_snapshot_is_an_empty_marina() {
     let router = MarinaApp::restore(marina::demo_tenant(), &path).expect("restore").router();
     let (status, berths) = send(&router, Method::GET, "/berths", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(berths.as_array().map_or(true, |b| b.is_empty()), "{berths}");
+    assert!(berths.as_array().is_none_or(|b| b.is_empty()), "{berths}");
 }

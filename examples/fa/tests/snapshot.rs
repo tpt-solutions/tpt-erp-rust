@@ -76,5 +76,5 @@ async fn a_missing_snapshot_is_an_empty_register() {
     let router = FaApp::restore(fa::demo_tenant(), &path).expect("restore").router();
     let (status, categories) = send(&router, Method::GET, "/categories", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(categories.as_array().map_or(true, |c| c.is_empty()), "{categories}");
+    assert!(categories.as_array().is_none_or(|c| c.is_empty()), "{categories}");
 }

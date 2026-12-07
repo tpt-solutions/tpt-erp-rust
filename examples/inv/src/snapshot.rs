@@ -53,7 +53,7 @@ impl InvApp {
             serde_json::to_vec_pretty(&SnapshotRef {
                 items: self.items.export(),
                 locations: self.locations.export(),
-                ledger: &*ledger,
+                ledger: &ledger,
                 counts: &counts,
             })?
         };

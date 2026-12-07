@@ -144,5 +144,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = ApApp::restore(ap::demo_tenant(), &path).expect("restore").router();
     let (status, vendors) = send(&router, Method::GET, "/vendors", who("v", &["viewer"]), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(vendors.as_array().map_or(true, |v| v.is_empty()), "{vendors}");
+    assert!(vendors.as_array().is_none_or(|v| v.is_empty()), "{vendors}");
 }

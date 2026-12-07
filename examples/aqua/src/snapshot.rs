@@ -50,7 +50,7 @@ impl AquaApp {
         let bytes = {
             let store = self.store.lock().await;
             serde_json::to_vec_pretty(&AquaSnapshotRef {
-                store: &*store,
+                store: &store,
                 journal: self.journal.snapshot(),
                 coa: &self.coa,
             })?

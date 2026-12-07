@@ -82,5 +82,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = FsmApp::restore(fsm::demo_tenant(), &path).expect("restore").router();
     let (status, customers) = send(&router, Method::GET, "/customers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(customers.as_array().map_or(true, |c| c.is_empty()), "{customers}");
+    assert!(customers.as_array().is_none_or(|c| c.is_empty()), "{customers}");
 }

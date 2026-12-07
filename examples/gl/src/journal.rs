@@ -624,7 +624,7 @@ where
                 .period_status
                 .lock()
                 .iter()
-                .map(|(period, status)| (period.clone(), status.clone()))
+                .map(|(period, status)| (period.clone(), *status))
                 .collect(),
         }
     }

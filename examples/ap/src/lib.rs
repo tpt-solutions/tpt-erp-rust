@@ -148,7 +148,7 @@ impl ApApp {
             let store = self.store.lock().await;
             serde_json::to_vec_pretty(&ApSnapshotRef {
                 vendors: self.vendors.export(),
-                store: &*store,
+                store: &store,
                 journal: self.journal.snapshot(),
                 coa: &self.coa,
             })?

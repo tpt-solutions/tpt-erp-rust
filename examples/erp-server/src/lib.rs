@@ -279,6 +279,8 @@ pub struct TenantRouters {
     by_tenant: Mutex<HashMap<TenantId, Tenant>>,
     bus: Arc<dyn EventBus>,
     data_dir: Option<PathBuf>,
+    /// The `dispatch` Wasm component given to each tenant's TMS app (`TPT_TMS_DISPATCH_WASM`).
+    dispatch_wasm: Option<Arc<[u8]>>,
 }
 
 /// One tenant's router, and its snapshot handles when persistence is on.
@@ -294,6 +296,7 @@ impl TenantRouters {
             by_tenant: Mutex::new(HashMap::new()),
             bus,
             data_dir: None,
+            dispatch_wasm: None,
         }
     }
 
@@ -301,6 +304,13 @@ impl TenantRouters {
     /// when first seen, and [`TenantRouters::save_all`] writes them back.
     pub fn with_data_dir(mut self, dir: PathBuf) -> Self {
         self.data_dir = Some(dir);
+        self
+    }
+
+    /// Load the `dispatch` Wasm component into every tenant's TMS app. Without it, stop scoring
+    /// answers 503. The bytes are checked by the caller at startup, so a tenant does not fail later.
+    pub fn with_dispatch_wasm(mut self, wasm: Vec<u8>) -> Self {
+        self.dispatch_wasm = Some(Arc::from(wasm));
         self
     }
 
@@ -312,7 +322,11 @@ impl TenantRouters {
         if let Some(entry) = map.get(&tenant) {
             return Ok(entry.router.clone());
         }
-        let tms = TmsApp::new(tenant).with_bus(self.bus.clone());
+        let mut tms = TmsApp::new(tenant);
+        if let Some(wasm) = &self.dispatch_wasm {
+            tms = tms.with_dispatch(wasm).map_err(|error| PersistenceError::new("tms", error))?;
+        }
+        let tms = tms.with_bus(self.bus.clone());
         if let Err(error) = tms.start_position_feed().await {
             eprintln!(
                 "tms position feed for tenant {} did not start: {error}",
@@ -337,12 +351,13 @@ impl TenantRouters {
         let map = self.by_tenant.lock().await;
         let mut first: Result<(), PersistenceError> = Ok(());
         for entry in map.values() {
-            if let Some(snapshots) = &entry.snapshots {
-                if let Err(error) = snapshots.save().await {
-                    eprintln!("saving tenant snapshots failed: {error}");
-                    if first.is_ok() {
-                        first = Err(error);
-                    }
+            let Some(snapshots) = &entry.snapshots else {
+                continue;
+            };
+            if let Err(error) = snapshots.save().await {
+                eprintln!("saving tenant snapshots failed: {error}");
+                if first.is_ok() {
+                    first = Err(error);
                 }
             }
         }
@@ -430,6 +445,16 @@ pub fn app_with_persistence(
     if let Some(dir) = data_dir {
         routers = routers.with_data_dir(dir);
     }
+    app_with_routers(secret, keys, routers)
+}
+
+/// Build the server around a configured tenant registry (for example one with a dispatch plugin).
+pub fn app_with_routers(
+    secret: impl Into<Vec<u8>>,
+    keys: Option<JwksSource>,
+    routers: TenantRouters,
+) -> (Router, Arc<TenantRouters>) {
+    let bus = routers.bus.clone();
     let tenants = Arc::new(routers);
     let config = JwtConfig::new(secret);
     let admin_events = bus_visualizer::router(bus).layer(from_fn(require_admin));

@@ -45,6 +45,16 @@ impl fmt::Display for PersistenceError {
 
 impl std::error::Error for PersistenceError {}
 
+impl PersistenceError {
+    /// A failure from `vertical`, with its message.
+    pub(crate) fn new(vertical: &'static str, error: impl fmt::Display) -> Self {
+        Self {
+            vertical,
+            message: error.to_string(),
+        }
+    }
+}
+
 /// Restore one vertical from `path`, or build it fresh when persistence is off (`path` is `None`).
 pub(crate) fn restore_or_fresh<T, E: fmt::Display>(
     vertical: &'static str,

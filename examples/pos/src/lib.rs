@@ -145,6 +145,23 @@ pub enum PosError {
     PromotionUnavailable,
 }
 
+/// Credits applied to one sale as `StoreCredit`, never diluted by a cash tender.
+struct Credits {
+    /// Earned loyalty balance redeemed against the sale.
+    loyalty_redeem: Money<Usd>,
+    /// A return value applied toward an exchange purchase.
+    exchange_credit: Money<Usd>,
+}
+
+impl Credits {
+    fn none() -> Self {
+        Self {
+            loyalty_redeem: Money::zero(),
+            exchange_credit: Money::zero(),
+        }
+    }
+}
+
 /// The reference POS application bundle.
 #[derive(Clone)]
 pub struct PosApp {
@@ -245,8 +262,7 @@ impl PosApp {
                 lines,
                 tenders,
                 None,
-                Money::zero(),
-                Money::zero(),
+                Credits::none(),
                 cashier,
                 promotion,
             )
@@ -318,8 +334,10 @@ impl PosApp {
             lines,
             tenders,
             Some(customer),
-            redeem,
-            Money::zero(),
+            Credits {
+                loyalty_redeem: redeem,
+                exchange_credit: Money::zero(),
+            },
             None,
             None,
         )
@@ -341,11 +359,14 @@ impl PosApp {
         lines: Vec<SaleLine>,
         tenders: Vec<SaleTender>,
         customer: Option<Id<PosCustomer>>,
-        loyalty_redeem: Money<Usd>,
-        exchange_credit: Money<Usd>,
+        credits: Credits,
         cashier: Option<String>,
         promotion: Option<Id<CardEntity>>,
     ) -> Result<RingOutcome, PosError> {
+        let Credits {
+            loyalty_redeem,
+            exchange_credit,
+        } = credits;
         let mut txn = Transaction::new();
         for l in &lines {
             txn.add_line(LineItem {
@@ -611,8 +632,10 @@ impl PosApp {
                 new_lines,
                 new_tenders,
                 customer,
-                Money::zero(),
-                refund.refund_amount,
+                Credits {
+                    loyalty_redeem: Money::zero(),
+                    exchange_credit: refund.refund_amount,
+                },
                 None,
                 None,
             )

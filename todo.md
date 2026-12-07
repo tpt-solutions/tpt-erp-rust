@@ -662,8 +662,17 @@
 - [~] Unified `examples/erp-server` mounting all six verticals with tenant+JWT, seed data,
       and one integration test (single-command "real ERP" demo). Done 2026-12-03 for three of six:
       OMS, POS and TMS mount behind one JWT API with per-tenant instances, seeded catalog, and an
-      integration test (`examples/erp-server/tests/integration.rs`). GL is DONE: `gl::http` (`/gl/accounts`, `/gl/accounts/{id}/balance`, `POST /gl/journal`, roles gated, per tenant; tests `examples/gl/tests/http.rs` and the erp-server isolation test). Still open: WMS and MES have
-      no HTTP layer; the TMS dispatch plugin is not loaded; state is in memory.
+      integration test (`examples/erp-server/tests/integration.rs`). GL is DONE: `gl::http` (`/gl/accounts`, `/gl/accounts/{id}/balance`, `POST /gl/journal`, roles gated, per tenant; tests `examples/gl/tests/http.rs` and the erp-server isolation test).
+      WMS and MES HTTP layers are mounted (`/wms`, `/mes`). The TMS dispatch plugin is loaded per tenant
+      from `TPT_TMS_DISPATCH_WASM`, checked at startup (tests `examples/erp-server/tests/tms_dispatch.rs`).
+      Fixed on the way: stop scoring panicked inside the async handler (`blocking_lock` in the host
+      `stock_level`); the demand map is now a `std::sync::Mutex`.
+      Still open: state is persisted only via `TPT_DATA_DIR` snapshots for the snapshot-capable verticals,
+      and WMS is not in that list. WMS state is event-sourced (`InMemoryEventStore` per shard, plus the serial
+      and pallet registries, count tasks and ingest stats); a snapshot must rebuild on-hand and lot ledgers
+      from the saved events exactly, which needs its own design and round-trip tests. No route or caller feeds
+      stop demand (`TmsApp::set_stop_demand` is unused), so the server's dispatch scores run against an empty
+      demand map.
 - [x] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
       both commands generate projects that compile against the framework (`--framework-path` for a local checkout);
       the vertical project's end-to-end test passes. Excluded: the cargo-generate template (that is publishing).

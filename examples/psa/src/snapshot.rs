@@ -38,7 +38,7 @@ impl PsaApp {
     pub fn save_snapshot(&self, path: &Path) -> Result<(), SnapshotError> {
         let bytes = {
             let store = self.store.lock();
-            serde_json::to_vec_pretty(&SnapshotRef { store: &*store })?
+            serde_json::to_vec_pretty(&SnapshotRef { store: &store })?
         };
         let temporary = path.with_extension("tmp");
         std::fs::write(&temporary, &bytes)?;

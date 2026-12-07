@@ -121,7 +121,7 @@ impl RatesApp {
         let host = NoHost {
             tenant: self.tenant.as_str().to_string(),
         };
-        let handle = runtime.load(name, self.tenant.clone(), wasm, Box::new(host))?;
+        let handle = runtime.load(name, self.tenant, wasm, Box::new(host))?;
         self.plugins
             .insert(name.to_string(), Arc::new(std::sync::Mutex::new(handle)));
         Ok(self)

@@ -99,5 +99,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = PropertyApp::restore(property::demo_tenant(), &path).expect("restore").router();
     let (status, properties) = send(&router, Method::GET, "/properties", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(properties.as_array().map_or(true, |p| p.is_empty()), "{properties}");
+    assert!(properties.as_array().is_none_or(|p| p.is_empty()), "{properties}");
 }

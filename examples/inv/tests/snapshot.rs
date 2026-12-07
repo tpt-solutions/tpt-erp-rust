@@ -107,5 +107,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = InvApp::restore(inv::demo_tenant(), &path).expect("restore").router();
     let (status, items) = send(&router, Method::GET, "/items", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(items.as_array().map_or(true, |i| i.is_empty()), "{items}");
+    assert!(items.as_array().is_none_or(|i| i.is_empty()), "{items}");
 }

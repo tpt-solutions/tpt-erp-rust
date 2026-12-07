@@ -75,5 +75,5 @@ async fn a_missing_snapshot_is_an_empty_yard() {
     let router = ScrapApp::restore(scrap::demo_tenant(), &path).expect("restore").router();
     let (status, sellers) = send(&router, Method::GET, "/sellers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(sellers.as_array().map_or(true, |s| s.is_empty()), "{sellers}");
+    assert!(sellers.as_array().is_none_or(|s| s.is_empty()), "{sellers}");
 }

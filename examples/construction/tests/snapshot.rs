@@ -83,5 +83,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = ConApp::restore(construction::demo_tenant(), &path).expect("restore").router();
     let (status, jobs) = send(&router, Method::GET, "/jobs", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(jobs.as_array().map_or(true, |j| j.is_empty()), "{jobs}");
+    assert!(jobs.as_array().is_none_or(|j| j.is_empty()), "{jobs}");
 }

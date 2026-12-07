@@ -88,5 +88,5 @@ async fn a_missing_snapshot_is_an_empty_nursery() {
     let router = NursApp::restore(nurs::demo_tenant(), &path).expect("restore").router();
     let (status, varieties) = send(&router, Method::GET, "/varieties", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(varieties.as_array().map_or(true, |v| v.is_empty()), "{varieties}");
+    assert!(varieties.as_array().is_none_or(|v| v.is_empty()), "{varieties}");
 }

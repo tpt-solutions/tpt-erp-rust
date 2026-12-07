@@ -153,5 +153,5 @@ async fn a_missing_snapshot_is_an_empty_farm() {
     let router = AquaApp::restore(aqua::demo_tenant(), &path).expect("restore").router();
     let (status, units) = send(&router, Method::GET, "/units", who("val", &["viewer"]), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(units.as_array().map_or(true, |u| u.is_empty()), "{units}");
+    assert!(units.as_array().is_none_or(|u| u.is_empty()), "{units}");
 }

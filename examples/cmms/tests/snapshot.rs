@@ -110,5 +110,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = CmmsApp::restore(cmms::demo_tenant(), &path).expect("restore").router();
     let (status, assets) = send(&router, Method::GET, "/assets", who("pat", &["planner"]), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(assets.as_array().map_or(true, |a| a.is_empty()), "{assets}");
+    assert!(assets.as_array().is_none_or(|a| a.is_empty()), "{assets}");
 }

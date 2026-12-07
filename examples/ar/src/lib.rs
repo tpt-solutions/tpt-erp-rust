@@ -137,7 +137,7 @@ impl ArApp {
             let store = self.store.lock().await;
             serde_json::to_vec_pretty(&ArSnapshotRef {
                 customers: self.customers.export(),
-                store: &*store,
+                store: &store,
                 journal: self.journal.snapshot(),
                 coa: &self.coa,
             })?

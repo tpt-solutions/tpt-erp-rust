@@ -55,7 +55,7 @@ impl ProcApp {
             let store = self.store.lock().await;
             serde_json::to_vec_pretty(&SnapshotRef {
                 suppliers: self.suppliers.export(),
-                store: &*store,
+                store: &store,
                 journal: self.journal.snapshot(),
                 coa: &self.coa,
             })?

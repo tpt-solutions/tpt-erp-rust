@@ -74,8 +74,31 @@ async fn main() {
         .ok()
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
-    let (app, tenants) =
-        erp_server::app_with_persistence(secret.into_bytes(), bus, keys, data_dir.clone());
+    // Optional TMS dispatch plugin (`TPT_TMS_DISPATCH_WASM`, the built `dispatch.wasm`). It is checked
+    // here, once, and the server refuses to start if the file is unreadable or not a valid component.
+    let mut routers = erp_server::TenantRouters::new(bus);
+    if let Some(path) = std::env::var("TPT_TMS_DISPATCH_WASM")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        let wasm = match std::fs::read(&path) {
+            Ok(wasm) => wasm,
+            Err(error) => {
+                eprintln!("refusing to start: TPT_TMS_DISPATCH_WASM {path} is unreadable: {error}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(error) = tms::TmsApp::new(tms::demo_tenant()).with_dispatch(&wasm) {
+            eprintln!("refusing to start: TPT_TMS_DISPATCH_WASM {path} is not a valid dispatch plugin: {error}");
+            std::process::exit(1);
+        }
+        println!("TMS dispatch plugin loaded from {path}");
+        routers = routers.with_dispatch_wasm(wasm);
+    }
+    if let Some(dir) = data_dir.clone() {
+        routers = routers.with_data_dir(dir);
+    }
+    let (app, tenants) = erp_server::app_with_routers(secret.into_bytes(), keys, routers);
     let router = erp_server::cors::with_cors(
         erp_server::auth_config::with_auth_config(app, provider),
         origins,

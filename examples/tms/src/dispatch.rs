@@ -18,7 +18,7 @@ pub type StopDemand = u64;
 /// Host read-model presented to the dispatch plugin. `stock_level` is reused as the
 /// stop-demand channel so the plugin stays within the computation-only `erp` contract.
 pub struct TmsDispatchHost {
-    demand: Arc<tokio::sync::Mutex<std::collections::HashMap<String, StopDemand>>>,
+    demand: Arc<std::sync::Mutex<std::collections::HashMap<String, StopDemand>>>,
     tenant: String,
 }
 
@@ -29,14 +29,19 @@ impl TmsDispatchHost {
         tenant: impl Into<String>,
     ) -> Self {
         Self {
-            demand: Arc::new(tokio::sync::Mutex::new(demand)),
+            demand: Arc::new(std::sync::Mutex::new(demand)),
             tenant: tenant.into(),
         }
     }
 
     /// Update the demand for a stop (e.g. as new orders arrive).
     pub async fn set_demand(&self, stop: &str, demand: StopDemand) {
-        self.demand.lock().await.insert(stop.to_string(), demand);
+        // A std mutex: the host reads it from inside the plugin call, which runs on a runtime
+        // thread, where a blocking tokio lock would panic. The guard is never held across an await.
+        self.demand
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(stop.to_string(), demand);
     }
 }
 
@@ -46,8 +51,11 @@ impl HostContext for TmsDispatchHost {
     }
 
     fn stock_level(&self, sku: &str) -> Option<u64> {
-        // A blocking lock is fine: the host call is synchronous and short.
-        self.demand.blocking_lock().get(sku).copied()
+        self.demand
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(sku)
+            .copied()
     }
 
     fn current_tenant(&self) -> String {

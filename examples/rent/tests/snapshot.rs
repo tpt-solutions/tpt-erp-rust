@@ -91,5 +91,5 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = RentApp::restore(rent::demo_tenant(), &path).expect("restore").router();
     let (status, resources) = send(&router, Method::GET, "/resources", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(resources.as_array().map_or(true, |r| r.is_empty()), "{resources}");
+    assert!(resources.as_array().is_none_or(|r| r.is_empty()), "{resources}");
 }
