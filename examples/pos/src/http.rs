@@ -267,6 +267,17 @@ fn engine_error(error: PosError) -> (StatusCode, Value) {
             "not enough loyalty points for this redemption",
         ),
         PosError::Txn(_) => (StatusCode::UNPROCESSABLE_ENTITY, "a line is invalid"),
+        // The detail is a rule's own text from the rate service (no server internals), so it is shown.
+        PosError::Promotion(detail) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": format!("promotion refused: {detail}") }),
+            );
+        }
+        PosError::PromotionUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "promotion service is not configured",
+        ),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
     };
     (status, json!({ "error": message }))
@@ -356,7 +367,10 @@ async fn sale(
     let engine = app.clone();
     let scope = format!("sale:{}", subject.clone().unwrap_or_default());
     let response = idempotent(&app, &headers, &scope, &body, async move {
-        match engine.sale_as(subject, req.lines, req.tenders).await {
+        match engine
+            .sale_promoted(subject, req.lines, req.tenders, req.promotion_card)
+            .await
+        {
             Ok(outcome) => (StatusCode::OK, to_value(outcome)),
             Err(error) => engine_error(error),
         }

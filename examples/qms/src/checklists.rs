@@ -50,7 +50,7 @@ pub struct ChecklistItem {
 }
 
 /// A checklist.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChecklistRow {
     pub id: Id<Checklist>,
     pub name: String,

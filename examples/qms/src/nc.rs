@@ -61,7 +61,7 @@ pub enum NcStatus {
 }
 
 /// One change of status, kept for the record.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub from: NcStatus,
     pub to: NcStatus,
@@ -71,7 +71,7 @@ pub struct HistoryEntry {
 }
 
 /// A non-conformance.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NcRow {
     pub id: Id<NonConformance>,
     /// Where it came from: `inspection`, `mes`, `brew`, `aqua`, `cmms`, `proc` or `manual`.
@@ -130,7 +130,7 @@ pub enum ActionStatus {
 }
 
 /// A corrective or preventive action against a non-conformance.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionRow {
     pub id: Id<Action>,
     pub nc: Id<NonConformance>,

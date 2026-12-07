@@ -26,7 +26,7 @@ pub struct ProductionRun {
 }
 
 /// The computed OEE breakdown. All factors are clamped to `[0, 1]`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Oee {
     pub availability: f64,
     pub performance: f64,

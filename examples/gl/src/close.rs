@@ -22,7 +22,7 @@ impl Entity for GlPeriod {}
 ///
 /// `Open -> SoftClose -> Reconciling -> Closed -> Locked`, with an explicit reopen branch
 /// that unwinds one step at a time (`Locked -> Closed -> Reconciling -> SoftClose -> Open`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, StateMachine)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, StateMachine, serde::Serialize, serde::Deserialize)]
 #[state_machine(transitions(
     Open => SoftClose,
     SoftClose => Reconciling,

@@ -41,7 +41,7 @@ pub enum DocumentStatus {
 }
 
 /// One revision of a controlled document. The `code` ties the revisions of one document together.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentRow {
     pub id: Id<Document>,
     pub code: String,

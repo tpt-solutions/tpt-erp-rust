@@ -1,8 +1,8 @@
 //! Latest vehicle positions (framework ask A30, part): `GET /tms/positions`.
 //!
-//! The store keeps the newest GPS frame per vehicle. Frames are decoded by [`crate::ingest`].
-//! Nothing in this crate subscribes the store to the telemetry subject yet; a deployment that
-//! wants live positions feeds [`PositionStore::record`] from its own subscriber.
+//! The store keeps the newest GPS frame per vehicle. Frames are decoded by [`crate::ingest`] and
+//! published per tenant on [`telemetry_subject`]; [`feed`] subscribes a store to its tenant's
+//! subject. A bus is not tenant-isolated, so one tenant's store never sees another's frames.
 //!
 //! Roles (`docs/domains/tms.md` section 2): anyone who can see the fleet may read positions.
 
@@ -16,6 +16,7 @@ use axum::{Json, Router};
 use futures::StreamExt;
 use tpt_erp_bus::{BusError, EventBus};
 use tpt_erp_entity::Principal;
+use tpt_erp_tenant::TenantId;
 
 use crate::TmsState;
 use crate::fleet::VIEWER_ROLES;
@@ -59,17 +60,21 @@ pub fn router(state: TmsState) -> Router {
         .with_state(state)
 }
 
-/// The subject GPS batches are published on by [`crate::ingest`].
-pub const TELEMETRY_SUBJECT: &str = "gps.telemetry";
+/// The subject one tenant's GPS batches are published on: `gps.telemetry.<tenant>`. Each tenant
+/// has its own subject, so a store subscribes only to its own tenant's frames.
+pub fn telemetry_subject(tenant: &TenantId) -> String {
+    format!("gps.telemetry.{}", tenant.as_str())
+}
 
-/// Subscribe to [`TELEMETRY_SUBJECT`] and record every event of each batch into `store`, on a
-/// background task that runs until the stream ends. A payload that is not a batch of events is
-/// skipped. Subscribe before batches are published: a late subscriber misses earlier ones.
+/// Subscribe to `tenant`'s telemetry subject and record every event of each batch into `store`, on
+/// a background task that runs until the stream ends. A payload that is not a batch of events is
+/// skipped. A late subscriber misses batches published before it subscribed.
 pub async fn feed(
     store: PositionStore,
     bus: &dyn EventBus,
+    tenant: &TenantId,
 ) -> Result<tokio::task::JoinHandle<()>, BusError> {
-    let mut messages = bus.subscribe(TELEMETRY_SUBJECT).await?;
+    let mut messages = bus.subscribe(&telemetry_subject(tenant)).await?;
     Ok(tokio::spawn(async move {
         while let Some(message) = messages.next().await {
             if let Ok(events) = serde_json::from_slice::<Vec<GpsEvent>>(&message.payload) {
@@ -124,11 +129,23 @@ mod tests {
         use tpt_erp_bus::EventBus;
         use tpt_erp_bus::memory::InMemoryBus;
 
+        let tenant = crate::demo_tenant();
         let bus = InMemoryBus::new();
         let store = PositionStore::default();
-        let task = feed(store.clone(), &bus).await.expect("subscribe");
+        let task = feed(store.clone(), &bus, &tenant).await.expect("subscribe");
 
-        bus.publish(TELEMETRY_SUBJECT, b"not a batch")
+        // Another tenant's frame, on its own subject, must not reach this store.
+        let other = TenantId::new();
+        let stray = vec![frame("V9", 999, 1.0)];
+        bus.publish(
+            &telemetry_subject(&other),
+            &serde_json::to_vec(&stray).expect("encode"),
+        )
+        .await
+        .expect("publish");
+
+        let subject = telemetry_subject(&tenant);
+        bus.publish(&subject, b"not a batch")
             .await
             .expect("publish");
         let batch = vec![
@@ -136,12 +153,9 @@ mod tests {
             frame("V2", 50, 20.0),
             frame("V1", 300, 11.0),
         ];
-        bus.publish(
-            TELEMETRY_SUBJECT,
-            &serde_json::to_vec(&batch).expect("encode"),
-        )
-        .await
-        .expect("publish");
+        bus.publish(&subject, &serde_json::to_vec(&batch).expect("encode"))
+            .await
+            .expect("publish");
 
         // The feed runs on its own task; wait for the newest V1 frame to land.
         for _ in 0..500 {

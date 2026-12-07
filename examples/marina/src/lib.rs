@@ -13,6 +13,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -153,7 +154,7 @@ impl Default for Tariffs {
 }
 
 /// A berth: its dimensions and its rates.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BerthRow {
     pub id: Id<Berth>,
     pub name: String,
@@ -166,7 +167,7 @@ pub struct BerthRow {
 }
 
 /// An owner, identified by a contact.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnerRow {
     pub id: Id<Owner>,
     pub name: String,
@@ -174,7 +175,7 @@ pub struct OwnerRow {
 }
 
 /// A vessel and its dimensions in metres.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VesselRow {
     pub id: Id<Vessel>,
     pub name: String,
@@ -186,7 +187,7 @@ pub struct VesselRow {
 }
 
 /// A booking of a berth by a vessel from `start` (inclusive) to `end` (exclusive).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookingRow {
     pub id: Id<Booking>,
     pub berth: Id<Berth>,
@@ -201,7 +202,7 @@ pub struct BookingRow {
 }
 
 /// A meter reading, cumulative, for one berth and meter.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingRow {
     pub berth: Id<Berth>,
     pub meter: Meter,
@@ -210,7 +211,7 @@ pub struct ReadingRow {
 }
 
 /// A haul-out: a vessel lifted, stored in a slot, and launched.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HaulRow {
     pub id: Id<Haulout>,
     pub vessel: Id<Vessel>,
@@ -220,7 +221,7 @@ pub struct HaulRow {
 }
 
 /// A work order on a vessel.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkOrderRow {
     pub id: Id<WorkOrder>,
     pub vessel: Id<Vessel>,
@@ -232,7 +233,7 @@ pub struct WorkOrderRow {
 }
 
 /// A part fitted on a work order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartRow {
     pub name: String,
     pub quantity: Decimal,
@@ -240,7 +241,7 @@ pub struct PartRow {
 }
 
 /// One line on a billing run.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillLine {
     pub booking: Id<Booking>,
     pub description: String,
@@ -248,7 +249,7 @@ pub struct BillLine {
 }
 
 /// A billing run for one period. A period is run once.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRow {
     pub period: String,
     pub lines: Vec<BillLine>,
@@ -256,7 +257,7 @@ pub struct RunRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) tariffs: Tariffs,
     pub(crate) berths: Vec<BerthRow>,

@@ -90,7 +90,7 @@ pub struct OrderBody {
 }
 
 /// One line of an order, with how much has been received against it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderLine {
     pub line: u32,
     pub item: String,
@@ -100,7 +100,7 @@ pub struct OrderLine {
 }
 
 /// A purchase order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderRow {
     pub id: Id<Order>,
     pub supplier: Id<Supplier>,
@@ -135,7 +135,7 @@ pub struct ReceiptBody {
 }
 
 /// A goods receipt.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiptRow {
     pub id: Id<Receipt>,
     pub order: Id<Order>,

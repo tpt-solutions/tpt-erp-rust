@@ -22,6 +22,7 @@
 //! - Ownership is per record: a rep sees and edits only records they own. Managers and admins see all.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -100,7 +101,7 @@ pub struct Handoff;
 impl Entity for Handoff {}
 
 /// A customer company.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountRow {
     pub id: Id<Account>,
     pub name: String,
@@ -109,7 +110,7 @@ pub struct AccountRow {
 }
 
 /// A person at an account. Personal data: export and delete are supported.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactRow {
     pub id: Id<Contact>,
     pub account: Id<Account>,
@@ -136,7 +137,7 @@ pub enum LeadStatus {
 }
 
 /// A prospect before it is a deal.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeadRow {
     pub id: Id<Lead>,
     pub company: String,
@@ -181,7 +182,7 @@ impl DealStage {
 }
 
 /// An opportunity to win business from an account.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DealRow {
     pub id: Id<Deal>,
     pub account: Id<Account>,
@@ -203,14 +204,14 @@ pub enum HandoffTarget {
 }
 
 /// A won deal's handoff to an order or an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandoffRow {
     pub id: Id<Handoff>,
     pub deal: Id<Deal>,
     pub account: Id<Account>,
     pub target: HandoffTarget,
     pub amount: Money<Usd>,
-    pub status: &'static str,
+    pub status: String,
     pub owner: String,
 }
 
@@ -224,7 +225,7 @@ pub enum ActivityKind {
 }
 
 /// A call, note or task on a deal or an account.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActivityRow {
     pub id: Id<Activity>,
     pub kind: ActivityKind,
@@ -237,7 +238,7 @@ pub struct ActivityRow {
 }
 
 /// Every CRM record, behind one lock so that a won deal and its handoff appear together.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) accounts: Vec<AccountRow>,
     pub(crate) contacts: Vec<ContactRow>,

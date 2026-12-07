@@ -29,7 +29,7 @@ pub struct Schedule;
 impl Entity for Schedule {}
 
 /// A preventive schedule.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleRow {
     pub id: Id<Schedule>,
     pub asset: Id<Asset>,

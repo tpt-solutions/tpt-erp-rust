@@ -16,6 +16,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -134,7 +135,7 @@ pub enum ClaimStatus {
 }
 
 /// A job. `version` counts edits; a write may send `If-Match` with the version it read.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobRow {
     pub id: Id<Job>,
     pub client: String,
@@ -145,7 +146,7 @@ pub struct JobRow {
 }
 
 /// A cost code, the unit budgets and costs are kept against.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CostCodeRow {
     pub id: Id<CostCode>,
     pub code: String,
@@ -154,7 +155,7 @@ pub struct CostCodeRow {
 }
 
 /// The budget for one cost code on one job.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BudgetRow {
     pub id: Id<BudgetLine>,
     pub job: Id<Job>,
@@ -163,7 +164,7 @@ pub struct BudgetRow {
 }
 
 /// A subcontract on a job. Its value is committed cost.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubcontractRow {
     pub id: Id<Subcontract>,
     pub job: Id<Job>,
@@ -172,7 +173,7 @@ pub struct SubcontractRow {
 }
 
 /// A change to the contract. Once approved, its amount adjusts the job's contract value.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeOrderRow {
     pub id: Id<ChangeOrder>,
     pub job: Id<Job>,
@@ -184,7 +185,7 @@ pub struct ChangeOrderRow {
 }
 
 /// A cost recorded on site.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CostRow {
     pub id: Id<Cost>,
     pub job: Id<Job>,
@@ -197,7 +198,7 @@ pub struct CostRow {
 
 /// A progress claim. Figures are cumulative to date, except `retention_this` and `net_due`, which are this
 /// claim's.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimRow {
     pub id: Id<Claim>,
     pub job: Id<Job>,
@@ -214,7 +215,7 @@ pub struct ClaimRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) jobs: Vec<JobRow>,
     pub(crate) cost_codes: Vec<CostCodeRow>,

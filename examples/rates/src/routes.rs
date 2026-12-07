@@ -28,14 +28,31 @@ use serde_json::json;
 use tpt_erp_entity::Principal;
 use tpt_erp_primitives::Id;
 use tpt_erp_rates::{
-    CardEntity, FactField, Facts, RateCard, Rounding, Rule, VersionState, diff_rules, evaluate,
-    evaluate_version,
+    CardEntity, FactField, Facts, PluginBound, RateCard, Rounding, Rule, VersionState, diff_rules,
+    evaluate, evaluate_version,
 };
 
 use crate::{
-    AuditEvent, EDIT_ROLES, PricedDocument, RatesApp, Store, TAX_ROLES, VIEW_ROLES, holds,
-    json_error, rate_error, require, subject,
+    AuditEvent, EDIT_ROLES, PriceError, PricedDocument, RatesApp, Store, TAX_ROLES, VIEW_ROLES,
+    holds, json_error, rate_error, require, subject,
 };
+
+/// Map a priced-path failure to its status: 404 unknown card, 503 plugin not registered, 422 the
+/// plugin failed or its adjustment was refused, and the rate error's own status otherwise.
+fn price_error(error: PriceError) -> Response {
+    match error {
+        PriceError::UnknownCard => json_error(StatusCode::NOT_FOUND, "rate card not found"),
+        PriceError::Rates(error) => rate_error(error),
+        PriceError::PluginUnavailable(name) => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("plugin `{name}` is not registered"),
+        ),
+        PriceError::Plugin(message) => json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("plugin failed: {message}"),
+        ),
+    }
+}
 
 /// The rate routes, with `app` as their state.
 pub fn routes(app: RatesApp) -> Router {
@@ -119,6 +136,9 @@ struct CardBody {
     rounding: Rounding,
     #[serde(default)]
     allow_negative_total: bool,
+    /// A plugin that adjusts the card's result after its rules, within a bound (ask A34, slice 4).
+    #[serde(default)]
+    plugin: Option<PluginBound>,
 }
 
 async fn list_cards(
@@ -179,6 +199,13 @@ async fn create_card(
     ) {
         Ok(card) => card.allow_negative_total(allow_negative),
         Err(error) => return rate_error(error),
+    };
+    let card = match input.plugin {
+        Some(bound) => match card.with_plugin(bound.name, bound.max_delta) {
+            Ok(card) => card,
+            Err(error) => return rate_error(error),
+        },
+        None => card,
     };
     let id = card.id;
     let mut store = app.store.lock().await;
@@ -445,6 +472,10 @@ async fn evaluate_card(
     let evaluation = match evaluation {
         Ok(ev) => ev,
         Err(error) => return rate_error(error),
+    };
+    let evaluation = match app.settle(card, evaluation, &input.facts) {
+        Ok(ev) => ev,
+        Err(error) => return price_error(error),
     };
     if let Some(document) = input
         .document

@@ -1,6 +1,7 @@
 //! Entry point for the unified reference ERP server.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,12 +67,53 @@ async fn main() {
     if !origins.is_empty() {
         println!("CORS enabled for {} origin(s)", origins.len());
     }
+    // Snapshots (ask A9) are on only when TPT_DATA_DIR names a directory. Each tenant's persistent
+    // verticals restore from there when the tenant is first seen, and are saved there every
+    // TPT_SNAPSHOT_SECS seconds (default 60) and once more when the server stops.
+    let data_dir = std::env::var("TPT_DATA_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    let (app, tenants) =
+        erp_server::app_with_persistence(secret.into_bytes(), bus, keys, data_dir.clone());
     let router = erp_server::cors::with_cors(
-        erp_server::auth_config::with_auth_config(
-            erp_server::app_with_auth_source(secret.into_bytes(), bus, keys),
-            provider,
-        ),
+        erp_server::auth_config::with_auth_config(app, provider),
         origins,
     );
-    axum::serve(listener, router).await.expect("server error");
+    if let Some(dir) = &data_dir {
+        let every = std::env::var("TPT_SNAPSHOT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(60)
+            .max(1);
+        println!("snapshots in {} every {every}s", dir.display());
+        let timer = tenants.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(every));
+            loop {
+                tick.tick().await;
+                if let Err(error) = timer.save_all().await {
+                    eprintln!("snapshot save failed: {error}");
+                }
+            }
+        });
+    }
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server error");
+    if data_dir.is_some() {
+        match tenants.save_all().await {
+            Ok(()) => println!("snapshots saved"),
+            Err(error) => eprintln!("final snapshot save failed: {error}"),
+        }
+    }
+}
+
+/// Resolve when Ctrl-C arrives, so the server stops accepting requests and saves. If Ctrl-C cannot be
+/// listened for, the server keeps running instead of stopping at once.
+async fn shutdown_signal() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }

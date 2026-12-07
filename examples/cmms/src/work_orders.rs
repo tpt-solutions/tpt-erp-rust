@@ -92,7 +92,7 @@ pub enum WoStatus {
 }
 
 /// Time spent on a work order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeEntry {
     pub hours: Decimal,
     pub date: NaiveDate,
@@ -102,7 +102,7 @@ pub struct TimeEntry {
 }
 
 /// A part used on a work order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartUse {
     pub sku: String,
     pub qty: Decimal,
@@ -112,7 +112,7 @@ pub struct PartUse {
 }
 
 /// A work order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkOrderRow {
     pub id: Id<WorkOrder>,
     pub asset: Id<Asset>,

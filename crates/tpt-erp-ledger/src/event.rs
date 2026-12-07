@@ -51,8 +51,8 @@ impl<A> Event<A> {
     }
 }
 
-/// An event that has been durably appended to the log.
-#[derive(Debug, Clone, PartialEq)]
+/// An event that has been durably appended to the log. Serializable, so a journal can be snapshotted.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredEvent<A> {
     pub aggregate_id: A,
     pub sequence: u64,

@@ -21,6 +21,7 @@
 //! - A rejected requisition is terminal (as the design states); the requester raises a new one.
 
 pub mod orders;
+pub mod snapshot;
 pub mod requisitions;
 pub mod suppliers;
 
@@ -33,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 use tpt_erp_entity::{InMemoryRepository, Principal};
@@ -75,7 +77,7 @@ pub fn sees_all(principal: &Principal) -> bool {
 
 /// Everything the procurement book holds, behind one lock so a receipt cannot be booked twice by
 /// racing requests and an order cannot be approved while it is being changed.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) requisitions: Vec<RequisitionRow>,
     pub(crate) orders: Vec<OrderRow>,

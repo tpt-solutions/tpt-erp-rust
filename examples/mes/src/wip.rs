@@ -69,7 +69,7 @@ pub enum ReworkError {
 }
 
 /// A tracked WIP item.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WipItem {
     pub id: Id<Wip>,
     pub state: WipState,

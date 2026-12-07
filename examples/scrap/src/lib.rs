@@ -13,6 +13,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -122,7 +123,7 @@ pub enum PayoutMethod {
 }
 
 /// A seller. `id_reference` is the reference to their identification, held elsewhere. Payouts need it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SellerRow {
     pub id: Id<Seller>,
     pub name: String,
@@ -130,21 +131,21 @@ pub struct SellerRow {
 }
 
 /// A material the yard buys and sells.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterialRow {
     pub id: Id<Material>,
     pub name: String,
 }
 
 /// A price-list entry. The latest entry for a material is its current price.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PriceRow {
     pub material: Id<Material>,
     pub unit_price: Money<Usd>,
 }
 
 /// A recorded weight in kilograms.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeightRow {
     pub kilograms: Decimal,
     pub source: WeightSource,
@@ -153,7 +154,7 @@ pub struct WeightRow {
 
 /// A graded line on a ticket: the material, the kilograms it accounts for, its price, the deduction taken
 /// for moisture or contamination, and the amount payable.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineRow {
     pub material: Id<Material>,
     pub kilograms: Decimal,
@@ -163,7 +164,7 @@ pub struct LineRow {
 }
 
 /// A weighbridge ticket.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TicketRow {
     pub id: Id<Ticket>,
     pub seller: Option<Id<Seller>>,
@@ -179,7 +180,7 @@ pub struct TicketRow {
 }
 
 /// A payout against a closed ticket.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PayoutRow {
     pub id: Id<Payout>,
     pub ticket: Id<Ticket>,
@@ -192,7 +193,7 @@ pub struct PayoutRow {
 }
 
 /// An outbound load: material taken from stock for a buyer, costed at the stock's average cost.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadRow {
     pub id: Id<Load>,
     pub material: Id<Material>,
@@ -202,7 +203,7 @@ pub struct LoadRow {
 }
 
 /// Stock on hand for one material, with the cost it was bought at.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StockRow {
     pub material: Id<Material>,
     pub kilograms: Decimal,
@@ -210,7 +211,7 @@ pub struct StockRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) sellers: Vec<SellerRow>,
     pub(crate) materials: Vec<MaterialRow>,

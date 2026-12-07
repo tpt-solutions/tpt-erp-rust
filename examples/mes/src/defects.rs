@@ -11,7 +11,7 @@ use std::fmt;
 use tpt_erp_primitives::{Entity, Id};
 
 /// A defect category groups related defect codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DefectCategory {
     /// Geometry / tolerance problems (bore, flatness, position).
     Dimensional,
@@ -21,7 +21,7 @@ pub enum DefectCategory {
     Electrical,
 }
 
-// NOTE: `DefectCode` carries `&'static str` fields, so it is `Serialize`-only; the
+// NOTE: `DefectCode` carries `&'static str` fields, so it deserializes by catalogue lookup; the
 // catalog is a compile-time constant and findings are produced at runtime.
 
 impl fmt::Display for DefectCategory {
@@ -56,7 +56,7 @@ impl fmt::Display for Severity {
 }
 
 /// The engineering disposition for a defect (or set of defects).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Disposition {
     /// The unit can be brought back into spec via rework.
     Rework,
@@ -90,6 +90,20 @@ pub struct DefectCode {
     pub default_severity: Severity,
     /// Disposition assumed from the catalog entry (used for reporting).
     pub default_disposition: Disposition,
+}
+
+impl<'de> Deserialize<'de> for DefectCode {
+    /// Read the catalogue code and return the catalogue entry it names, so a restored finding carries
+    /// the same `&'static` fields as one raised in this process.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            code: String,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        lookup_code(&wire.code)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown defect code {}", wire.code)))
+    }
 }
 
 impl DefectCode {
@@ -166,7 +180,7 @@ pub fn lookup_code(code: &str) -> Option<DefectCode> {
 }
 
 /// A recorded defect against a specific WIP unit during inspection.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DefectFinding {
     /// Strong identifier for this finding.
     pub id: Id<DefectFinding>,

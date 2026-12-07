@@ -36,7 +36,7 @@ pub enum Reason {
 }
 
 /// One move in the log.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveRow {
     pub id: Id<Move>,
     pub item: Id<Item>,
@@ -104,7 +104,7 @@ pub fn check_shape(
 }
 
 /// One item's position in the valuation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValuationLine {
     pub item: Id<Item>,
     pub qty: Decimal,
@@ -113,7 +113,7 @@ pub struct ValuationLine {
 }
 
 /// The append-only move log.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
     moves: Vec<MoveRow>,
 }

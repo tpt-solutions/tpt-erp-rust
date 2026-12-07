@@ -272,6 +272,16 @@ pub struct Version {
     pub rules: Vec<Rule>,
 }
 
+/// A plugin the card names to adjust its result after the rules (ask A34, slice 4). The plugin may
+/// move the total by at most `max_delta` either way; a larger adjustment is refused, not clipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginBound {
+    /// The name the server registered the plugin under.
+    pub name: String,
+    /// The largest adjustment the plugin may make, in either direction. Zero or more.
+    pub max_delta: Decimal,
+}
+
 /// A customer-editable rate card: a name, a currency, a facts schema, rounding, and its versions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateCard {
@@ -292,6 +302,9 @@ pub struct RateCard {
     pub allow_negative_total: bool,
     /// The versions, in creation order. Versions are never removed.
     pub versions: Vec<Version>,
+    /// The plugin that adjusts this card's result after its rules, if any.
+    #[serde(default)]
+    pub plugin: Option<PluginBound>,
 }
 
 impl RateCard {
@@ -313,6 +326,7 @@ impl RateCard {
             rounding,
             allow_negative_total: false,
             versions: Vec::new(),
+            plugin: None,
         };
         validate::card_header(&card)?;
         Ok(card)
@@ -322,6 +336,26 @@ impl RateCard {
     pub fn allow_negative_total(mut self, allow: bool) -> Self {
         self.allow_negative_total = allow;
         self
+    }
+
+    /// Name a plugin that adjusts this card's result by at most `max_delta` either way. Refuses an
+    /// empty name or a negative bound.
+    pub fn with_plugin(
+        mut self,
+        name: impl Into<String>,
+        max_delta: Decimal,
+    ) -> Result<Self, RatesError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(RatesError::InvalidCard("plugin name is empty".into()));
+        }
+        if max_delta < Decimal::ZERO {
+            return Err(RatesError::InvalidCard(
+                "plugin bound must not be negative".into(),
+            ));
+        }
+        self.plugin = Some(PluginBound { name, max_delta });
+        Ok(self)
     }
 
     /// Add a draft version. Validates every rule and returns the new version number. A draft is not

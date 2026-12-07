@@ -24,6 +24,7 @@ pub mod api;
 pub mod counts;
 pub mod items;
 pub mod ledger;
+pub mod snapshot;
 
 use std::sync::{Arc, Mutex};
 

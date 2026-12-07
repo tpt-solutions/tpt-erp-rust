@@ -38,6 +38,8 @@ pub struct SaleRecord {
     pub subtotal: Money<Usd>,
     /// Discount applied to the pre-tax subtotal.
     pub discount: Money<Usd>,
+    /// The promotion card's breakdown, when the sale named one. Its amount is already in `discount`.
+    pub promotion: Option<tpt_erp_rates::Evaluation>,
     /// Tax charged on the discounted subtotal.
     pub tax: Money<Usd>,
     /// Grand total actually charged (discounted subtotal + tax).
@@ -184,6 +186,7 @@ mod tests {
             status: TxnStatus::Captured,
             subtotal: Money::<Usd>::from_major(18),
             discount: Money::<Usd>::zero(),
+            promotion: None,
             tax: Money::<Usd>::from_major(1),
             total: Money::<Usd>::from_major(19),
             tenders: vec![

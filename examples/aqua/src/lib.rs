@@ -13,6 +13,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -105,7 +106,7 @@ pub enum Metric {
 }
 
 /// A tank, pond or raceway.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitRow {
     pub id: Id<Unit>,
     pub name: String,
@@ -114,7 +115,7 @@ pub struct UnitRow {
 }
 
 /// A stocking batch. `count` is the live count; `initial_count` and `initial_weight_g` are kept for ratios.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchRow {
     pub id: Id<Batch>,
     pub species: String,
@@ -131,7 +132,7 @@ pub struct BatchRow {
 }
 
 /// Feed given to a batch, with its cost.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedRow {
     pub batch: Id<Batch>,
     pub kilograms: Decimal,
@@ -140,7 +141,7 @@ pub struct FeedRow {
 }
 
 /// Deaths recorded against a batch.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MortalityRow {
     pub batch: Id<Batch>,
     pub count: u32,
@@ -149,7 +150,7 @@ pub struct MortalityRow {
 }
 
 /// A sample: a count weighed and its mean weight, which becomes the batch's mean.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleRow {
     pub batch: Id<Batch>,
     pub count: u32,
@@ -158,7 +159,7 @@ pub struct SampleRow {
 }
 
 /// A sensor or hand reading from a unit.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingRow {
     pub unit: Id<Unit>,
     pub at: DateTime<Utc>,
@@ -168,7 +169,7 @@ pub struct ReadingRow {
 }
 
 /// An alarm rule: a metric of a unit must stay between `min` and `max`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlarmRow {
     pub id: Id<Alarm>,
     pub unit: Id<Unit>,
@@ -178,7 +179,7 @@ pub struct AlarmRow {
 }
 
 /// A breach of an alarm rule, recorded when a reading arrives.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlarmEventRow {
     pub alarm: Id<Alarm>,
     pub unit: Id<Unit>,
@@ -188,7 +189,7 @@ pub struct AlarmEventRow {
 }
 
 /// A harvest lot: finished fish from one batch, carrying the cost relieved from it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LotRow {
     pub id: Id<Lot>,
     pub batch: Id<Batch>,
@@ -199,7 +200,7 @@ pub struct LotRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) units: Vec<UnitRow>,
     pub(crate) batches: Vec<BatchRow>,

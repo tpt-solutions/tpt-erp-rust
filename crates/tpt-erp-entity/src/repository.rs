@@ -70,7 +70,7 @@ pub struct Page<T> {
 
 /// Version of a stored entity, used for optimistic concurrency. A row starts at
 /// [`Version::INITIAL`] and is bumped by every successful replace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Version(pub u64);
 
 impl Version {
@@ -89,7 +89,7 @@ impl Version {
 }
 
 /// An entity together with the version it was read at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Versioned<E> {
     /// The stored entity.
     pub entity: E,
@@ -211,6 +211,25 @@ impl<E: EntityTable> InMemoryRepository<E> {
     /// Create an empty repository.
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+impl<E> InMemoryRepository<E>
+where
+    E: EntityTable + Clone,
+{
+    /// Every stored entity with its version, for a snapshot (ask A9).
+    pub fn export(&self) -> Vec<Versioned<E>> {
+        self.store.lock().values().cloned().collect()
+    }
+
+    /// Replace the contents with `rows`, with their versions, as a snapshot restore does (ask A9).
+    pub fn import(&self, rows: Vec<Versioned<E>>) {
+        let mut guard = self.store.lock();
+        guard.clear();
+        for row in rows {
+            guard.insert(row.entity.id(), row);
+        }
     }
 }
 

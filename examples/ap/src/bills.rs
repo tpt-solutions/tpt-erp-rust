@@ -81,7 +81,7 @@ pub struct BillLine {
 }
 
 /// A bill, with its totals and what has been paid against it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillRow {
     pub id: Id<Bill>,
     pub vendor: Id<Vendor>,

@@ -26,18 +26,56 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tpt_erp_entity::{InMemoryRepository, Pagination, Principal, Repository, RepositoryError};
+use tpt_erp_entity::{
+    InMemoryRepository, Pagination, Principal, Repository, RepositoryError, Versioned,
+};
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
 use gl::coa::DemoAccounts;
-use gl::journal::JournalEngine;
+use gl::journal::{JournalEngine, JournalSnapshot};
+use rates::RatesApp;
 use tpt_erp_primitives::Usd;
 
 use crate::customers::{CustomerApi, CustomerAuth, CustomerRow};
 use crate::invoices::Store;
+
+/// Why an ar snapshot could not be saved or restored.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    /// The file could not be read, written or renamed.
+    #[error("snapshot file: {0}")]
+    Io(#[from] std::io::Error),
+    /// The file is not an ar snapshot this version can read.
+    #[error("snapshot format: {0}")]
+    Format(#[from] serde_json::Error),
+    /// The ledger part of the snapshot could not be restored.
+    #[error("ledger: {0}")]
+    Journal(#[from] gl::journal::SnapshotError),
+}
+
+/// What an ar snapshot holds (ask A9, receivables): the customers, the invoice book, the ledger the
+/// book posts to, and the demo accounts the ledger posts against.
+#[derive(Deserialize)]
+pub struct ArSnapshot {
+    customers: Vec<Versioned<CustomerRow>>,
+    store: Store,
+    journal: JournalSnapshot<Usd>,
+    coa: DemoAccounts<Usd>,
+}
+
+/// The borrowed form written to disk, so the invoice book need not be cloned to be saved.
+#[derive(Serialize)]
+struct ArSnapshotRef<'a> {
+    customers: Vec<Versioned<CustomerRow>>,
+    store: &'a Store,
+    journal: JournalSnapshot<Usd>,
+    coa: &'a DemoAccounts<Usd>,
+}
 
 /// Build a tenant for example/demo use.
 pub fn demo_tenant() -> TenantId {
@@ -67,6 +105,8 @@ pub struct ArApp {
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) journal: Arc<JournalEngine<Usd>>,
     pub(crate) coa: DemoAccounts<Usd>,
+    /// The tenant's rate cards, for late fees (ask A34, slice 3b). Absent until the server wires it.
+    pub(crate) rates: Option<RatesApp>,
 }
 
 impl ArApp {
@@ -79,7 +119,57 @@ impl ArApp {
             store: Arc::new(Mutex::new(Store::default())),
             journal: Arc::new(journal),
             coa,
+            rates: None,
         }
+    }
+
+    /// Price late fees through this tenant's rate cards. Without it, the late-fee route answers 503.
+    pub fn with_rates(mut self, rates: RatesApp) -> Self {
+        self.rates = Some(rates);
+        self
+    }
+
+    /// Write the customers, the invoice book and the ledger to `path` (ask A9, receivables). Written
+    /// beside `path` and renamed over it, so a crash leaves the previous snapshot whole. Rate cards are
+    /// not in it: the rate service has its own snapshot.
+    pub async fn save_snapshot(&self, path: &Path) -> Result<(), SnapshotError> {
+        let bytes = {
+            let store = self.store.lock().await;
+            serde_json::to_vec_pretty(&ArSnapshotRef {
+                customers: self.customers.export(),
+                store: &*store,
+                journal: self.journal.snapshot(),
+                coa: &self.coa,
+            })?
+        };
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, &bytes)?;
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// Restore the state saved at `path`. A missing file is an empty receivables book, so a first run
+    /// starts clean. Late fees need the rate service registered again with [`ArApp::with_rates`].
+    pub fn restore(tenant: TenantId, path: &Path) -> Result<Self, SnapshotError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::new(tenant));
+            }
+            Err(error) => return Err(SnapshotError::Io(error)),
+        };
+        let snapshot: ArSnapshot = serde_json::from_slice(&bytes)?;
+        let journal = JournalEngine::restore(tenant, snapshot.journal)?;
+        let customers = InMemoryRepository::new();
+        customers.import(snapshot.customers);
+        Ok(Self {
+            tenant,
+            customers: Arc::new(customers),
+            store: Arc::new(Mutex::new(snapshot.store)),
+            journal: Arc::new(journal),
+            coa: snapshot.coa,
+            rates: None,
+        })
     }
 
     /// The router, to be nested under `/ar`.

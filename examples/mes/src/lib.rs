@@ -21,6 +21,7 @@ pub mod mrp;
 pub mod oee;
 pub mod rework;
 pub mod routes;
+pub mod snapshot;
 pub mod telemetry;
 pub mod wip;
 
@@ -33,6 +34,7 @@ use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tpt_erp_entity::{InMemoryRepository, Principal};
 use tpt_erp_primitives::{Entity, Id};
@@ -73,7 +75,7 @@ pub struct Machine;
 impl Entity for Machine {}
 
 /// Everything the floor holds that is not a catalogue row, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct MesStore {
     pub(crate) plans: HashMap<Id<Plan>, MrpPlan>,
     pub(crate) wip: HashMap<Id<Wip>, WipItem>,

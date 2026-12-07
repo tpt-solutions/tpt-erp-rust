@@ -17,6 +17,7 @@
 //! server supplies a verified [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -99,14 +100,14 @@ pub struct Invoice;
 impl Entity for Invoice {}
 
 /// A customer. Reference data maintained by dispatchers.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomerRow {
     pub id: Id<Customer>,
     pub name: String,
 }
 
 /// A customer's site: where a technician goes.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteRow {
     pub id: Id<Site>,
     pub customer: Id<Customer>,
@@ -114,7 +115,7 @@ pub struct SiteRow {
 }
 
 /// A piece of equipment on a site.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EquipmentRow {
     pub id: Id<Equipment>,
     pub site: Id<Site>,
@@ -146,7 +147,7 @@ pub enum JobStatus {
 }
 
 /// A job. `version` counts edits; a write may send `If-Match` with the version it read.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobRow {
     pub id: Id<Job>,
     pub customer: Id<Customer>,
@@ -164,7 +165,7 @@ pub struct JobRow {
 }
 
 /// Time a technician spent on site.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeRow {
     pub id: Id<TimeRecord>,
     pub job: Id<Job>,
@@ -174,7 +175,7 @@ pub struct TimeRow {
 }
 
 /// A part used on a job, with its charge to the customer and its cost to the business.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartRow {
     pub id: Id<PartUse>,
     pub job: Id<Job>,
@@ -185,7 +186,7 @@ pub struct PartRow {
 }
 
 /// An invoice request for a completed job, for `ar` to turn into an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvoiceRow {
     pub id: Id<Invoice>,
     pub job: Id<Job>,
@@ -195,7 +196,7 @@ pub struct InvoiceRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) customers: Vec<CustomerRow>,
     pub(crate) sites: Vec<SiteRow>,

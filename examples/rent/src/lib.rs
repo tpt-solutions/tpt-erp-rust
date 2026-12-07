@@ -14,6 +14,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -104,7 +105,7 @@ pub struct RateCard {
 }
 
 /// A thing or a space that is rented out.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceRow {
     pub id: Id<Resource>,
     pub name: String,
@@ -115,7 +116,7 @@ pub struct ResourceRow {
 }
 
 /// A customer. The ID check is a reference to a check held elsewhere; the app keeps no identity document.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomerRow {
     pub id: Id<Customer>,
     pub name: String,
@@ -124,7 +125,7 @@ pub struct CustomerRow {
 }
 
 /// A charge added to a booking: an extra, a late return, or damage.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChargeRow {
     pub id: Id<Charge>,
     pub booking: Id<Booking>,
@@ -133,7 +134,7 @@ pub struct ChargeRow {
 }
 
 /// A booking of a resource by a customer, with its quote and what happened at the counter.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookingRow {
     pub id: Id<Booking>,
     pub resource: Id<Resource>,
@@ -150,7 +151,7 @@ pub struct BookingRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) resources: Vec<ResourceRow>,
     pub(crate) customers: Vec<CustomerRow>,

@@ -46,6 +46,8 @@ use crate::returns::{
 use crate::sync::{PosSync, SaleEvent, SaleKind};
 use crate::tender::{Tender, TenderKind, split_total};
 use crate::txn::{LineItem, PosCustomer, Transaction, TxnStatus};
+use rates::{PriceError as RatesPriceError, RatesApp};
+use tpt_erp_rates::{CardEntity, Evaluation, Facts};
 
 /// Build a tenant for example/demo use.
 pub fn demo_tenant() -> TenantId {
@@ -81,6 +83,8 @@ pub struct SaleOutcome {
     pub status: TxnStatus,
     pub applied_tenders: Vec<Money<Usd>>,
     pub pricing_applied: bool,
+    /// The promotion's breakdown, when the sale named a promotion card.
+    pub promotion: Option<Evaluation>,
 }
 
 /// The full result of ringing a sale (used by loyalty/exchange paths), including the
@@ -98,6 +102,8 @@ pub struct RingOutcome {
     pub pricing_applied: bool,
     /// Loyalty points accrued on this sale (exact decimal).
     pub earned_points: Decimal,
+    /// The promotion's breakdown, when the sale named a promotion card.
+    pub promotion: Option<Evaluation>,
 }
 
 /// The result of an exchange: the return refund plus the new sale it was applied to.
@@ -131,6 +137,12 @@ pub enum PosError {
     Loyalty(#[from] LoyaltyError),
     #[error("sync failure: {0}")]
     Sync(#[from] crate::sync::SyncError),
+    /// The promotion card is unknown, refused the sale's facts, or would not discount.
+    #[error("promotion refused: {0}")]
+    Promotion(String),
+    /// A sale named a promotion card, but no rate service is wired to price it.
+    #[error("promotion service is not configured")]
+    PromotionUnavailable,
 }
 
 /// The reference POS application bundle.
@@ -147,6 +159,8 @@ pub struct PosApp {
     pub loyalty: Arc<LoyaltyEngine>,
     /// Replies to `Idempotency-Key` headers on the write routes.
     pub idempotency: Arc<http::IdempotencyStore>,
+    /// The tenant's rate cards, for promotions named on a sale (ask A34, slice 3b).
+    pub rates: Option<RatesApp>,
 }
 
 impl PosApp {
@@ -164,7 +178,15 @@ impl PosApp {
             sales: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             loyalty: Arc::new(LoyaltyEngine::new()),
             idempotency: Arc::new(http::IdempotencyStore::default()),
+            rates: None,
         }
+    }
+
+    /// Price promotions through this tenant's rate cards. Without it, a sale that names a
+    /// promotion card is refused with [`PosError::PromotionUnavailable`].
+    pub fn with_rates(mut self, rates: RatesApp) -> Self {
+        self.rates = Some(rates);
+        self
     }
 
     /// Load the `pricing` Wasm component to drive balance-tiered discounting.
@@ -205,8 +227,29 @@ impl PosApp {
         lines: Vec<SaleLine>,
         tenders: Vec<SaleTender>,
     ) -> Result<SaleOutcome, PosError> {
+        self.sale_promoted(cashier, lines, tenders, None).await
+    }
+
+    /// Ring a sale for `cashier`, applying the promotion card `promotion` after the pricing
+    /// discount. The card prices the sale's quantity and post-discount subtotal through the rate
+    /// service; it must discount, never charge (ask A34, slice 3b).
+    pub async fn sale_promoted(
+        &self,
+        cashier: Option<String>,
+        lines: Vec<SaleLine>,
+        tenders: Vec<SaleTender>,
+        promotion: Option<Id<CardEntity>>,
+    ) -> Result<SaleOutcome, PosError> {
         let r = self
-            .ring_sale(lines, tenders, None, Money::zero(), Money::zero(), cashier)
+            .ring_sale(
+                lines,
+                tenders,
+                None,
+                Money::zero(),
+                Money::zero(),
+                cashier,
+                promotion,
+            )
             .await?;
         Ok(SaleOutcome {
             txn_id: r.txn_id,
@@ -217,7 +260,49 @@ impl PosApp {
             status: r.status,
             applied_tenders: r.applied_tenders.iter().map(|t| t.amount).collect(),
             pricing_applied: r.pricing_applied,
+            promotion: r.promotion,
         })
+    }
+
+    /// Price a promotion card against a sale: quantity and the post-discount subtotal as facts.
+    async fn price_promotion(
+        &self,
+        card: Id<CardEntity>,
+        lines: &[SaleLine],
+        base: Money<Usd>,
+    ) -> Result<Evaluation, PosError> {
+        let rates = self
+            .rates
+            .as_ref()
+            .ok_or(PosError::PromotionUnavailable)?;
+        let qty: u32 = lines.iter().map(|l| l.qty).sum();
+        let facts = Facts {
+            date: chrono::Utc::now().date_naive(),
+            qty: Decimal::from(qty),
+            base: base.amount(),
+            attrs: Default::default(),
+        };
+        let evaluation = rates
+            .price(card, None, &facts)
+            .await
+            .map_err(|error| match error {
+                RatesPriceError::UnknownCard => {
+                    PosError::Promotion("promotion card not found".to_string())
+                }
+                RatesPriceError::Rates(error) => PosError::Promotion(error.to_string()),
+                RatesPriceError::PluginUnavailable(name) => PosError::Promotion(format!(
+                    "plugin `{name}` is not registered"
+                )),
+                RatesPriceError::Plugin(message) => {
+                    PosError::Promotion(format!("plugin failed: {message}"))
+                }
+            })?;
+        if evaluation.total.amount() > Decimal::ZERO {
+            return Err(PosError::Promotion(
+                "a promotion card may only discount".to_string(),
+            ));
+        }
+        Ok(evaluation)
     }
 
     /// Ring a sale for `customer`, accruing loyalty points and (optionally) redeeming
@@ -229,8 +314,16 @@ impl PosApp {
         lines: Vec<SaleLine>,
         tenders: Vec<SaleTender>,
     ) -> Result<RingOutcome, PosError> {
-        self.ring_sale(lines, tenders, Some(customer), redeem, Money::zero(), None)
-            .await
+        self.ring_sale(
+            lines,
+            tenders,
+            Some(customer),
+            redeem,
+            Money::zero(),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Core sale engine shared by [`PosApp::sale`], [`PosApp::sale_for`], and
@@ -251,6 +344,7 @@ impl PosApp {
         loyalty_redeem: Money<Usd>,
         exchange_credit: Money<Usd>,
         cashier: Option<String>,
+        promotion: Option<Id<CardEntity>>,
     ) -> Result<RingOutcome, PosError> {
         let mut txn = Transaction::new();
         for l in &lines {
@@ -288,6 +382,23 @@ impl PosApp {
         };
         let discounted_subtotal =
             Money::<Usd>::new(Decimal::from(discounted_subtotal_cents) / Decimal::from(100));
+        // A named promotion card discounts what the pricing plugin left. Its total is negative
+        // (a discount), so the sum is the subtotal after both reductions.
+        let (discounted_subtotal, promotion) = match promotion {
+            Some(card) => {
+                let evaluation = self
+                    .price_promotion(card, &lines, discounted_subtotal)
+                    .await?;
+                let after = discounted_subtotal + evaluation.total;
+                if after < Money::zero() {
+                    return Err(PosError::Promotion(
+                        "promotion would take the subtotal below zero".to_string(),
+                    ));
+                }
+                (after, Some(evaluation))
+            }
+            None => (discounted_subtotal, None),
+        };
         let discount = subtotal - discounted_subtotal;
         let total = discounted_subtotal + tax;
 
@@ -370,6 +481,7 @@ impl PosApp {
                 total,
                 tenders: applied_tenders.clone(),
                 lines: txn.lines.clone(),
+                promotion: promotion.clone(),
                 terminal: self.terminal.as_str(),
                 at: chrono::Utc::now(),
                 cashier,
@@ -407,6 +519,7 @@ impl PosApp {
             applied_tenders,
             pricing_applied,
             earned_points,
+            promotion,
         })
     }
 
@@ -501,6 +614,7 @@ impl PosApp {
                 Money::zero(),
                 refund.refund_amount,
                 None,
+                None,
             )
             .await?;
         Ok(ExchangeOutcome {
@@ -521,6 +635,9 @@ impl PosApp {
 pub struct PosSaleRequest {
     pub lines: Vec<SaleLine>,
     pub tenders: Vec<SaleTender>,
+    /// An optional promotion card, priced through the rate service after the pricing discount.
+    #[serde(default)]
+    pub promotion_card: Option<Id<CardEntity>>,
 }
 
 /// Convert an exact loyalty-point decimal into the WIT-portable `wasm` [`Money`] the

@@ -25,6 +25,7 @@
 pub mod assets;
 pub mod parts;
 pub mod schedules;
+pub mod snapshot;
 pub mod work_orders;
 
 use std::sync::Arc;
@@ -37,6 +38,7 @@ use axum::{Json, Router};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 use tpt_erp_entity::{InMemoryRepository, Principal};
@@ -74,7 +76,7 @@ pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
 
 /// Everything the maintenance book holds, behind one lock so that a part is not issued twice from
 /// the same stock and a completed order cannot be changed by a racing request.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) readings: Vec<assets::MeterReading>,
     pub(crate) schedules: Vec<ScheduleRow>,

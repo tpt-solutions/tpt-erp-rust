@@ -45,7 +45,7 @@ tpt-erp-primitives = { workspace = true }
 tpt-erp-entity = { workspace = true }
 tpt-erp-tenant = { workspace = true, features = ["axum", "auth", "http"] }
 axum = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time", "signal"] }
 tower = { workspace = true }
 serde_json = { workspace = true }
 rust_decimal = { workspace = true }

@@ -51,7 +51,7 @@ pub enum CountStatus {
 
 /// One item's line on a sheet: the book quantity when the sheet opened, and the counted quantity
 /// once it is entered.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountLine {
     pub item: Id<Item>,
     pub expected: Decimal,
@@ -59,7 +59,7 @@ pub struct CountLine {
 }
 
 /// A count sheet.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountSheet {
     pub id: Id<Count>,
     pub location: Id<Location>,

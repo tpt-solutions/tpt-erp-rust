@@ -24,6 +24,7 @@
 //!   while one is running. The design's "run in progress" 409 is therefore unreachable here.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -99,7 +100,7 @@ impl Interval {
 
 /// A price the business sells: a recurring amount on an interval, with an optional trial and an
 /// optional per-unit usage price.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanRow {
     pub id: Id<Plan>,
     pub name: String,
@@ -132,7 +133,7 @@ pub enum SubStatus {
 }
 
 /// One customer's subscription to a plan.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubRow {
     pub id: Id<Subscription>,
     pub customer: String,
@@ -149,7 +150,7 @@ pub struct SubRow {
 }
 
 /// A usage record: units consumed on a subscription.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageRow {
     pub id: Id<Usage>,
     pub subscription: Id<Subscription>,
@@ -159,24 +160,24 @@ pub struct UsageRow {
 }
 
 /// A billing run's outcome.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRow {
     pub id: Id<BillingRun>,
     pub as_of: NaiveDate,
     pub invoices_created: u32,
     pub failures: Vec<RunFailure>,
-    pub status: &'static str,
+    pub status: String,
 }
 
 /// A subscription a run could not bill.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunFailure {
     pub subscription: Id<Subscription>,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
 /// An invoice raised by a billing run, for the `ar` vertical to turn into an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvoiceRequestRow {
     pub id: Id<InvoiceRequest>,
     pub subscription: Id<Subscription>,
@@ -187,7 +188,7 @@ pub struct InvoiceRequestRow {
 }
 
 /// Every subscription record, behind one lock so that a billing run sees a consistent set.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) plans: Vec<PlanRow>,
     pub(crate) subscriptions: Vec<SubRow>,

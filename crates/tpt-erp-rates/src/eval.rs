@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tpt_erp_primitives::{Id, Money, Usd};
 
 use crate::error::RatesError;
@@ -15,7 +15,7 @@ use crate::model::{
 };
 
 /// One rule's contribution to a total.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     /// The rule's label.
     pub rule: String,
@@ -27,7 +27,7 @@ pub struct Line {
 
 /// The result of evaluating a card: the breakdown, the total, and the version used. A stored
 /// document keeps this so any total can be explained later.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Evaluation {
     /// The card evaluated.
     pub card: Id<CardEntity>,
@@ -70,6 +70,49 @@ pub fn evaluate_version(
         return Err(RatesError::Immutable(number));
     }
     evaluate_in(card, version, facts)
+}
+
+/// Apply a plugin's `adjustment` to an evaluation the rules produced (ask A34, slice 4). The adjustment
+/// is recorded as its own line, labelled `plugin:<name>`, and rounded by the card's rounding. An
+/// adjustment larger than the plugin's bound is refused with the amounts named, not clipped.
+pub fn apply_adjustment(
+    card: &RateCard,
+    evaluation: Evaluation,
+    adjustment: Decimal,
+) -> Result<Evaluation, RatesError> {
+    let plugin = card
+        .plugin
+        .as_ref()
+        .ok_or_else(|| RatesError::InvalidCard("the card names no plugin".into()))?;
+    if adjustment.abs() > plugin.max_delta {
+        return Err(RatesError::AdjustmentOutOfBounds {
+            adjustment,
+            bound: plugin.max_delta,
+        });
+    }
+    let rounding = card.rounding;
+    let adjustment = adjustment.round_dp_with_strategy(rounding.scale, rounding.mode.strategy());
+    let total = evaluation
+        .total
+        .amount()
+        .checked_add(adjustment)
+        .ok_or(RatesError::Overflow)?
+        .round_dp_with_strategy(rounding.scale, rounding.mode.strategy());
+    if total < Decimal::ZERO && !card.allow_negative_total {
+        return Err(RatesError::NegativeTotal(total));
+    }
+    let mut lines = evaluation.lines;
+    lines.push(Line {
+        rule: format!("plugin:{}", plugin.name),
+        account: None,
+        amount: Money::<Usd>::new(adjustment),
+    });
+    Ok(Evaluation {
+        card: evaluation.card,
+        version: evaluation.version,
+        lines,
+        total: Money::<Usd>::new(total),
+    })
 }
 
 fn evaluate_in(

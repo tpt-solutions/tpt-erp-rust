@@ -23,6 +23,7 @@
 //!   claimed (qms.md section 11).
 
 pub mod checklists;
+pub mod snapshot;
 pub mod documents;
 pub mod inspections;
 pub mod nc;
@@ -35,7 +36,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -67,7 +68,7 @@ pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
 
 /// Everything the quality book holds, behind one lock so that a result, a transition or an approval
 /// cannot race another request on the same record.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) checklists: Vec<ChecklistRow>,
     pub(crate) inspections: Vec<InspectionRow>,

@@ -70,7 +70,7 @@ pub struct InspectionItem {
 }
 
 /// An inspection.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectionRow {
     pub id: Id<Inspection>,
     pub checklist: Id<Checklist>,

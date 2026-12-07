@@ -99,7 +99,7 @@ pub fn new_asset(
 }
 
 /// One meter reading on an asset: hours run, cycles, or whatever the meter counts.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeterReading {
     pub asset: Id<Asset>,
     pub value: Decimal,
@@ -114,7 +114,7 @@ pub struct MeterBody {
 }
 
 /// One breakdown in an asset's downtime.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DowntimeEvent {
     pub work_order: Id<WorkOrder>,
     pub started_at: DateTime<Utc>,

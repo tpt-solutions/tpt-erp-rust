@@ -13,6 +13,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ pub struct Ingredient {
 }
 
 /// A recipe: its ingredients and the targets its readings are judged against.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecipeRow {
     pub id: Id<Recipe>,
     pub name: String,
@@ -114,7 +115,7 @@ pub struct RecipeRow {
 }
 
 /// A tank or barrel. `content_litres` is what it holds now, and `batch` is the batch that content belongs to.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VesselRow {
     pub id: Id<Vessel>,
     pub name: String,
@@ -125,7 +126,7 @@ pub struct VesselRow {
 }
 
 /// A reading taken from a batch.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingRow {
     pub gravity: Decimal,
     pub ph: Decimal,
@@ -133,7 +134,7 @@ pub struct ReadingRow {
 }
 
 /// A brew batch.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchRow {
     pub id: Id<Batch>,
     pub recipe: Id<Recipe>,
@@ -145,7 +146,7 @@ pub struct BatchRow {
 }
 
 /// A transfer of litres from one vessel to another.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferRow {
     pub id: Id<Transfer>,
     pub from: Id<Vessel>,
@@ -155,7 +156,7 @@ pub struct TransferRow {
 }
 
 /// Litres filled into a vessel from the brewhouse, the first step of a batch.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FillRow {
     pub batch: Id<Batch>,
     pub vessel: Id<Vessel>,
@@ -163,7 +164,7 @@ pub struct FillRow {
 }
 
 /// A packaged lot: a count of units drawn from one batch's vessel.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LotRow {
     pub id: Id<Lot>,
     pub lot_code: String,
@@ -174,7 +175,7 @@ pub struct LotRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) recipes: Vec<RecipeRow>,
     pub(crate) vessels: Vec<VesselRow>,

@@ -129,8 +129,9 @@ impl<C: Currency> ChartOfAccounts<C> {
     }
 }
 
-/// Well-known demo accounts returned by [`demo_coa`].
-#[derive(Debug, Clone)]
+/// Well-known demo accounts returned by [`demo_coa`]. Serializable so a snapshot keeps the ids a
+/// restored ledger posts against.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DemoAccounts<C: Currency> {
     pub cash: AccountId,
     pub accounts_receivable: AccountId,

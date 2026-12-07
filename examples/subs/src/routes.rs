@@ -591,7 +591,7 @@ async fn start_run(
         as_of,
         invoices_created: created,
         failures,
-        status: "done",
+        status: "done".to_string(),
     });
     (
         StatusCode::ACCEPTED,
@@ -653,14 +653,14 @@ fn bill(store: &mut Store, as_of: NaiveDate, run: Id<BillingRun>) -> (u32, Vec<R
         let Some(plan) = plans.iter().find(|p| p.id == sub.plan) else {
             failures.push(RunFailure {
                 subscription: sub.id,
-                reason: "plan is missing",
+                reason: "plan is missing".to_string(),
             });
             continue;
         };
         if !plan.active {
             failures.push(RunFailure {
                 subscription: sub.id,
-                reason: "plan is archived",
+                reason: "plan is archived".to_string(),
             });
             continue;
         }

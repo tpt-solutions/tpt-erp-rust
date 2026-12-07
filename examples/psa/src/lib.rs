@@ -24,6 +24,7 @@
 //!   read as the owning manager.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -130,7 +131,7 @@ pub struct RoleRate {
 }
 
 /// A client project.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectRow {
     pub id: Id<Project>,
     pub name: String,
@@ -144,7 +145,7 @@ pub struct ProjectRow {
 }
 
 /// A unit of work on a project.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRow {
     pub id: Id<Task>,
     pub project: Id<Project>,
@@ -170,7 +171,7 @@ pub enum TimesheetStatus {
 }
 
 /// A consultant's timesheet for one week, identified by the Monday that starts it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimesheetRow {
     pub id: Id<Timesheet>,
     pub consultant: String,
@@ -180,7 +181,7 @@ pub struct TimesheetRow {
 }
 
 /// Time against a task on one day.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryRow {
     pub id: Id<Entry>,
     pub task: Id<Task>,
@@ -193,7 +194,7 @@ pub struct EntryRow {
 }
 
 /// An expense against a project.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExpenseRow {
     pub id: Id<Expense>,
     pub project: Id<Project>,
@@ -206,7 +207,7 @@ pub struct ExpenseRow {
 }
 
 /// A bill raised for a project: an invoice request for the `ar` vertical to turn into an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillRow {
     pub id: Id<Bill>,
     pub project: Id<Project>,
@@ -217,7 +218,7 @@ pub struct BillRow {
 }
 
 /// Every record in the vertical, behind one lock so that a bill and the marks it sets land together.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) projects: Vec<ProjectRow>,
     pub(crate) tasks: Vec<TaskRow>,

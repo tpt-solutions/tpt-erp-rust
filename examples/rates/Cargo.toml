@@ -17,6 +17,8 @@ tpt-erp-entity = { workspace = true }
 tpt-erp-primitives = { workspace = true }
 tpt-erp-rates = { workspace = true }
 tpt-erp-tenant = { workspace = true }
+tpt-erp-wasm = { workspace = true }
+rust_decimal = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true }

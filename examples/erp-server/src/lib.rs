@@ -14,7 +14,7 @@
 //! - `GET|POST /tms/geofences`, `/tms/geofences/{id}`  fence CRUD (dispatcher or admin change; viewers read)
 //! - `POST /tms/drivers/{id}/duty`  record a duty interval (the driver or admin)
 //! - `GET  /tms/drivers/{id}/hours`  driving and on-duty time left (the driver, dispatcher or admin)
-//! - `GET  /tms/positions`          latest position per vehicle (viewer and up)
+//! - `GET  /tms/positions`          latest position per vehicle (viewer and up); fed per tenant from `gps.telemetry.<tenant>` from the tenant's first request
 //! - `POST|PUT /pos/sale`           ring a sale at the register (roles `cashier`, `shift_lead` or `admin`)
 //! - `POST /pos/returns`, `POST /pos/exchanges`  return or exchange a captured sale (shift leads, admins)
 //! - `GET /pos/sales`, `GET /pos/sales/{txn_id}`  sale lookup (cashiers read their own sales)
@@ -92,14 +92,19 @@
 //!
 //! # Limits of this reference
 //!
-//! The verticals keep their state in memory, so it is lost on restart. The TMS dispatch route
+//! Most verticals keep their state in memory. The receivables, payables, procurement, inventory and
+//! the job, asset, rental, marina, nursery, scrap and aquaculture verticals (with the rate service)
+//! persist to `TPT_DATA_DIR` when it is set, saved every `TPT_SNAPSHOT_SECS` seconds and at shutdown;
+//! the rest are lost on restart. Rate-card plugins are not persisted and must be registered again. The TMS dispatch route
 //! answers `503` until a dispatch plugin is loaded into the tenant's TMS instance; this server
 //! does not load one yet.
 
 pub mod auth_config;
 pub mod cors;
+pub mod persistence;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -125,6 +130,8 @@ use tpt_erp_tenant::auth::{JwtConfig, auth_middleware};
 use tpt_erp_tenant::identification::TenantContext;
 use tpt_erp_tenant::outbound::{JwksSource, KeyedAuth, refreshed_auth_middleware};
 
+use crate::persistence::{PersistenceError, TenantSnapshots, restore_or_fresh};
+
 /// Demo catalog loaded into every new tenant: `(sku, name, price in cents, stock on hand)`.
 pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
     ("SKU-100", "Espresso beans 1kg", 2450, 40),
@@ -132,35 +139,106 @@ pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
     ("SKU-300", "Gift card", 5000, 1000),
 ];
 
-/// Build the vertical routers for one tenant, mounted under `/oms`, `/pos`, `/tms` and `/gl`.
-pub fn build_tenant_router(tenant: TenantId) -> Router {
-    Router::new()
+/// Build the vertical routers for one tenant, mounted under `/oms`, `/pos`, `/tms` and `/gl`. The
+/// TMS app is passed in, so the caller can start its position feed on the store this router serves.
+/// The verticals start fresh; [`assemble`] restores them from a data directory.
+pub fn build_tenant_router(tenant: TenantId, tms: TmsApp) -> Router {
+    assemble(tenant, tms, None)
+        .expect("fresh verticals restore nothing, so they cannot fail")
+        .0
+}
+
+/// Build a tenant's routers. With `data_dir`, the snapshot-capable verticals are restored from
+/// `<data_dir>/<tenant>` (a missing file is a fresh book) and their handles are returned for saving.
+pub(crate) fn assemble(
+    tenant: TenantId,
+    tms: TmsApp,
+    data_dir: Option<&Path>,
+) -> Result<(Router, Option<TenantSnapshots>), PersistenceError> {
+    let dir = data_dir.map(|root| root.join(tenant.as_str()));
+    let file = |name: &str| dir.as_ref().map(|d| d.join(format!("{name}.json")));
+
+    // One rate service per tenant, shared with the verticals that price through it (ask A34).
+    let rates = restore_or_fresh(
+        "rates",
+        file("rates"),
+        |p| rates::RatesApp::restore(tenant, p),
+        || rates::RatesApp::new(tenant),
+    )?;
+    let ar = restore_or_fresh("ar", file("ar"), |p| ar::ArApp::restore(tenant, p), || ar::ArApp::new(tenant))?;
+    let ap = restore_or_fresh("ap", file("ap"), |p| ap::ApApp::restore(tenant, p), || ap::ApApp::new(tenant))?;
+    let procurement = restore_or_fresh("proc", file("proc"), |p| proc::ProcApp::restore(tenant, p), || proc::ProcApp::new(tenant))?;
+    let inv = restore_or_fresh("inv", file("inv"), |p| inv::InvApp::restore(tenant, p), || inv::InvApp::new(tenant))?;
+    let cmms = restore_or_fresh("cmms", file("cmms"), |p| cmms::CmmsApp::restore(tenant, p), || cmms::CmmsApp::new(tenant))?;
+    let aqua = restore_or_fresh("aqua", file("aqua"), |p| aqua::AquaApp::restore(tenant, p), || aqua::AquaApp::new(tenant))?;
+    let construction = restore_or_fresh("construction", file("construction"), |p| construction::ConApp::restore(tenant, p), || construction::ConApp::new(tenant))?;
+    let fa = restore_or_fresh("fa", file("fa"), |p| fa::FaApp::restore(tenant, p), || fa::FaApp::new(tenant))?;
+    let fsm = restore_or_fresh("fsm", file("fsm"), |p| fsm::FsmApp::restore(tenant, p), || fsm::FsmApp::new(tenant))?;
+    let marina = restore_or_fresh("marina", file("marina"), |p| marina::MarinaApp::restore(tenant, p), || marina::MarinaApp::new(tenant))?;
+    let nurs = restore_or_fresh("nurs", file("nurs"), |p| nurs::NursApp::restore(tenant, p), || nurs::NursApp::new(tenant))?;
+    let property = restore_or_fresh("property", file("property"), |p| property::PropertyApp::restore(tenant, p), || property::PropertyApp::new(tenant))?;
+    let rent = restore_or_fresh("rent", file("rent"), |p| rent::RentApp::restore(tenant, p), || rent::RentApp::new(tenant))?;
+    let scrap = restore_or_fresh("scrap", file("scrap"), |p| scrap::ScrapApp::restore(tenant, p), || scrap::ScrapApp::new(tenant))?;
+    let qms = restore_or_fresh("qms", file("qms"), |p| qms::QmsApp::restore(tenant, p), || qms::QmsApp::new(tenant))?;
+    let crm = restore_or_fresh("crm", file("crm"), |p| crm::CrmApp::restore(tenant, p), || crm::CrmApp::new(tenant))?;
+    let subs = restore_or_fresh("subs", file("subs"), |p| subs::SubsApp::restore(tenant, p), || subs::SubsApp::new(tenant))?;
+    let psa = restore_or_fresh("psa", file("psa"), |p| psa::PsaApp::restore(tenant, p), || psa::PsaApp::new(tenant))?;
+    let brew = restore_or_fresh("brew", file("brew"), |p| brew::BrewApp::restore(tenant, p), || brew::BrewApp::new(tenant))?;
+    let mes_app = restore_or_fresh("mes", file("mes"), |p| mes::MesApp::restore(tenant, p), || mes::MesApp::new(tenant))?;
+
+    let router = Router::new()
         .nest("/oms", OmsApp::new(tenant).router())
-        .nest("/pos", PosApp::new(tenant).router())
-        .nest("/tms", TmsApp::new(tenant).router())
+        .nest("/pos", PosApp::new(tenant).with_rates(rates.clone()).router())
+        .nest("/tms", tms.router())
         .nest("/gl", GlApp::new(tenant).router())
-        .nest("/inv", inv::InvApp::new(tenant).router())
-        .nest("/ar", ar::ArApp::new(tenant).router())
-        .nest("/ap", ap::ApApp::new(tenant).router())
-        .nest("/proc", proc::ProcApp::new(tenant).router())
-        .nest("/qms", qms::QmsApp::new(tenant).router())
-        .nest("/cmms", cmms::CmmsApp::new(tenant).router())
+        .nest("/inv", inv.router())
+        .nest("/ar", ar.clone().with_rates(rates.clone()).router())
+        .nest("/ap", ap.router())
+        .nest("/proc", procurement.router())
+        .nest("/qms", qms.router())
+        .nest("/cmms", cmms.router())
         .nest("/wms", wms::WmsApp::new(tenant).router())
-        .nest("/crm", crm::CrmApp::new(tenant).router())
-        .nest("/subs", subs::SubsApp::new(tenant).router())
-        .nest("/fa", fa::FaApp::new(tenant).router())
-        .nest("/psa", psa::PsaApp::new(tenant).router())
-        .nest("/fsm", fsm::FsmApp::new(tenant).router())
-        .nest("/con", construction::ConApp::new(tenant).router())
-        .nest("/re", property::PropertyApp::new(tenant).router())
-        .nest("/rent", rent::RentApp::new(tenant).router())
-        .nest("/brew", brew::BrewApp::new(tenant).router())
-        .nest("/scrap", scrap::ScrapApp::new(tenant).router())
-        .nest("/aqua", aqua::AquaApp::new(tenant).router())
-        .nest("/marina", marina::MarinaApp::new(tenant).router())
-        .nest("/nurs", nurs::NursApp::new(tenant).router())
-        .nest("/rates", rates::RatesApp::new(tenant).router())
-        .nest("/mes", mes::MesApp::new(tenant).router())
+        .nest("/crm", crm.router())
+        .nest("/subs", subs.router())
+        .nest("/fa", fa.router())
+        .nest("/psa", psa.router())
+        .nest("/fsm", fsm.router())
+        .nest("/con", construction.router())
+        .nest("/re", property.router())
+        .nest("/rent", rent.router())
+        .nest("/brew", brew.router())
+        .nest("/scrap", scrap.router())
+        .nest("/aqua", aqua.router())
+        .nest("/marina", marina.router())
+        .nest("/nurs", nurs.router())
+        .nest("/rates", rates.router())
+        .nest("/mes", mes_app.router());
+
+    let snapshots = dir.map(|dir| TenantSnapshots {
+        dir,
+        rates,
+        ar,
+        ap,
+        procurement,
+        inv,
+        cmms,
+        aqua,
+        construction,
+        fa,
+        fsm,
+        marina,
+        nurs,
+        property,
+        rent,
+        scrap,
+        qms,
+        crm,
+        subs,
+        psa,
+        brew,
+        mes: mes_app,
+    });
+    Ok((router, snapshots))
 }
 
 /// Load the demo catalog into a tenant's OMS through its own API, as a staff principal.
@@ -194,29 +272,81 @@ async fn seed_tenant(router: &Router) {
     }
 }
 
-/// One router per tenant, created and seeded the first time the tenant is seen.
-#[derive(Default)]
+/// One router per tenant, created and seeded the first time the tenant is seen. Each tenant's TMS
+/// position feed subscribes to that tenant's telemetry subject on the shared bus, from the first
+/// request on. Batches published before then are not replayed.
 pub struct TenantRouters {
-    by_tenant: Mutex<HashMap<TenantId, Router>>,
+    by_tenant: Mutex<HashMap<TenantId, Tenant>>,
+    bus: Arc<dyn EventBus>,
+    data_dir: Option<PathBuf>,
+}
+
+/// One tenant's router, and its snapshot handles when persistence is on.
+struct Tenant {
+    router: Router,
+    snapshots: Option<TenantSnapshots>,
 }
 
 impl TenantRouters {
-    /// An empty registry; tenants are added on first request.
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty registry over `bus`; tenants are added on first request. Nothing is persisted.
+    pub fn new(bus: Arc<dyn EventBus>) -> Self {
+        Self {
+            by_tenant: Mutex::new(HashMap::new()),
+            bus,
+            data_dir: None,
+        }
     }
 
-    /// The router for `tenant`. The lock is held while a new tenant is seeded, so two first
-    /// requests for the same tenant cannot both seed it.
-    pub async fn router_for(&self, tenant: TenantId) -> Router {
+    /// Persist the snapshot-capable verticals under `dir`: each tenant restores from `dir/<tenant>`
+    /// when first seen, and [`TenantRouters::save_all`] writes them back.
+    pub fn with_data_dir(mut self, dir: PathBuf) -> Self {
+        self.data_dir = Some(dir);
+        self
+    }
+
+    /// The router for `tenant`. The lock is held while a new tenant is restored and seeded, so two
+    /// first requests for the same tenant cannot both seed it. Fails when a saved snapshot cannot be
+    /// read.
+    pub async fn router_for(&self, tenant: TenantId) -> Result<Router, PersistenceError> {
         let mut map = self.by_tenant.lock().await;
-        if let Some(router) = map.get(&tenant) {
-            return router.clone();
+        if let Some(entry) = map.get(&tenant) {
+            return Ok(entry.router.clone());
         }
-        let router = build_tenant_router(tenant);
+        let tms = TmsApp::new(tenant).with_bus(self.bus.clone());
+        if let Err(error) = tms.start_position_feed().await {
+            eprintln!(
+                "tms position feed for tenant {} did not start: {error}",
+                tenant.as_str()
+            );
+        }
+        let (router, snapshots) = assemble(tenant, tms, self.data_dir.as_deref())?;
         seed_tenant(&router).await;
-        map.insert(tenant, router.clone());
-        router
+        map.insert(
+            tenant,
+            Tenant {
+                router: router.clone(),
+                snapshots,
+            },
+        );
+        Ok(router)
+    }
+
+    /// Save every tenant's snapshot-capable verticals. Does nothing without a data directory. Each
+    /// tenant is tried even when another fails; the first failure is returned.
+    pub async fn save_all(&self) -> Result<(), PersistenceError> {
+        let map = self.by_tenant.lock().await;
+        let mut first: Result<(), PersistenceError> = Ok(());
+        for entry in map.values() {
+            if let Some(snapshots) = &entry.snapshots {
+                if let Err(error) = snapshots.save().await {
+                    eprintln!("saving tenant snapshots failed: {error}");
+                    if first.is_ok() {
+                        first = Err(error);
+                    }
+                }
+            }
+        }
+        first
     }
 }
 
@@ -226,7 +356,17 @@ async fn dispatch(
     TenantContext { id, .. }: TenantContext,
     req: Request,
 ) -> Response {
-    let router = tenants.router_for(id).await;
+    let router = match tenants.router_for(id).await {
+        Ok(router) => router,
+        Err(error) => {
+            eprintln!("tenant state could not be restored: {error}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tenant state could not be restored",
+            )
+                .into_response();
+        }
+    };
     router
         .oneshot(req)
         .await
@@ -274,13 +414,29 @@ pub fn app_with_auth_source(
     bus: Arc<dyn EventBus>,
     keys: Option<JwksSource>,
 ) -> Router {
-    let tenants = Arc::new(TenantRouters::new());
+    app_with_persistence(secret, bus, keys, None).0
+}
+
+/// Build the server with optional snapshots. With `data_dir`, each tenant's snapshot-capable verticals
+/// are restored from it and saved to it (see the `persistence` module). Returns the tenant registry
+/// too, so the caller can save on a timer and at shutdown.
+pub fn app_with_persistence(
+    secret: impl Into<Vec<u8>>,
+    bus: Arc<dyn EventBus>,
+    keys: Option<JwksSource>,
+    data_dir: Option<PathBuf>,
+) -> (Router, Arc<TenantRouters>) {
+    let mut routers = TenantRouters::new(bus.clone());
+    if let Some(dir) = data_dir {
+        routers = routers.with_data_dir(dir);
+    }
+    let tenants = Arc::new(routers);
     let config = JwtConfig::new(secret);
     let admin_events = bus_visualizer::router(bus).layer(from_fn(require_admin));
     let protected = Router::<Arc<TenantRouters>>::new()
         .nest_service("/admin/events", admin_events)
         .fallback(dispatch)
-        .with_state(tenants);
+        .with_state(tenants.clone());
     let protected = match keys {
         Some(keys) => protected.layer(from_fn_with_state(
             Arc::new(KeyedAuth { config, keys }),
@@ -288,5 +444,5 @@ pub fn app_with_auth_source(
         )),
         None => protected.layer(from_fn_with_state(Arc::new(config), auth_middleware)),
     };
-    Router::new().route("/health", get(health)).merge(protected)
+    (Router::new().route("/health", get(health)).merge(protected), tenants)
 }

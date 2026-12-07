@@ -70,6 +70,11 @@ where
         Self::default()
     }
 
+    /// Every recorded event, in append order. Used to snapshot a journal (ask A9, ledger).
+    pub fn events(&self) -> &[StoredEvent<A>] {
+        &self.log
+    }
+
     /// Build the stored form of `event` at the next sequence, without recording it. Pairs
     /// with [`Self::commit`]: a durable backend writes the prepared event first and records
     /// it here only once the write has succeeded.

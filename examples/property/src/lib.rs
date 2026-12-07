@@ -14,6 +14,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ pub enum LeaseStatus {
 }
 
 /// A rental property and its owner (a subject).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PropertyRow {
     pub id: Id<Property>,
     pub name: String,
@@ -112,7 +113,7 @@ pub struct PropertyRow {
 }
 
 /// A unit within a property.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitRow {
     pub id: Id<Unit>,
     pub property: Id<Property>,
@@ -120,7 +121,7 @@ pub struct UnitRow {
 }
 
 /// A tenant. Personal data: visible to the manager and bookkeeper roles only.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantRow {
     pub id: Id<Tenant>,
     pub name: String,
@@ -128,7 +129,7 @@ pub struct TenantRow {
 }
 
 /// A lease of a unit to a tenant. Rent and deposit are per period and one-off.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaseRow {
     pub id: Id<Lease>,
     pub unit: Id<Unit>,
@@ -142,7 +143,7 @@ pub struct LeaseRow {
 }
 
 /// One month's rent charged on a lease. `paid` is what payments have applied to it so far.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChargeRow {
     pub id: Id<Charge>,
     pub lease: Id<Lease>,
@@ -152,7 +153,7 @@ pub struct ChargeRow {
 }
 
 /// A payment received on a lease, with how it was applied.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaymentRow {
     pub id: Id<Payment>,
     pub lease: Id<Lease>,
@@ -163,7 +164,7 @@ pub struct PaymentRow {
 }
 
 /// A maintenance request at a property.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaintenanceRow {
     pub id: Id<Maintenance>,
     pub property: Id<Property>,
@@ -172,7 +173,7 @@ pub struct MaintenanceRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) properties: Vec<PropertyRow>,
     pub(crate) units: Vec<UnitRow>,

@@ -26,6 +26,7 @@ pub mod payments;
 pub mod report;
 pub mod vendors;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -35,15 +36,18 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
-use tpt_erp_entity::{InMemoryRepository, Pagination, Principal, Repository, RepositoryError};
+use tpt_erp_entity::{
+    InMemoryRepository, Pagination, Principal, Repository, RepositoryError, Versioned,
+};
 use tpt_erp_ledger::{AccountId, EntrySide, LedgerEntry};
 use tpt_erp_primitives::{Id, Money, Usd};
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
 use gl::coa::DemoAccounts;
-use gl::journal::{JournalEngine, JournalError};
+use gl::journal::{JournalEngine, JournalError, JournalSnapshot};
 
 use crate::bills::BillRow;
 use crate::payments::{BankChangeRow, PaymentRecord};
@@ -70,7 +74,7 @@ pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
 
 /// Everything the payables book holds, behind one lock so that a bill cannot be approved or paid
 /// twice by racing requests.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) bills: Vec<BillRow>,
     pub(crate) payments: Vec<PaymentRecord>,
@@ -78,6 +82,39 @@ pub(crate) struct Store {
     pub(crate) bank_accounts: Vec<(Id<Vendor>, String)>,
     /// Bank-account changes waiting for a second person.
     pub(crate) pending_bank: Vec<BankChangeRow>,
+}
+
+/// Why an ap snapshot could not be saved or restored.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    /// The file could not be read, written or renamed.
+    #[error("snapshot file: {0}")]
+    Io(#[from] std::io::Error),
+    /// The file is not an ap snapshot this version can read.
+    #[error("snapshot format: {0}")]
+    Format(#[from] serde_json::Error),
+    /// The ledger part of the snapshot could not be restored.
+    #[error("ledger: {0}")]
+    Journal(#[from] gl::journal::SnapshotError),
+}
+
+/// What an ap snapshot holds (ask A9, payables): vendors, the bill and payment book, the ledger the
+/// book posts to, and the demo accounts the ledger posts against.
+#[derive(Deserialize)]
+pub struct ApSnapshot {
+    vendors: Vec<Versioned<VendorRow>>,
+    store: Store,
+    journal: JournalSnapshot<Usd>,
+    coa: DemoAccounts<Usd>,
+}
+
+/// The borrowed form written to disk, so the book need not be cloned to be saved.
+#[derive(Serialize)]
+struct ApSnapshotRef<'a> {
+    vendors: Vec<Versioned<VendorRow>>,
+    store: &'a Store,
+    journal: JournalSnapshot<Usd>,
+    coa: &'a DemoAccounts<Usd>,
 }
 
 /// The payables application: vendors, bills, payments and the vertical's own ledger.
@@ -102,6 +139,47 @@ impl ApApp {
             journal: Arc::new(journal),
             coa,
         }
+    }
+
+    /// Write the vendors, the bill and payment book, and the ledger to `path` (ask A9, payables).
+    /// Written beside `path` and renamed over it, so a crash leaves the previous snapshot whole.
+    pub async fn save_snapshot(&self, path: &Path) -> Result<(), SnapshotError> {
+        let bytes = {
+            let store = self.store.lock().await;
+            serde_json::to_vec_pretty(&ApSnapshotRef {
+                vendors: self.vendors.export(),
+                store: &*store,
+                journal: self.journal.snapshot(),
+                coa: &self.coa,
+            })?
+        };
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, &bytes)?;
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// Restore the state saved at `path`. A missing file is an empty payables book, so a first run
+    /// starts clean.
+    pub fn restore(tenant: TenantId, path: &Path) -> Result<Self, SnapshotError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::new(tenant));
+            }
+            Err(error) => return Err(SnapshotError::Io(error)),
+        };
+        let snapshot: ApSnapshot = serde_json::from_slice(&bytes)?;
+        let journal = JournalEngine::restore(tenant, snapshot.journal)?;
+        let vendors = InMemoryRepository::new();
+        vendors.import(snapshot.vendors);
+        Ok(Self {
+            tenant,
+            vendors: Arc::new(vendors),
+            store: Arc::new(Mutex::new(snapshot.store)),
+            journal: Arc::new(journal),
+            coa: snapshot.coa,
+        })
     }
 
     /// The router, to be nested under `/ap`.

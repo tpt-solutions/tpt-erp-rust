@@ -21,6 +21,7 @@ serde_json = { workspace = true }
 rust_decimal = { workspace = true }
 chrono = { workspace = true }
 axum = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true }

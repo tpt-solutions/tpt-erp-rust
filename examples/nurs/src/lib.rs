@@ -14,6 +14,7 @@
 //! [`Principal`]; a request without one gets 401.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -107,7 +108,7 @@ pub enum OrderStatus {
 }
 
 /// A variety with its sell price per plant.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VarietyRow {
     pub id: Id<Variety>,
     pub name: String,
@@ -116,7 +117,7 @@ pub struct VarietyRow {
 }
 
 /// A bench or bay, with a capacity in plants.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocationRow {
     pub id: Id<Location>,
     pub name: String,
@@ -125,7 +126,7 @@ pub struct LocationRow {
 }
 
 /// A batch of one variety. `cost` is the total carried at cost; `count` is the live plant count.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchRow {
     pub id: Id<Batch>,
     pub variety: Id<Variety>,
@@ -140,7 +141,7 @@ pub struct BatchRow {
 }
 
 /// A growing-stage loss, kept for history.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LossRow {
     pub batch: Id<Batch>,
     pub count: u32,
@@ -149,7 +150,7 @@ pub struct LossRow {
 }
 
 /// A plant-health record: an inspection, and any treatment with its withdrawal date.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthRow {
     pub batch: Id<Batch>,
     pub inspection: String,
@@ -158,14 +159,14 @@ pub struct HealthRow {
 }
 
 /// Plants reserved from a batch for an order.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Allocation {
     pub batch: Id<Batch>,
     pub quantity: u32,
 }
 
 /// A customer order for one variety.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderRow {
     pub id: Id<Order>,
     pub customer: String,
@@ -178,7 +179,7 @@ pub struct OrderRow {
 }
 
 /// Every record in the vertical, behind one lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) varieties: Vec<VarietyRow>,
     pub(crate) locations: Vec<LocationRow>,

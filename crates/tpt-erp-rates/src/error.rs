@@ -38,4 +38,12 @@ pub enum RatesError {
     /// A decimal overflowed.
     #[error("amount overflow")]
     Overflow,
+    /// The card's plugin asked to move the total further than the card's bound allows.
+    #[error("plugin adjustment {adjustment} exceeds the card's bound of {bound}")]
+    AdjustmentOutOfBounds {
+        /// The adjustment the plugin returned.
+        adjustment: Decimal,
+        /// The bound on the card.
+        bound: Decimal,
+    },
 }

@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// One part on hand: how many, and what each costs on average.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartStock {
     pub sku: String,
     pub qty: Decimal,

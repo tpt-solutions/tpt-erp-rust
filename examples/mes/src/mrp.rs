@@ -30,7 +30,7 @@ pub struct BomNode {
 }
 
 /// Per-part requirement computed by the explosion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartRequirement {
     /// Total gross demand for the part across the whole BOM.
     pub gross: u64,
@@ -45,7 +45,7 @@ pub struct PartRequirement {
 }
 
 /// The result of an MRP explosion: requirements per part plus the critical-path lead time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MrpPlan {
     pub requirements: HashMap<Id<Part>, PartRequirement>,
     /// Longest cumulative lead time (days) along any root-to-leaf path — the time until

@@ -44,7 +44,7 @@ pub struct Allocation {
 }
 
 /// A payment that has been posted.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaymentRecord {
     pub id: Id<Payment>,
     pub allocations: Vec<Allocation>,
@@ -56,7 +56,7 @@ pub struct PaymentRecord {
 }
 
 /// A requested bank-account change, waiting for a second person.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankChangeRow {
     pub id: Id<BankChange>,
     pub vendor: Id<Vendor>,

@@ -14,8 +14,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tpt_erp_bus::EventBus;
+use tpt_erp_tenant::TenantId;
 
 use crate::geo::LatLng;
+use crate::positions::telemetry_subject;
 
 /// A decoded GPS event from a vehicle. Deserialises too, so a subscriber can read a batch back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,17 +70,24 @@ pub struct IngestStats {
 /// Run the ingestion pipeline to completion.
 ///
 /// * `source` yields raw payloads (one per message).
-/// * `bus` receives batched events on the `gps.telemetry` subject.
+/// * `bus` receives batched events on the tenant's telemetry subject, [`telemetry_subject`].
+/// * `tenant` is the tenant whose vehicles the frames belong to.
 /// * `batch` is the max events per bus publish (batches cut latency vs. message count).
 ///
 /// Back-pressure is applied naturally: `await`ing the bus throttles the decode stage
 /// instead of unbounded buffering, so a slow consumer cannot OOM the ingester.
-pub async fn run_pipeline<S>(mut source: S, bus: &dyn EventBus, batch: usize) -> IngestStats
+pub async fn run_pipeline<S>(
+    mut source: S,
+    bus: &dyn EventBus,
+    tenant: &TenantId,
+    batch: usize,
+) -> IngestStats
 where
     S: Stream<Item = Vec<u8>> + Unpin + Send,
 {
     let mut stats = IngestStats::default();
     let start = Instant::now();
+    let subject = telemetry_subject(tenant);
     let mut buf: Vec<GpsEvent> = Vec::with_capacity(batch.max(1));
 
     while let Some(msg) = source.next().await {
@@ -90,22 +99,22 @@ where
             None => stats.unparsed += 1,
         }
         if buf.len() >= batch {
-            publish_batch(&buf, bus).await;
+            publish_batch(&buf, bus, &subject).await;
             stats.published += buf.len() as u64;
             buf.clear();
         }
     }
     if !buf.is_empty() {
-        publish_batch(&buf, bus).await;
+        publish_batch(&buf, bus, &subject).await;
         stats.published += buf.len() as u64;
     }
     stats.elapsed = start.elapsed();
     stats
 }
 
-async fn publish_batch(events: &[GpsEvent], bus: &dyn EventBus) {
+async fn publish_batch(events: &[GpsEvent], bus: &dyn EventBus, subject: &str) {
     let payload = serde_json::to_vec(events).unwrap_or_default();
-    let _ = bus.publish("gps.telemetry", &payload).await;
+    let _ = bus.publish(subject, &payload).await;
 }
 
 /// A synthetic message source for load tests / benchmarks. Generates `count` JSON GPS
@@ -169,7 +178,7 @@ mod tests {
     async fn pipeline_decodes_and_publishes() {
         let bus = InMemoryBus::new();
         let source = synthetic_source(1_000, 1);
-        let stats = run_pipeline(source, &bus, 100).await;
+        let stats = run_pipeline(source, &bus, &crate::demo_tenant(), 100).await;
         assert_eq!(stats.decoded, 1_000);
         assert_eq!(stats.unparsed, 0);
         assert_eq!(stats.published, 1_000);
@@ -185,7 +194,7 @@ mod tests {
             let bus = InMemoryBus::new();
             let count = 50_000;
             let source = synthetic_source(count, 99);
-            let stats = run_pipeline(source, &bus, 256).await;
+            let stats = run_pipeline(source, &bus, &crate::demo_tenant(), 256).await;
             let per_sec = count as f64 / stats.elapsed.as_secs_f64();
             println!(
                 "ingested {count} GPS frames in {:?} (~{per_sec:.0} msg/sec)",

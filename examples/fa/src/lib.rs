@@ -24,6 +24,7 @@
 //!   is 412. Only a draft asset is edited.
 
 pub mod routes;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -82,7 +83,7 @@ pub enum Method {
 }
 
 /// A class of asset with its depreciation rules.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryRow {
     pub id: Id<Category>,
     pub name: String,
@@ -111,7 +112,7 @@ pub enum AssetStatus {
 }
 
 /// One month of the depreciation schedule.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeriodRow {
     /// `YYYY-MM`.
     pub period: String,
@@ -121,7 +122,7 @@ pub struct PeriodRow {
 }
 
 /// The outcome of disposing of an asset.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisposalRow {
     pub date: NaiveDate,
     pub proceeds: Money<Usd>,
@@ -131,7 +132,7 @@ pub struct DisposalRow {
 }
 
 /// A fixed asset.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetRow {
     pub id: Id<Asset>,
     pub tag: String,
@@ -152,7 +153,7 @@ pub struct AssetRow {
 }
 
 /// A depreciation run for one period.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRow {
     pub id: Id<DepreciationRun>,
     pub period: String,
@@ -161,7 +162,7 @@ pub struct RunRow {
 }
 
 /// Everything the register holds, behind one lock so that a run and its postings stay in step.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) categories: Vec<CategoryRow>,
     pub(crate) assets: Vec<AssetRow>,

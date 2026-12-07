@@ -1,0 +1,18 @@
+[package]
+name = "rate-adjust"
+description = "Rate-card adjustment Wasm plugin for TPT ERP (computation-only, plugin world): a bounded rebate after the rules."
+readme = "README.md"
+keywords = ["erp", "wasm", "plugin", "rate-cards"]
+categories = ["wasm", "development-tools"]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tpt-erp-plugin-sdk = { path = "../../../crates/tpt-erp-plugin-sdk" }
+serde_json = "1"
+
+[workspace]

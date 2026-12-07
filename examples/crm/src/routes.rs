@@ -943,7 +943,7 @@ async fn win_deal(
         account: deal.account,
         target: req.target,
         amount: deal.amount,
-        status: "requested",
+        status: "requested".to_string(),
         owner: deal.owner.clone(),
     };
     store.handoffs.push(handoff.clone());

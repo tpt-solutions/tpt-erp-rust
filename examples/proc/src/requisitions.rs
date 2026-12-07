@@ -68,7 +68,7 @@ pub struct RequisitionLine {
 }
 
 /// A requisition.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequisitionRow {
     pub id: Id<Requisition>,
     pub requester: Option<String>,

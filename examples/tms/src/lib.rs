@@ -60,7 +60,6 @@ pub struct ScoreResponse {
 /// The reference TMS application bundle.
 #[derive(Clone)]
 pub struct TmsApp {
-    #[allow(dead_code)]
     tenant: TenantId,
     pub dispatch: Arc<tokio::sync::Mutex<DispatchEngine>>,
     pub bus: Option<Arc<dyn tpt_erp_bus::EventBus>>,
@@ -101,14 +100,15 @@ impl TmsApp {
         self
     }
 
-    /// Start the position feed: every batch published on `gps.telemetry` is recorded in the
-    /// position store. Returns the feed's task, or `None` when no bus is attached, in which case
-    /// nothing is subscribed and `GET /tms/positions` stays empty.
+    /// Start the position feed: every batch published on this tenant's telemetry subject
+    /// ([`positions::telemetry_subject`]) is recorded in the position store. Returns the feed's
+    /// task, or `None` when no bus is attached, in which case nothing is subscribed and
+    /// `GET /tms/positions` stays empty.
     pub async fn start_position_feed(
         &self,
     ) -> Result<Option<tokio::task::JoinHandle<()>>, tpt_erp_bus::BusError> {
         match &self.bus {
-            Some(bus) => positions::feed(self.positions.clone(), bus.as_ref())
+            Some(bus) => positions::feed(self.positions.clone(), bus.as_ref(), &self.tenant)
                 .await
                 .map(Some),
             None => Ok(None),

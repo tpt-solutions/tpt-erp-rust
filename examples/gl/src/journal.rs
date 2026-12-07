@@ -569,6 +569,99 @@ impl<C: Currency> Projector for JournalProjection<C> {
     }
 }
 
+/// Why a journal snapshot could not be restored.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    /// The snapshot was taken by a build with a different number of shards, so its slots do not line up.
+    #[error("snapshot has {found} shards; this build has {expected}")]
+    ShardCount {
+        /// The shard count in the snapshot.
+        found: usize,
+        /// The shard count this build uses.
+        expected: usize,
+    },
+    /// A stored event is not a posted leg.
+    #[error("a stored event is not a posted leg: {0}")]
+    Leg(String),
+}
+
+/// A journal's durable state (ask A9, ledger). Each shard's event log is kept in its own slot, so a
+/// posting lands in the same shard after a restore. Balances are not stored: restore rebuilds them by
+/// applying each posted leg. The bus and read-model cache are not part of the snapshot; attach them
+/// again after restoring.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct JournalSnapshot<C: Currency> {
+    /// The chart of accounts.
+    pub accounts: Vec<crate::coa::Account<C>>,
+    /// One event log per shard, in shard order.
+    pub shards: Vec<Vec<tpt_erp_ledger::StoredEvent<AccountId>>>,
+    /// The reporting rate each account's balance was established at.
+    pub book_rates: Vec<(AccountId, rust_decimal::Decimal)>,
+    /// The status of each accounting period.
+    pub period_status: Vec<(String, PeriodStatus)>,
+}
+
+impl<C> JournalEngine<C>
+where
+    C: Currency + Serialize + serde::de::DeserializeOwned,
+{
+    /// Capture the journal's durable state, shard by shard.
+    pub fn snapshot(&self) -> JournalSnapshot<C> {
+        JournalSnapshot {
+            accounts: self.coa.iter().cloned().collect(),
+            shards: self
+                .shards
+                .iter()
+                .map(|shard| shard.lock().store.events().to_vec())
+                .collect(),
+            book_rates: self
+                .book_rates
+                .lock()
+                .iter()
+                .map(|(account, rate)| (*account, *rate))
+                .collect(),
+            period_status: self
+                .period_status
+                .lock()
+                .iter()
+                .map(|(period, status)| (period.clone(), status.clone()))
+                .collect(),
+        }
+    }
+
+    /// Rebuild a journal from a snapshot taken by [`JournalEngine::snapshot`]. Balances are recomputed
+    /// from the posted legs, so they cannot drift from the log.
+    pub fn restore(tenant: TenantId, snapshot: JournalSnapshot<C>) -> Result<Self, SnapshotError> {
+        if snapshot.shards.len() != SHARDS {
+            return Err(SnapshotError::ShardCount {
+                found: snapshot.shards.len(),
+                expected: SHARDS,
+            });
+        }
+        let mut coa = ChartOfAccounts::new();
+        for account in snapshot.accounts {
+            coa.add(account);
+        }
+        let engine = Self::new(tenant, coa);
+        for (slot, events) in snapshot.shards.into_iter().enumerate() {
+            let mut shard = engine.shards[slot].lock();
+            for stored in events {
+                let leg: PostedLeg<C> = serde_json::from_value(stored.payload.clone())
+                    .map_err(|error| SnapshotError::Leg(error.to_string()))?;
+                shard.apply_leg(&leg);
+                shard.store.append(tpt_erp_ledger::Event {
+                    aggregate_id: stored.aggregate_id,
+                    event_type: stored.event_type,
+                    payload: stored.payload,
+                });
+            }
+        }
+        *engine.book_rates.lock() = snapshot.book_rates.into_iter().collect();
+        *engine.period_status.lock() = snapshot.period_status.into_iter().collect();
+        Ok(engine)
+    }
+}
+
 /// Build a demo USD journal (sample chart of accounts) for examples/tests/UI.
 pub fn demo(tenant: TenantId) -> (JournalEngine<Usd>, DemoAccounts<Usd>) {
     let (coa, demo) = crate::coa::demo_coa::<Usd>();
@@ -614,6 +707,52 @@ mod tests {
             eng.balance_of(d.common_stock).credits.amount(),
             Decimal::from(100)
         );
+    }
+
+    #[tokio::test]
+    async fn a_journal_survives_a_snapshot_with_its_balances_and_legs() {
+        let (eng, d) = demo_engine();
+        eng.post_transaction(
+            vec![
+                leg(d.cash, EntrySide::Debit, 100),
+                leg(d.common_stock, EntrySide::Credit, 100),
+            ],
+            "2026-01",
+            "investment",
+        )
+        .await
+        .unwrap();
+
+        // Through JSON, as a snapshot file would hold it.
+        let json = serde_json::to_string(&eng.snapshot()).unwrap();
+        let snapshot: JournalSnapshot<Usd> = serde_json::from_str(&json).unwrap();
+        let restored = JournalEngine::restore(crate::demo_tenant(), snapshot).unwrap();
+
+        assert_eq!(restored.balance_of(d.cash).debits.amount(), Decimal::from(100));
+        assert_eq!(
+            restored.balance_of(d.common_stock).credits.amount(),
+            Decimal::from(100)
+        );
+        assert_eq!(restored.periods().unwrap(), eng.periods().unwrap());
+        assert_eq!(
+            restored.recorded_legs(None).unwrap().len(),
+            eng.recorded_legs(None).unwrap().len()
+        );
+        assert_eq!(restored.chart_of_accounts().len(), eng.chart_of_accounts().len());
+
+        // A posting after the restore continues the same log.
+        restored
+            .post_transaction(
+                vec![
+                    leg(d.cash, EntrySide::Debit, 5),
+                    leg(d.common_stock, EntrySide::Credit, 5),
+                ],
+                "2026-01",
+                "more",
+            )
+            .await
+            .unwrap();
+        assert_eq!(restored.balance_of(d.cash).debits.amount(), Decimal::from(105));
     }
 
     #[tokio::test]

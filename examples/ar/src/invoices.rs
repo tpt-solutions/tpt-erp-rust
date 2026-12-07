@@ -89,7 +89,7 @@ pub struct InvoiceLine {
 }
 
 /// A payment received against an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaymentRow {
     pub id: Id<Payment>,
     pub amount: Money<Usd>,
@@ -99,7 +99,7 @@ pub struct PaymentRow {
 }
 
 /// A credit note against an invoice.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreditNote {
     pub id: Id<CreditMemo>,
     pub number: String,
@@ -112,7 +112,7 @@ pub struct CreditNote {
 }
 
 /// An invoice, with its totals and everything applied to it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvoiceRow {
     pub id: Id<Invoice>,
     pub customer: Id<Customer>,
@@ -134,10 +134,12 @@ pub struct InvoiceRow {
 
 /// Everything the receivables book holds. Behind one lock, so numbers are gap-free and two
 /// requests cannot both issue or pay the same invoice.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Store {
     pub invoices: Vec<InvoiceRow>,
     pub credit_notes: Vec<CreditNote>,
+    /// Late fees priced through a rate card. Kept with the invoice, with the breakdown.
+    pub late_fees: Vec<LateFee>,
     pub next_invoice_number: u64,
     pub next_credit_number: u64,
 }
@@ -251,8 +253,124 @@ pub fn routes(app: ArApp) -> Router {
         .route("/invoices/{id}/issue", post(issue_invoice))
         .route("/invoices/{id}/void", post(void_invoice))
         .route("/invoices/{id}/payments", post(record_payment))
+        .route(
+            "/invoices/{id}/late-fees",
+            get(list_late_fees).post(charge_late_fee),
+        )
         .route("/credit-notes", post(create_credit_note))
         .with_state(app)
+}
+
+/// A late fee priced by a rate card (ask A34, slice 3b). The evaluation is the breakdown: which rules
+/// applied, their amounts, the card version and the total. Recorded only; it is not yet added to the
+/// invoice balance or posted to the ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LateFee {
+    pub invoice: Id<Invoice>,
+    pub as_of: NaiveDate,
+    pub days_overdue: i64,
+    pub balance_at: Money<Usd>,
+    pub evaluation: tpt_erp_rates::Evaluation,
+    pub created_by: Option<String>,
+}
+
+/// The late-fee request: the card, an optional pinned published version, and the date to charge as of.
+#[derive(Debug, Deserialize)]
+pub struct LateFeeBody {
+    pub card: Id<tpt_erp_rates::CardEntity>,
+    #[serde(default)]
+    pub version: Option<u32>,
+    pub as_of: NaiveDate,
+}
+
+/// `GET /ar/invoices/{id}/late-fees`: the late fees charged on an invoice, with their breakdowns.
+async fn list_late_fees(
+    State(app): State<ArApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Invoice>>,
+) -> Response {
+    if let Err(refusal) = require(principal, READ_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock().await;
+    if !store.invoices.iter().any(|inv| inv.id == id) {
+        return json_error(StatusCode::NOT_FOUND, "invoice not found");
+    }
+    let fees: Vec<&LateFee> = store.late_fees.iter().filter(|f| f.invoice == id).collect();
+    Json(fees).into_response()
+}
+
+/// `POST /ar/invoices/{id}/late-fees`: price a late fee on an issued invoice that has a balance,
+/// through a rate card. The fact date is `as_of`, `qty` is the days past due, and `base` is the
+/// balance. One fee per invoice per `as_of` date.
+///
+/// Errors: 400; 401; 403; 404 invoice or card; 409 not overdue, no balance, or already charged for
+/// that date; 422 the card refused the facts; 503 no rate service is wired.
+async fn charge_late_fee(
+    State(app): State<ArApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Invoice>>,
+    body: Bytes,
+) -> Response {
+    let actor = match require(principal, BILLER_ROLES) {
+        Ok(p) => p.subject,
+        Err(refusal) => return *refusal,
+    };
+    let req: LateFeeBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let Some(rates) = app.rates.clone() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "rate service is not configured");
+    };
+
+    let mut store = app.store.lock().await;
+    let Some(inv) = store.invoices.iter().find(|inv| inv.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "invoice not found");
+    };
+    if !matches!(inv.status, InvoiceStatus::Issued | InvoiceStatus::PartiallyPaid) {
+        return json_error(StatusCode::CONFLICT, "late fees apply to issued invoices only");
+    }
+    if inv.balance.amount() <= Decimal::ZERO {
+        return json_error(StatusCode::CONFLICT, "invoice has no balance");
+    }
+    if req.as_of <= inv.due {
+        return json_error(StatusCode::CONFLICT, "invoice is not past due on that date");
+    }
+    if store
+        .late_fees
+        .iter()
+        .any(|f| f.invoice == id && f.as_of == req.as_of)
+    {
+        return json_error(StatusCode::CONFLICT, "a late fee is already charged for that date");
+    }
+    let days_overdue = (req.as_of - inv.due).num_days();
+    let balance_at = inv.balance;
+
+    let facts = tpt_erp_rates::Facts {
+        date: req.as_of,
+        qty: Decimal::from(days_overdue),
+        base: balance_at.amount(),
+        attrs: Default::default(),
+    };
+    let evaluation = match rates.price(req.card, req.version, &facts).await {
+        Ok(ev) => ev,
+        Err(rates::PriceError::UnknownCard) => {
+            return json_error(StatusCode::NOT_FOUND, "rate card not found");
+        }
+        Err(error) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()),
+    };
+
+    let fee = LateFee {
+        invoice: id,
+        as_of: req.as_of,
+        days_overdue,
+        balance_at,
+        evaluation,
+        created_by: actor,
+    };
+    store.late_fees.push(fee.clone());
+    (StatusCode::CREATED, Json(fee)).into_response()
 }
 
 /// The header and lines of an invoice, as sent on create and on edit.
