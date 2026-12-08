@@ -60,6 +60,9 @@ pub enum SagaError {
     /// The saga failed and fully compensated; `stage` is how far it got.
     #[error("order saga compensated at stage {0:?}")]
     Compensated(SagaStage),
+    /// The reserved lines add up to more than a money amount can hold.
+    #[error("order total is too large")]
+    Overflow,
 }
 
 /// Order saga orchestrator.
@@ -128,7 +131,13 @@ impl OrderSaga {
                 .await?;
             if let Some((hold, qty)) = reserved {
                 holds.push((line.sku, hold));
-                total += line.unit_price * Decimal::from(qty);
+                let line_total = line
+                    .unit_price
+                    .checked_mul_decimal(Decimal::from(qty))
+                    .map_err(|_| SagaError::Overflow)?;
+                total = total
+                    .checked_add(line_total)
+                    .map_err(|_| SagaError::Overflow)?;
             }
             if let Some((_, qty)) = backorder {
                 backorders.push(SagaLine {

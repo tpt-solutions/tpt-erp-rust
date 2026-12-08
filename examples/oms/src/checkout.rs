@@ -60,6 +60,9 @@ pub struct CheckoutOutcome {
 pub enum OmsError {
     #[error("saga failed: {0}")]
     Saga(#[from] SagaError),
+    /// The basket's prices and quantities add up to more than a money amount can hold.
+    #[error("basket total is too large")]
+    Overflow,
 }
 
 /// A boxed `EventBus` carried behind an `Arc` so it can be cloned into route state.
@@ -140,10 +143,16 @@ impl OmsApp {
         let mut total = Money::<Usd>::zero();
         let mut promo_applied = false;
 
+        // Prices and quantities come from the customer: every step is checked. A price too large
+        // to express in cents is refused; it must not be priced as zero.
+        let too_large = || OmsError::Overflow;
         for l in &lines {
-            let unit_cents = (l.unit_price.amount() * Decimal::from(100))
-                .to_i64()
-                .unwrap_or(0);
+            let unit_cents = l
+                .unit_price
+                .amount()
+                .checked_mul(Decimal::from(100))
+                .and_then(|cents| cents.to_i64())
+                .ok_or_else(too_large)?;
             let final_cents = match promo.discount(&l.sku.as_str(), l.qty as u64, unit_cents) {
                 Some(c) if c < unit_cents => {
                     promo_applied = true;
@@ -153,8 +162,17 @@ impl OmsApp {
             };
             let final_price = Money::<Usd>::new(Decimal::from(final_cents) / Decimal::from(100));
 
-            subtotal += l.unit_price * Decimal::from(l.qty);
-            total += final_price * Decimal::from(l.qty);
+            let line_subtotal = l
+                .unit_price
+                .checked_mul_decimal(Decimal::from(l.qty))
+                .map_err(|_| too_large())?;
+            let line_total = final_price
+                .checked_mul_decimal(Decimal::from(l.qty))
+                .map_err(|_| too_large())?;
+            subtotal = subtotal
+                .checked_add(line_subtotal)
+                .map_err(|_| too_large())?;
+            total = total.checked_add(line_total).map_err(|_| too_large())?;
             saga_lines.push(SagaLine {
                 sku: l.sku,
                 qty: l.qty,
@@ -257,6 +275,10 @@ async fn checkout_handler(
         Ok(outcome) => Json(outcome).into_response(),
         // The saga already compensated or failed at a named stage. The message says that and
         // no backend text, so it is a rule conflict (409), not a server fault.
+        Err(OmsError::Overflow | OmsError::Saga(SagaError::Overflow)) => json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the basket total is too large",
+        ),
         Err(OmsError::Saga(_)) => json_error(
             StatusCode::CONFLICT,
             "checkout could not be completed; the basket was not kept",
@@ -317,6 +339,28 @@ mod tests {
             qty,
             unit_price: Money::<Usd>::from_major(price),
         }
+    }
+
+    #[tokio::test]
+    async fn an_oversized_price_is_refused_not_priced_as_zero() {
+        let tenant = crate::reservation::demo_tenant();
+        let app = OmsApp::new(tenant);
+        let sku = Id::new();
+        app.reservation.receive(sku, 10).await.unwrap();
+        // Beyond what cents can hold: it used to be priced as zero.
+        let huge = CheckoutLine {
+            sku,
+            qty: 1,
+            unit_price: Money::<Usd>::new(Decimal::MAX / Decimal::TWO),
+        };
+        let result = app.checkout(vec![huge]).await;
+        assert!(
+            matches!(result, Err(OmsError::Overflow)),
+            "{:?}",
+            result.err()
+        );
+        // Nothing was reserved or billed.
+        assert_eq!(app.reservation.available(sku), 10);
     }
 
     #[tokio::test]
