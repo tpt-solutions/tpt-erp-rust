@@ -99,6 +99,17 @@ pub struct Versioned<E> {
     pub version: Version,
 }
 
+/// Outcome of a conditional delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    /// The row was removed.
+    Deleted,
+    /// No row has this id.
+    NotFound,
+    /// The row's version no longer matches the one the caller expected. Nothing was removed.
+    VersionMismatch { current: Version },
+}
+
 /// Outcome of a conditional replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplaceOutcome<E> {
@@ -189,6 +200,14 @@ pub trait Repository<E: EntityTable>: Send + Sync + 'static {
 
     /// Delete an entity, returning `true` if something was removed.
     async fn delete(&self, id: E::Id) -> Result<bool, RepositoryError>;
+
+    /// Delete an entity, but only if its stored version still equals `expected`. `None` means
+    /// unconditional. The check and the removal must be atomic, as for [`Self::replace_versioned`].
+    async fn delete_versioned(
+        &self,
+        id: E::Id,
+        expected: Option<Version>,
+    ) -> Result<DeleteOutcome, RepositoryError>;
 }
 
 /// A thread-safe in-memory [`Repository`] — handy for tests, demos, and the
@@ -325,6 +344,25 @@ where
 
     async fn delete(&self, id: E::Id) -> Result<bool, RepositoryError> {
         Ok(self.store.lock().remove(&id).is_some())
+    }
+
+    async fn delete_versioned(
+        &self,
+        id: E::Id,
+        expected: Option<Version>,
+    ) -> Result<DeleteOutcome, RepositoryError> {
+        // The lock is held across the check and the removal.
+        let mut guard = self.store.lock();
+        let Some(slot) = guard.get(&id) else {
+            return Ok(DeleteOutcome::NotFound);
+        };
+        if expected.is_some_and(|e| e != slot.version) {
+            return Ok(DeleteOutcome::VersionMismatch {
+                current: slot.version,
+            });
+        }
+        guard.remove(&id);
+        Ok(DeleteOutcome::Deleted)
     }
 }
 

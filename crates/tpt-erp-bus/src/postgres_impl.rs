@@ -38,11 +38,11 @@
 //! - A consumer that is abandoned but still has a cursor row holds back pruning of
 //!   the messages it matches. There is no API to delete a consumer yet.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::stream;
 use parking_lot::Mutex;
@@ -62,6 +62,9 @@ const ERROR_BACKOFF: Duration = Duration::from_secs(1);
 const BATCH_SIZE: i64 = 128;
 /// Deliveries a message may receive unacknowledged before it is dead-lettered by default.
 pub const DEFAULT_MAX_DELIVERIES: u32 = 5;
+
+/// How long a delivered message may go unacknowledged before the live stream hands it out again.
+pub const DEFAULT_LEASE: Duration = Duration::from_secs(30);
 
 /// Count one more delivery of a message for a consumer and return the new total.
 const BUMP_ATTEMPTS_SQL: &str = "
@@ -108,6 +111,15 @@ CREATE TABLE IF NOT EXISTS tpt_bus_dead_letters (
     deliveries      INTEGER NOT NULL,
     dead_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (consumer, subject, seq)
+);
+CREATE TABLE IF NOT EXISTS tpt_bus_replays (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    consumer        TEXT NOT NULL,
+    subject         TEXT NOT NULL,
+    seq             BIGINT NOT NULL,
+    message_subject TEXT NOT NULL,
+    payload         BYTEA NOT NULL,
+    UNIQUE (consumer, subject, seq)
 );
 INSERT INTO tpt_bus_cursors (consumer, subject, cursor)
 SELECT name, name, cursor FROM tpt_bus_consumers
@@ -180,6 +192,7 @@ pub struct PostgresBus {
     pool: PgPool,
     live: LiveSet,
     max_deliveries: u32,
+    lease: Duration,
 }
 
 /// A message that exceeded its delivery limit and was moved aside.
@@ -221,6 +234,7 @@ impl PostgresBus {
             pool,
             live: Arc::default(),
             max_deliveries: DEFAULT_MAX_DELIVERIES,
+            lease: DEFAULT_LEASE,
         })
     }
 
@@ -229,6 +243,57 @@ impl PostgresBus {
     pub fn with_max_deliveries(mut self, max_deliveries: u32) -> Self {
         self.max_deliveries = max_deliveries.max(1);
         self
+    }
+
+    /// How long a delivered message may go unacknowledged before the live stream hands it out
+    /// again. Defaults to [`DEFAULT_LEASE`].
+    pub fn with_lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
+        self
+    }
+
+    /// Requeue the dead letter `seq` of `consumer` on `subject`. The consumer receives it again, ahead
+    /// of new messages, the next time it subscribes, and it is removed from the dead-letter list in the
+    /// same transaction. The consumer's cursor does not move and other consumers never see it. Returns
+    /// `false` when there is no such dead letter.
+    pub async fn requeue_dead_letter(
+        &self,
+        consumer: &str,
+        subject: &str,
+        seq: i64,
+    ) -> Result<bool, BusError> {
+        let mut tx = self.pool.begin().await.map_err(backend_err)?;
+        let row = sqlx::query(
+            "DELETE FROM tpt_bus_dead_letters \
+             WHERE consumer = $1 AND subject = $2 AND seq = $3 \
+             RETURNING message_subject, payload",
+        )
+        .bind(consumer)
+        .bind(subject)
+        .bind(seq)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend_err)?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let message_subject: String = row.try_get("message_subject").map_err(backend_err)?;
+        let payload: Vec<u8> = row.try_get("payload").map_err(backend_err)?;
+        sqlx::query(
+            "INSERT INTO tpt_bus_replays (consumer, subject, seq, message_subject, payload) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (consumer, subject, seq) DO NOTHING",
+        )
+        .bind(consumer)
+        .bind(subject)
+        .bind(seq)
+        .bind(message_subject)
+        .bind(payload)
+        .execute(&mut *tx)
+        .await
+        .map_err(backend_err)?;
+        tx.commit().await.map_err(backend_err)?;
+        Ok(true)
     }
 
     /// Dead-lettered messages for a durable consumer on `subject`, oldest first.
@@ -330,7 +395,7 @@ impl PostgresBus {
         let tracker = Tracker {
             committed: cursor,
             delivered: cursor,
-            outstanding: BTreeSet::new(),
+            outstanding: BTreeMap::new(),
         };
         let state = Cursor {
             pool: self.pool.clone(),
@@ -340,8 +405,10 @@ impl PostgresBus {
             prefix,
             from: cursor,
             buffer: VecDeque::new(),
+            replays: VecDeque::new(),
             tracker: Arc::new(Mutex::new(tracker)),
             max_deliveries: i32::try_from(self.max_deliveries).unwrap_or(i32::MAX),
+            lease: self.lease,
             _guard: guard,
         };
         Ok(run(state))
@@ -358,16 +425,36 @@ struct Tracker {
     committed: i64,
     /// Highest sequence number handed to the application.
     delivered: i64,
-    /// Sequence numbers handed out but not yet acknowledged.
-    outstanding: BTreeSet<i64>,
+    /// Handed out but not yet acknowledged, by sequence number.
+    outstanding: BTreeMap<i64, Lease>,
+}
+
+/// An unacknowledged delivery, with what is needed to hand it out again when its lease runs out.
+struct Lease {
+    /// When it was last handed out.
+    since: Instant,
+    subject: String,
+    payload: Vec<u8>,
 }
 
 impl Tracker {
+    /// Record a delivery that is now outstanding.
+    fn hold(&mut self, seq: i64, subject: &str, payload: &[u8]) {
+        self.outstanding.insert(
+            seq,
+            Lease {
+                since: Instant::now(),
+                subject: subject.to_string(),
+                payload: payload.to_vec(),
+            },
+        );
+    }
+
     /// Record an acknowledgement and return the new cursor if it moved forward.
     fn ack(&mut self, seq: i64) -> Option<i64> {
         self.outstanding.remove(&seq);
-        let target = match self.outstanding.first() {
-            Some(&lowest) => lowest - 1,
+        let target = match self.outstanding.first_key_value() {
+            Some((&lowest, _)) => lowest - 1,
             None => self.delivered,
         };
         if target > self.committed {
@@ -376,6 +463,19 @@ impl Tracker {
         } else {
             None
         }
+    }
+
+    /// The oldest outstanding delivery whose lease has run out, if any. The lease restarts, so the
+    /// message is handed out again once per `lease` rather than on every poll. It stays outstanding,
+    /// so the cursor cannot move past it while it is redelivered.
+    fn expired(&mut self, lease: Duration) -> Option<(i64, String, Vec<u8>)> {
+        let now = Instant::now();
+        let (&seq, held) = self
+            .outstanding
+            .iter_mut()
+            .find(|(_, held)| now.duration_since(held.since) >= lease)?;
+        held.since = now;
+        Some((seq, held.subject.clone(), held.payload.clone()))
     }
 }
 
@@ -390,9 +490,13 @@ struct Cursor {
     /// Last sequence number fetched from the database.
     from: i64,
     buffer: VecDeque<(i64, String, Vec<u8>)>,
+    /// Requeued dead letters for this consumer: (replay id, subject, payload).
+    replays: VecDeque<(i64, String, Vec<u8>)>,
     tracker: Arc<Mutex<Tracker>>,
     /// Deliveries allowed before a message is dead-lettered.
     max_deliveries: i32,
+    /// How long a delivery may go unacknowledged before it is handed out again.
+    lease: Duration,
     /// Releases the consumer's live-subscription slot when the stream is dropped.
     _guard: LiveGuard,
 }
@@ -509,16 +613,66 @@ async fn dead_letter(
     let cursor = {
         let mut t = state.tracker.lock();
         t.delivered = seq;
-        t.outstanding.insert(seq);
         t.ack(seq);
         t.committed
     };
     persist_cursor(&state.pool, &state.consumer, &state.subject, cursor).await
 }
 
+/// Requeued dead letters waiting for this consumer, oldest first.
+async fn fetch_replays(state: &Cursor) -> Result<Vec<(i64, String, Vec<u8>)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, message_subject, payload FROM tpt_bus_replays \
+         WHERE consumer = $1 AND subject = $2 ORDER BY id LIMIT $3",
+    )
+    .bind(&state.consumer)
+    .bind(&state.subject)
+    .bind(BATCH_SIZE)
+    .fetch_all(&state.pool)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                r.try_get("id")?,
+                r.try_get("message_subject")?,
+                r.try_get("payload")?,
+            ))
+        })
+        .collect()
+}
+
+/// Acknowledgement for a requeued dead letter. Deleting its replay row is what finishes it.
+fn replay_ack_for(state: &Cursor, id: i64) -> AckFn {
+    let pool = state.pool.clone();
+    Box::new(move || {
+        let fut: Pin<Box<dyn Future<Output = Result<(), BusError>> + Send>> =
+            Box::pin(async move {
+                sqlx::query("DELETE FROM tpt_bus_replays WHERE id = $1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .map(|_| ())
+                    .map_err(backend_err)
+            });
+        fut
+    })
+}
+
 fn run(state: Cursor) -> MessageStream {
     Box::pin(stream::unfold(state, |mut state| async move {
         loop {
+            // An unacknowledged delivery whose lease has run out is queued to be handed out again.
+            let expired = state.tracker.lock().expired(state.lease);
+            if let Some(redo) = expired {
+                tracing::info!(consumer = %state.consumer, seq = redo.0,
+                    "lease expired; redelivering an unacknowledged message");
+                state.buffer.push_front(redo);
+            }
+            // Requeued dead letters for this consumer come before new messages.
+            if let Some((id, subject, payload)) = state.replays.pop_front() {
+                let ack = replay_ack_for(&state, id);
+                return Some((Message::with_ack(subject, payload, ack), state));
+            }
             if let Some((seq, subject, payload)) = state.buffer.pop_front() {
                 // Count this delivery. If the count is already over the limit, the message is
                 // poison: dead-letter it and carry on with the next one.
@@ -550,10 +704,22 @@ fn run(state: Cursor) -> MessageStream {
                 {
                     let mut t = state.tracker.lock();
                     t.delivered = seq;
-                    t.outstanding.insert(seq);
+                    t.hold(seq, &subject, &payload);
                 }
                 let ack = ack_for(&state, seq);
                 return Some((Message::with_ack(subject, payload, ack), state));
+            }
+            match fetch_replays(&state).await {
+                Ok(rows) => state.replays.extend(rows),
+                Err(e) => {
+                    tracing::warn!(consumer = %state.consumer, error = %e,
+                        "could not read requeued dead letters; retrying");
+                    tokio::time::sleep(ERROR_BACKOFF).await;
+                    continue;
+                }
+            }
+            if !state.replays.is_empty() {
+                continue;
             }
             match fetch(&state).await {
                 Ok(rows) if rows.is_empty() => tokio::time::sleep(POLL_INTERVAL).await,
@@ -637,7 +803,7 @@ mod tracker_tests {
         };
         for &s in seqs {
             t.delivered = s;
-            t.outstanding.insert(s);
+            t.hold(s, "subject", b"payload");
         }
         t
     }
@@ -992,6 +1158,86 @@ mod tests {
 
     /// `try_ack` resolves only after the cursor write, so the stored position is already current when
     /// it returns.
+    /// A delivery that is never acknowledged is handed out again on the same live stream once its
+    /// lease runs out, without reopening the subscription.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn expired_lease_redelivers_within_a_live_subscription() {
+        let b = bus().await.with_lease(Duration::from_millis(200));
+        let subject = unique("pgtest.lease");
+        let mut s = b.subscribe(&subject).await.unwrap();
+        b.publish(&subject, b"x").await.unwrap();
+
+        let first = s.next().await.unwrap();
+        assert_eq!(first.payload, b"x");
+        // Not acknowledged: the same message arrives again on this stream after the lease.
+        let again = tokio::time::timeout(Duration::from_secs(5), s.next())
+            .await
+            .expect("redelivery within 5s")
+            .unwrap();
+        assert_eq!(again.payload, b"x");
+        again.ack();
+        drop(first);
+    }
+
+    /// A requeued dead letter goes back to the consumer that dead-lettered it, ahead of new messages.
+    /// Other consumers never receive the replay, and it is gone from the list once requeued.
+    #[tokio::test]
+    #[ignore = "requires TPT_TEST_POSTGRES_URL"]
+    async fn requeued_dead_letter_is_redelivered_to_its_consumer_only() {
+        let b = bus().await.with_max_deliveries(1);
+        let subject = unique("pgtest.requeue");
+        b.publish(&subject, b"bad").await.unwrap();
+
+        // Two deliveries of "bad", never acknowledged: the second one exceeds the limit.
+        for _ in 0..2 {
+            let mut s = b
+                .subscribe_durable("requeue-worker", &subject, StartPosition::Beginning)
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_millis(300), s.next()).await;
+            drop(s);
+        }
+        let dead = b.dead_letters("requeue-worker", &subject).await.unwrap();
+        assert_eq!(dead.len(), 1);
+        let seq = dead[0].seq;
+
+        assert!(b.requeue_dead_letter("requeue-worker", &subject, seq).await.unwrap());
+        assert!(b.dead_letters("requeue-worker", &subject).await.unwrap().is_empty());
+        assert!(!b.requeue_dead_letter("requeue-worker", &subject, seq).await.unwrap());
+
+        // Another consumer gets "bad" once through its own cursor and never a replay of it.
+        let mut other = b
+            .subscribe_durable("other-worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        let m = other.next().await.unwrap();
+        assert_eq!(m.payload, b"bad");
+        m.ack();
+        let extra = tokio::time::timeout(Duration::from_millis(300), other.next()).await;
+        assert!(extra.is_err(), "the replay must not reach another consumer");
+
+        // The requeuing consumer receives the replay, and acknowledging it finishes the replay.
+        let mut worker = b
+            .subscribe_durable("requeue-worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        let replay = worker.next().await.unwrap();
+        assert_eq!(replay.payload, b"bad");
+        replay.try_ack().await.expect("replay ack should persist");
+        drop(worker);
+        let mut fresh = b
+            .subscribe_durable("requeue-worker", &subject, StartPosition::Beginning)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), fresh.next())
+                .await
+                .is_err(),
+            "an acknowledged replay is not delivered again"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires TPT_TEST_POSTGRES_URL"]
     async fn try_ack_resolves_after_the_cursor_is_persisted() {
@@ -1019,6 +1265,7 @@ mod tests {
             pool,
             live: Arc::default(),
             max_deliveries: DEFAULT_MAX_DELIVERIES,
+            lease: DEFAULT_LEASE,
         };
         let too_big = vec![0u8; MAX_PAYLOAD_BYTES + 1];
         let err = bus.publish("orders.created", &too_big).await.unwrap_err();
@@ -1027,5 +1274,31 @@ mod tests {
             BusError::PayloadTooLarge { actual, limit }
                 if actual == MAX_PAYLOAD_BYTES + 1 && limit == MAX_PAYLOAD_BYTES
         ));
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::{Duration, Tracker};
+
+    #[test]
+    fn expired_lease_is_handed_out_once_per_lease_period() {
+        let mut t = Tracker {
+            committed: 0,
+            delivered: 1,
+            outstanding: Default::default(),
+        };
+        t.hold(1, "orders.created", b"payload");
+
+        // A zero lease has already run out; handing the message out restarts it.
+        assert_eq!(
+            t.expired(Duration::ZERO),
+            Some((1, "orders.created".to_string(), b"payload".to_vec()))
+        );
+        // A long lease has not run out, so nothing is due.
+        assert_eq!(t.expired(Duration::from_secs(3600)), None);
+        // An acknowledged delivery is never due again.
+        t.ack(1);
+        assert_eq!(t.expired(Duration::ZERO), None);
     }
 }

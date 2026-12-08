@@ -213,6 +213,17 @@ async fn put_with_if_match(
     app.clone().oneshot(req).await.unwrap()
 }
 
+async fn delete_with_if_match(app: &axum::Router, uri: &str, if_match: Option<&str>) -> Response {
+    let mut builder = Request::builder().method("DELETE").uri(uri);
+    if let Some(v) = if_match {
+        builder = builder.header("if-match", v);
+    }
+    app.clone()
+        .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
 fn etag_of(r: &Response) -> String {
     r.headers()["etag"].to_str().unwrap().to_string()
 }
@@ -712,4 +723,37 @@ async fn csv_import_and_export_validate_and_fail_closed() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// `DELETE` honours `If-Match` as `PUT` does: a stale precondition is refused and the row stays; the
+/// current version removes it; without a header the delete is unconditional.
+#[tokio::test]
+async fn conditional_delete_honours_if_match() {
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(|req, next| {
+        inject_principal(vec![], req, next)
+    }));
+    let now = Utc::now();
+    let id = Id::<Product>::new();
+    let uri = format!("/products/{id}");
+    request(&app, "POST", "/products", Some(sample(id, "Widget", now))).await;
+    // Move the row to version 2 so version 1 is stale.
+    let r = put_with_if_match(&app, &uri, sample(id, "Renamed", now), Some("\"1\"")).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let stale = delete_with_if_match(&app, &uri, Some("\"1\"")).await;
+    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::OK);
+
+    let malformed = delete_with_if_match(&app, &uri, Some("nope")).await;
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::OK);
+
+    let current = delete_with_if_match(&app, &uri, Some("\"2\"")).await;
+    assert_eq!(current.status(), StatusCode::NO_CONTENT);
+    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::NOT_FOUND);
+
+    // Unconditional delete of a missing row is a 404, as before.
+    let gone = delete_with_if_match(&app, &uri, None).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
 }

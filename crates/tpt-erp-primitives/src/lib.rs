@@ -14,7 +14,7 @@ pub mod money;
 
 pub use currency::{Currency, Eur, Gbp, Jpy, Usd};
 pub use id::{Entity, Id, IntId};
-pub use money::Money;
+pub use money::{Money, MoneyError};
 
 /// Re-export of the `StateMachine` derive macro so downstream crates only depend on
 /// `tpt-erp-primitives` to get domain primitives and the state-machine derive.

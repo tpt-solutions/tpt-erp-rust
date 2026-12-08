@@ -30,7 +30,7 @@ use sqlx::{Postgres, QueryBuilder};
 
 use crate::entity::{ApplyFilter, EntityId, EntityTable, SqlCondition};
 use crate::repository::{
-    Page, Pagination, ReplaceOutcome, Repository, RepositoryError, Version, Versioned,
+    DeleteOutcome, Page, Pagination, ReplaceOutcome, Repository, RepositoryError, Version, Versioned,
     unversioned_get, unversioned_replace,
 };
 use crate::validation::Validatable;
@@ -253,6 +253,44 @@ where
         match current {
             None => Ok(ReplaceOutcome::NotFound),
             Some(v) => Ok(ReplaceOutcome::VersionMismatch {
+                current: version_from_db(v)?,
+            }),
+        }
+    }
+
+    async fn delete_versioned(
+        &self,
+        id: E::Id,
+        expected: Option<Version>,
+    ) -> Result<DeleteOutcome, RepositoryError> {
+        let table = check_ident(E::table_name());
+        let id_col = check_ident(E::id_column());
+        let mut tx = self.pool.begin().await.map_err(backend)?;
+        // Check and remove in one statement: the row goes only if its version still matches.
+        let deleted: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE {id_col} = $1 AND ($2::bigint IS NULL OR version = $2)              RETURNING version"
+        )))
+        .bind(id.to_string())
+        .bind(expected_param(expected))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        if deleted.is_some() {
+            tx.commit().await.map_err(backend)?;
+            return Ok(DeleteOutcome::Deleted);
+        }
+        // Nothing matched: the row is either absent or its version is stale.
+        let current: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT version FROM {table} WHERE {id_col} = $1"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        tx.commit().await.map_err(backend)?;
+        match current {
+            None => Ok(DeleteOutcome::NotFound),
+            Some(v) => Ok(DeleteOutcome::VersionMismatch {
                 current: version_from_db(v)?,
             }),
         }
@@ -640,6 +678,45 @@ where
         }
     }
 
+    async fn delete_versioned(
+        &self,
+        id: E::Id,
+        expected: Option<Version>,
+    ) -> Result<DeleteOutcome, RepositoryError> {
+        let table = check_ident(E::table_name());
+        let mut tx = self.begin().await?;
+        // Check and remove in one statement: the row goes only if its version still matches.
+        let deleted: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE tenant_id = $1 AND id = $2              AND ($3::bigint IS NULL OR version = $3) RETURNING version"
+        )))
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .bind(expected_param(expected))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        if deleted.is_some() {
+            tx.commit().await.map_err(backend)?;
+            return Ok(DeleteOutcome::Deleted);
+        }
+        // Nothing matched: the row is either absent or its version is stale.
+        let current: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT version FROM {table} WHERE tenant_id = $1 AND id = $2"
+        )))
+        .bind(&self.tenant)
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(backend)?;
+        tx.commit().await.map_err(backend)?;
+        match current {
+            None => Ok(DeleteOutcome::NotFound),
+            Some(v) => Ok(DeleteOutcome::VersionMismatch {
+                current: version_from_db(v)?,
+            }),
+        }
+    }
+
     async fn delete(&self, id: E::Id) -> Result<bool, RepositoryError> {
         let table = check_ident(E::table_name());
         let mut tx = self.begin().await?;
@@ -855,6 +932,59 @@ mod tests {
         assert_eq!(out, ReplaceOutcome::NotFound);
     }
 
+    /// Conditional delete on the shared-table repository: a stale version is refused and the row
+    /// stays, the current version removes it, and an absent id is reported as not found.
+    #[tokio::test]
+    async fn postgres_delete_versioned_is_compare_and_set() {
+        let Some(pool) = pool().await else {
+            skip_or_fail("TPT_TEST_POSTGRES_URL not set / unreachable");
+            return;
+        };
+        let _lock = lock_users_table(&pool).await;
+        sqlx::query("DROP TABLE IF EXISTS test_users_pg")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let repo = PostgresRepository::<TestUser>::new(pool.clone());
+        repo.create_table().await.unwrap();
+        repo.create(TestUser {
+            id: 11,
+            name: "a".into(),
+        })
+        .await
+        .unwrap();
+        // Move the row to version 2 so the first read is stale.
+        repo.replace_versioned(
+            11,
+            TestUser {
+                id: 11,
+                name: "b".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let out = repo
+            .delete_versioned(11, Some(Version::INITIAL))
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            DeleteOutcome::VersionMismatch {
+                current: Version(2)
+            }
+        );
+        assert_eq!(repo.get(11).await.unwrap().unwrap().name, "b");
+
+        let out = repo.delete_versioned(11, Some(Version(2))).await.unwrap();
+        assert_eq!(out, DeleteOutcome::Deleted);
+        assert!(repo.get(11).await.unwrap().is_none());
+
+        let out = repo.delete_versioned(11, None).await.unwrap();
+        assert_eq!(out, DeleteOutcome::NotFound);
+    }
+
     /// Cross-tenant isolation under RLS. Connects as a non-superuser role, because Postgres
     /// exempts superusers and BYPASSRLS roles from policies even with FORCE.
     #[tokio::test]
@@ -977,6 +1107,27 @@ mod tests {
             .unwrap();
         assert_eq!(globex.get(1).await.unwrap().unwrap().name, "globex-own");
         assert_eq!(acme.get(1).await.unwrap().unwrap().name, "acme-secret");
+
+        // Conditional delete is tenant-scoped too: a stale version is refused, and each tenant's
+        // delete touches only its own row.
+        assert_eq!(
+            acme.delete_versioned(1, Some(Version(2))).await.unwrap(),
+            DeleteOutcome::VersionMismatch {
+                current: Version::INITIAL
+            }
+        );
+        assert_eq!(acme.get(1).await.unwrap().unwrap().name, "acme-secret");
+        assert_eq!(
+            globex.delete_versioned(1, None).await.unwrap(),
+            DeleteOutcome::Deleted
+        );
+        assert!(globex.get(1).await.unwrap().is_none());
+        assert_eq!(acme.get(1).await.unwrap().unwrap().name, "acme-secret");
+        assert_eq!(
+            acme.delete_versioned(1, Some(Version::INITIAL)).await.unwrap(),
+            DeleteOutcome::Deleted
+        );
+        assert!(acme.get(1).await.unwrap().is_none());
 
         // An empty tenant is rejected up front.
         assert!(TenantPostgresRepository::<TenantItem>::new(app.clone(), "").is_err());

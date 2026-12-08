@@ -529,7 +529,7 @@
       is a compare-and-set in one statement. `GET /:id` returns `ETag: "<n>"`; `PUT /:id` honours `If-Match`
       (stale → 412, malformed → 400, absent or `*` → unconditional). Tests: `optimistic_concurrency_rejects_stale_writes`,
       `if_match_is_optional_and_validated`, `postgres_replace_versioned_is_compare_and_set`, and the tenant Postgres test.
-      Caveat: `DELETE` is still unconditional, and `If-Match` is optional (requiring it would break unversioned clients).
+      `DELETE /:id` honours `If-Match` the same way (`delete_versioned`: one conditional statement; stale → 412, missing → 404). Tests: `conditional_delete_honours_if_match`, `postgres_delete_versioned_is_compare_and_set`. `If-Match` stays optional (requiring it would break unversioned clients).
 - [x] Actually stamp `created_at/updated_at/by` audit fields — done in the generated `TptApi` handlers via `EntityTable::stamp_audit` (server-set on create; replace keeps stored `created_*`). Test `audit_fields_are_server_stamped`. Caveat (now closed by the optimistic-concurrency item): the replace used to read, then write without a version check.
 
 ### WS2 — Money & ledger correctness
@@ -602,7 +602,7 @@
       `tpt_bus_dead_letters`, readable via `PostgresBus::dead_letters`); `Message::try_ack` returns the
       persistence result (`ack()` remains fire-and-forget and logs failures); `eprintln!` → `tracing::warn!`.
       Tests: `poison_message_is_dead_lettered_after_max_deliveries`, `try_ack_resolves_after_the_cursor_is_persisted`.
-      Caveat: a dead letter has no replay API yet; redelivery within a live subscription is still not implemented.
+      DONE: redelivery within a live subscription (a lease per delivered message, default 30 s; an unacked message is handed out again when its lease expires) and dead-letter replay (`PostgresBus::requeue_dead_letter`, transactional, redelivered to its consumer only). Tests: `expired_lease_redelivers_within_a_live_subscription`, `requeued_dead_letter_is_redelivered_to_its_consumer_only`. The in-memory bus has no leases.
 - [x] `lock_timeout` on global advisory publish lock (5 s, `SET LOCAL`); startup DDL runs under its own
       advisory lock inside one transaction. Exercised against Postgres 18: the bus suite (11/11) passes.
 - [x] Run bus Postgres tests in CI (add `-p tpt-erp-bus --features postgres` + Postgres service to
@@ -640,8 +640,7 @@
 - [x] Server secrets in the chart: `TPT_JWT_SECRET` and `TPT_METRICS_TOKEN` are read from a Secret (`{{Release}}-server`,
       or `serverSecrets.existingSecret`). Render-time guards fail when a value is missing or under 32 characters, matching the
       Postgres password guard. This also fixes the server Deployment, which previously omitted the JWT secret and could not start.
-      NOT yet verified locally: helm is not installed on the machine where this was written. A new `helm` CI job lints the chart,
-      renders it with valid secrets, and checks that rendering fails without them. Confirm that job passes on the first run.
+      Verified locally with Helm 4.3.3: the chart lints, renders with valid secrets, and rendering fails without them. CI's `helm` job (pinned to v3.16.2) has not run yet, so confirm it on the next push.
 
 ### WS6 — Stale docs after NATS→Postgres swap
 - [x] Remove NATS from README.md and `docs/architecture.md` (verified: no NATS references outside history)
@@ -709,7 +708,7 @@
       configured issuer), `refreshed_auth_middleware` (RS256/ES256 against the refreshed keys, HS256 still via the
       secret), and `erp-server` enables it with `TPT_OIDC_ISSUER` and refuses to start if discovery fails. Still open:
       webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; durable via `PostgresDeadLetterQueue` (`tpt-erp-tenant::dead_letters_pg`, features `http`+`sqlx`; a failed record is reported as `DeadLetterNotStored`, never dropped silently; list/remove for replay. Its restart test `tests/dead_letters_postgres.rs` skips without `TPT_TEST_POSTGRES_URL` and passes against a live Postgres 18); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
-      `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; no test does a real TLS handshake yet;
+      `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; a real TLS handshake is tested (`tpt-erp-tenant` `outbound::tls_tests`: a loopback server with a fixture CA certificate, trusted for the fetch and refused by the system roots);
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
       `import_csv`, RFC 4180 parsing, typed cells, validation per row). DONE: the generated `TptApi` router serves `GET <path>/export.csv` (all pages, `List` policy, `text/csv`) and `POST <path>/import.csv` (`Create` policy). Import validates every row before writing anything, but rows are then created one at a time, so a backend failure part-way through can leave earlier rows stored. Test `csv_import_and_export_validate_and_fail_closed`.
 

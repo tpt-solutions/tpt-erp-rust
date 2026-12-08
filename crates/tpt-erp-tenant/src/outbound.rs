@@ -78,8 +78,13 @@ pub fn check_url(url: &str) -> Result<reqwest::Url, OutboundError> {
 
 /// Fetch and parse a JWKS document.
 pub async fn fetch_jwks(url: &str) -> Result<JwkSet, OutboundError> {
+    fetch_jwks_with(&client()?, url).await
+}
+
+/// [`fetch_jwks`] over a given client, so tests can trust a fixture certificate authority.
+async fn fetch_jwks_with(client: &reqwest::Client, url: &str) -> Result<JwkSet, OutboundError> {
     let url = check_url(url)?;
-    let response = client()?
+    let response = client
         .get(url)
         .header(ACCEPT, "application/json")
         .send()
@@ -1023,5 +1028,108 @@ Connection: close
         .await
         .unwrap_err();
         assert!(matches!(err, OutboundError::InsecureUrl(_)), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    //! A real TLS handshake on loopback. The server presents a fixture certificate issued by a test
+    //! CA (`tests/fixtures/tls`; the keys there are for `localhost` only and sign nothing else). The
+    //! client trusts only that CA, so a passing fetch proves the chain was verified, and a client with
+    //! the operating system's roots must refuse the same server.
+
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tls")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    /// Start a TLS server on loopback that answers every request with `body` as JSON. Returns its port.
+    async fn serve_json(body: &'static str) -> u16 {
+        ensure_crypto_provider();
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&fixture("server.pem"))
+            .collect::<Result<_, _>>()
+            .expect("server certificate");
+        let key = PrivateKeyDer::from_pem_slice(&fixture("server.key")).expect("server key");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls_rustcrypto::provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("server config");
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut request = [0u8; 4096];
+                    let _ = tls.read(&mut request).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                        body.len()
+                    );
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    /// A client that trusts only the fixture CA, as a deployment with a private issuer would.
+    fn client_trusting_fixture_ca() -> reqwest::Client {
+        ensure_crypto_provider();
+        let ca = reqwest::Certificate::from_pem(&fixture("ca.pem")).expect("ca certificate");
+        reqwest::Client::builder()
+            .tls_certs_only([ca])
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .expect("client")
+    }
+
+    #[tokio::test]
+    async fn jwks_is_fetched_over_a_verified_tls_handshake() {
+        let port = serve_json(include_str!("../tests/fixtures/rs256-jwks.json")).await;
+        let url = format!("https://localhost:{port}/jwks");
+        fetch_jwks_with(&client_trusting_fixture_ca(), &url)
+            .await
+            .expect("a certificate from the trusted CA should verify and the JWKS should parse");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_from_an_untrusted_ca_is_refused() {
+        let port = serve_json(include_str!("../tests/fixtures/rs256-jwks.json")).await;
+        let url = format!("https://localhost:{port}/jwks");
+        // The operating system's roots do not include the fixture CA, so the handshake must fail.
+        // JwkSet has no Debug (it holds key material), so match rather than expect_err.
+        match fetch_jwks_with(&client().unwrap(), &url).await {
+            Err(OutboundError::Request(_)) => {}
+            Err(other) => panic!("expected a TLS request failure, got: {other}"),
+            Ok(_) => panic!("an untrusted certificate must not be accepted"),
+        }
     }
 }

@@ -15,7 +15,8 @@
 //! before each operation.
 //!
 //! Optimistic concurrency: `GET /:id` returns an `ETag` carrying the entity's version, and
-//! `PUT /:id` accepts an `If-Match` header with that version. A stale `If-Match` gets `412`.
+//! `PUT /:id` and `DELETE /:id` accept an `If-Match` header with that version. A stale `If-Match`
+//! gets `412`.
 //! Without the header the write is unconditional, so existing clients keep working.
 
 use proc_macro2::TokenStream;
@@ -403,6 +404,7 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             state: ::axum::extract::State<#state_name<S, A>>,
             id: ::axum::extract::Path<<#entity_ty as ::tpt_erp_entity::EntityTable>::Id>,
             principal: ::core::option::Option<::axum::extract::Extension<::tpt_erp_entity::Principal>>,
+            headers: ::axum::http::HeaderMap,
         ) -> ::core::result::Result<::axum::http::StatusCode, #error_name>
         where
             S: ::tpt_erp_entity::RepoSource<#entity_ty>,
@@ -411,11 +413,27 @@ pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream> {
             let principal = #require_principal(principal)?;
             A::authorize(::tpt_erp_entity::Operation::Delete, &principal)
                 .map_err(|_| #error_name::Forbidden)?;
+            // Optional precondition, as on PUT. Absent or `*` means unconditional.
+            let if_match = match headers.get(::axum::http::header::IF_MATCH) {
+                ::core::option::Option::None => ::core::option::Option::None,
+                ::core::option::Option::Some(v) => ::core::option::Option::Some(
+                    v.to_str()
+                        .map_err(|_| #error_name::BadRequest("If-Match must be ASCII".to_string()))?,
+                ),
+            };
+            let expected = ::tpt_erp_entity::parse_if_match(if_match)
+                .map_err(|e| #error_name::BadRequest(e.to_string()))?;
             let repo = ::tpt_erp_entity::RepoSource::<#entity_ty>::repo_for(&*state.0.source, &principal)
                 .map_err(#error_name::from)?;
-            match ::tpt_erp_entity::Repository::<#entity_ty>::delete(&*repo, id.0).await.map_err(#error_name::from)? {
-                true => ::core::result::Result::Ok(::axum::http::StatusCode::NO_CONTENT),
-                false => ::core::result::Result::Err(#error_name::NotFound),
+            // The version check and the removal happen in one repository call, so a concurrent writer
+            // cannot slip in between them.
+            match ::tpt_erp_entity::Repository::<#entity_ty>::delete_versioned(&*repo, id.0, expected)
+                .await
+                .map_err(#error_name::from)?
+            {
+                ::tpt_erp_entity::DeleteOutcome::Deleted => ::core::result::Result::Ok(::axum::http::StatusCode::NO_CONTENT),
+                ::tpt_erp_entity::DeleteOutcome::NotFound => ::core::result::Result::Err(#error_name::NotFound),
+                ::tpt_erp_entity::DeleteOutcome::VersionMismatch { .. } => ::core::result::Result::Err(#error_name::PreconditionFailed),
             }
         }
 

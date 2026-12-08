@@ -83,6 +83,9 @@ pub struct RecordedLeg<C: Currency> {
 pub enum JournalError {
     #[error("serialization failed: {0}")]
     Serialize(#[from] serde_json::Error),
+    /// A balance would exceed the decimal range. The transaction is refused and nothing is written.
+    #[error("balance overflow on {account}; transaction refused")]
+    Overflow { account: AccountId },
     #[error("event store error: {0}")]
     Store(#[from] tpt_erp_ledger::EventStoreError),
     #[error("transaction invalid: {0}")]
@@ -117,13 +120,30 @@ impl<C: Currency> Default for Shard<C> {
     }
 }
 
-impl<C: Currency> Shard<C> {
-    fn apply_leg(&mut self, leg: &PostedLeg<C>) {
-        let bal = self.balances.entry(leg.account).or_default();
-        match leg.side {
-            EntrySide::Debit => bal.debits += leg.amount,
-            EntrySide::Credit => bal.credits += leg.amount,
+impl<C: Currency> AccountBalance<C> {
+    /// This balance with one more leg added. Fails on decimal overflow instead of panicking, so a
+    /// posting can be refused before anything is written.
+    fn with_leg(
+        &self,
+        side: EntrySide,
+        amount: Money<C>,
+    ) -> Result<Self, tpt_erp_primitives::MoneyError> {
+        let mut next = *self;
+        match side {
+            EntrySide::Debit => next.debits = next.debits.checked_add(amount)?,
+            EntrySide::Credit => next.credits = next.credits.checked_add(amount)?,
         }
+        Ok(next)
+    }
+}
+
+impl<C: Currency> Shard<C> {
+    /// Fold one leg into its account's balance. Callers check the overflow first (see
+    /// `post_sync`), so an error here means the caller skipped that check.
+    fn apply_leg(&mut self, leg: &PostedLeg<C>) -> Result<(), tpt_erp_primitives::MoneyError> {
+        let bal = self.balances.entry(leg.account).or_default();
+        *bal = bal.with_leg(leg.side, leg.amount)?;
+        Ok(())
     }
 }
 
@@ -338,6 +358,25 @@ where
             }
         }
 
+        // Refuse the whole transaction if any balance would overflow, before anything is appended.
+        // Legs to the same account accumulate, so the projection starts from each account's current
+        // balance and folds every leg of this transaction into it.
+        let mut projected: HashMap<AccountId, AccountBalance<C>> = HashMap::new();
+        for e in &tx.entries {
+            let current = match projected.get(&e.account) {
+                Some(bal) => *bal,
+                None => guards[guard_of(&e.account)]
+                    .balances
+                    .get(&e.account)
+                    .copied()
+                    .unwrap_or_default(),
+            };
+            let next = current
+                .with_leg(e.side, e.amount)
+                .map_err(|_| JournalError::Overflow { account: e.account })?;
+            projected.insert(e.account, next);
+        }
+
         for e in &tx.entries {
             let shard = &mut guards[guard_of(&e.account)];
             let leg = PostedLeg {
@@ -364,7 +403,9 @@ where
                     shard.store.append(event);
                 }
             }
-            shard.apply_leg(&leg);
+            shard
+                .apply_leg(&leg)
+                .map_err(|_| JournalError::Overflow { account: e.account })?;
         }
 
         let mut payloads = Vec::new();
@@ -561,10 +602,9 @@ impl<C: Currency> Projector for JournalProjection<C> {
 
     async fn apply(&mut self, event: &PostedLeg<C>) -> Result<(), ProjectionError> {
         let bal = self.balances.entry(event.account).or_default();
-        match event.side {
-            EntrySide::Debit => bal.debits += event.amount,
-            EntrySide::Credit => bal.credits += event.amount,
-        }
+        *bal = bal
+            .with_leg(event.side, event.amount)
+            .map_err(|error| ProjectionError::Rejected(error.to_string()))?;
         Ok(())
     }
 }
@@ -648,7 +688,9 @@ where
             for stored in events {
                 let leg: PostedLeg<C> = serde_json::from_value(stored.payload.clone())
                     .map_err(|error| SnapshotError::Leg(error.to_string()))?;
-                shard.apply_leg(&leg);
+                shard
+                    .apply_leg(&leg)
+                    .map_err(|error| SnapshotError::Leg(error.to_string()))?;
                 shard.store.append(tpt_erp_ledger::Event {
                     aggregate_id: stored.aggregate_id,
                     event_type: stored.event_type,
@@ -955,5 +997,36 @@ mod tests {
             eng.balance_of(d.retained_earnings).credits.amount(),
             Decimal::from(500)
         );
+    }
+
+    /// Two balanced postings can still overflow one account's running total. The second is refused
+    /// whole: nothing is appended and the balance stays where it was.
+    #[tokio::test]
+    async fn posting_that_would_overflow_a_balance_is_refused_whole() {
+        let (eng, d) = demo_engine();
+        let big = Decimal::MAX / Decimal::TWO + Decimal::TWO;
+        let entry = |account, side| LedgerEntry {
+            account,
+            side,
+            amount: Money::<Usd>::new(big),
+        };
+        eng.post_transaction(
+            vec![entry(d.cash, EntrySide::Debit), entry(d.common_stock, EntrySide::Credit)],
+            "2026-01",
+            "first",
+        )
+        .await
+        .unwrap();
+        let before = eng.balance_of(d.cash).debits.amount();
+
+        let res = eng
+            .post_transaction(
+                vec![entry(d.cash, EntrySide::Debit), entry(d.common_stock, EntrySide::Credit)],
+                "2026-01",
+                "second",
+            )
+            .await;
+        assert!(matches!(res, Err(JournalError::Overflow { account }) if account == d.cash));
+        assert_eq!(eng.balance_of(d.cash).debits.amount(), before);
     }
 }
