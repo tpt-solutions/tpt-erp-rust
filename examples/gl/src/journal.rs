@@ -1011,7 +1011,10 @@ mod tests {
             amount: Money::<Usd>::new(big),
         };
         eng.post_transaction(
-            vec![entry(d.cash, EntrySide::Debit), entry(d.common_stock, EntrySide::Credit)],
+            vec![
+                entry(d.cash, EntrySide::Debit),
+                entry(d.common_stock, EntrySide::Credit),
+            ],
             "2026-01",
             "first",
         )
@@ -1021,7 +1024,10 @@ mod tests {
 
         let res = eng
             .post_transaction(
-                vec![entry(d.cash, EntrySide::Debit), entry(d.common_stock, EntrySide::Credit)],
+                vec![
+                    entry(d.cash, EntrySide::Debit),
+                    entry(d.common_stock, EntrySide::Credit),
+                ],
                 "2026-01",
                 "second",
             )

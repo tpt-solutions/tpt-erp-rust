@@ -153,10 +153,15 @@ pub fn compute_tax_with_card(
         let entry = per_jur
             .entry(line.jurisdiction.0.clone())
             .or_insert((Decimal::ZERO, Decimal::ZERO));
-        entry.0 += line.base.amount();
-        entry.1 += tax;
-        total_base += line.base.amount();
-        total_tax += tax;
+        entry.0 = entry
+            .0
+            .checked_add(line.base.amount())
+            .ok_or(TaxError::Overflow)?;
+        entry.1 = entry.1.checked_add(tax).ok_or(TaxError::Overflow)?;
+        total_base = total_base
+            .checked_add(line.base.amount())
+            .ok_or(TaxError::Overflow)?;
+        total_tax = total_tax.checked_add(tax).ok_or(TaxError::Overflow)?;
     }
 
     Ok(TaxResult {

@@ -163,6 +163,10 @@ pub enum TaxError {
     /// The tax rate card refused the computation (see `tpt_erp_rates::RatesError`).
     #[error("tax rate card: {0}")]
     Card(tpt_erp_rates::RatesError),
+    /// A base, tax or total is too large to represent. Bases come from the caller, so this is a
+    /// refusal, not a panic.
+    #[error("tax amount is too large")]
+    Overflow,
 }
 
 /// Compute tax payable per jurisdiction for a set of posted taxable lines, using the rate in
@@ -194,18 +198,27 @@ pub fn compute_tax<C: Currency>(
                 jurisdiction: line.jurisdiction.clone(),
                 tax_type: line.tax_type,
             })?;
-        let raw_tax = line.base.amount() * row.rate;
+        let raw_tax = line
+            .base
+            .amount()
+            .checked_mul(row.rate)
+            .ok_or(TaxError::Overflow)?;
         let rounded = Money::<C>::new(raw_tax).round(RoundingStrategy::MidpointAwayFromZero);
         let tax_dec = rounded.amount();
 
         let entry = per_jur
             .entry(line.jurisdiction.clone())
             .or_insert((Decimal::ZERO, Decimal::ZERO));
-        entry.0 += line.base.amount();
-        entry.1 += tax_dec;
+        entry.0 = entry
+            .0
+            .checked_add(line.base.amount())
+            .ok_or(TaxError::Overflow)?;
+        entry.1 = entry.1.checked_add(tax_dec).ok_or(TaxError::Overflow)?;
 
-        total_base += line.base.amount();
-        total_tax += tax_dec;
+        total_base = total_base
+            .checked_add(line.base.amount())
+            .ok_or(TaxError::Overflow)?;
+        total_tax = total_tax.checked_add(tax_dec).ok_or(TaxError::Overflow)?;
     }
 
     let mut by_jurisdiction: Vec<TaxByJurisdiction<C>> = per_jur
@@ -392,6 +405,34 @@ mod tests {
         assert_eq!(
             res.total_tax.amount(),
             Decimal::from_str_exact("7.50").unwrap()
+        );
+    }
+
+    #[test]
+    fn an_overflowing_base_is_refused_not_panicked() {
+        let mut table = TaxRateTable::new();
+        table.insert(
+            Jurisdiction::new("X"),
+            TaxType::Sales,
+            at(2020, 1, 1),
+            Decimal::new(10, 2),
+            "10%",
+        );
+        // One line's tax is fine; the running base total is what overflows (half the maximum, three times).
+        let half = Decimal::MAX / Decimal::TWO;
+        let lines: Vec<_> = (0..3)
+            .map(|_| TaxableLine {
+                jurisdiction: Jurisdiction::new("X"),
+                tax_type: TaxType::Sales,
+                account: None,
+                base: Money::<Usd>::new(half),
+            })
+            .collect();
+        let result = compute_tax(&table, &lines, at(2026, 1, 1));
+        assert!(
+            matches!(result, Err(TaxError::Overflow)),
+            "{:?}",
+            result.err()
         );
     }
 

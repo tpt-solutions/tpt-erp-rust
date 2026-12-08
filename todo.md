@@ -544,7 +544,9 @@
       `ring_sale` (line subtotal, tax, and grand total are checked and return `PosError::Overflow`; test
       `a_sale_that_overflows_is_refused_not_panicked`). POS returns (`returned_merchandise`, `compute_refund`), tender splitting (`split_total`, the
       weights) and the loyalty balance handed to the pricing host are checked, with `PosError::Overflow` or
-      `ReturnError::Overflow` on overflow. Not yet audited: tax, reporting totals, and the operator call sites in the other
+      `ReturnError::Overflow` on overflow. GL tax computation (`compute_tax`, `compute_tax_card`: base x rate and every running sum) is checked, with
+      `TaxError::Overflow`. Not yet audited: reporting totals (trial balance and statements sum balances that are already
+      bounded per account), and the operator call sites in the other
       verticals (about 90 files use `Money` operators). The example tax plugin's balance arithmetic is checked
       (`balance out of range` instead of an i64 wrap); `tax` end-to-end test runs against a rebuilt `tax.wasm`.
 - [x] Double-entry validation (`ledger/src/double_entry.rs`): `validate()` rejects zero/negative legs
