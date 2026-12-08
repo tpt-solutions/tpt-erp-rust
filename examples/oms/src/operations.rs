@@ -205,19 +205,30 @@ async fn request_return(
     }
     let already = returned_quantities(&app, id);
     for (sku, qty) in &requested {
-        let ordered: u32 = order
+        // Quantities come from the request and the order: a sum that overflows is refused. In a
+        // release build a wrapping add could turn an over-return into a small number that passes.
+        let Some(ordered) = order
             .lines
             .iter()
             .filter(|line| &line.sku == sku)
-            .map(|line| line.qty)
-            .sum();
+            .try_fold(0u32, |acc, line| acc.checked_add(line.qty))
+        else {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the order quantities are out of range",
+            );
+        };
         if ordered == 0 {
             return json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "a returned SKU is not on this order",
             );
         }
-        if already.get(sku).copied().unwrap_or(0) + qty > ordered {
+        let returned_so_far = already.get(sku).copied().unwrap_or(0);
+        if returned_so_far
+            .checked_add(*qty)
+            .is_none_or(|total| total > ordered)
+        {
             return json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "the return is more than was ordered",
@@ -598,6 +609,25 @@ mod tests {
         let (status, body) = send(&app, owner, "POST", &uri, Some(return_lines(sku, 1))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["status"], "Requested");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_return_quantity_is_refused() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        // The order has three units; a return of u32::MAX must be refused, not summed into range.
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(sku, u32::MAX)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
 
     #[tokio::test]
