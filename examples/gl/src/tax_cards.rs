@@ -2,11 +2,11 @@
 //!
 //! [`tax_card_from_table`] migrates a [`TaxRateTable`] to a `tpt-erp-rates` card: one version per date a
 //! rate takes effect, each holding a percent rule per `(jurisdiction, tax type)` in force on that date.
-//! [`compute_tax_with_card`] then computes the same per-jurisdiction result as [`compute_tax`], through the
+//! [`compute_tax_with_card`] then computes the same per-jurisdiction result as [`crate::tax::compute_tax`], through the
 //! card. The parity test below checks the two agree, so callers can move to the card path.
 //!
 //! Known difference: a card is effective by calendar date (UTC), so a rate effective part-way through a
-//! day is in force for the whole of that day. [`compute_tax`] uses the instant. Tax rates take effect at
+//! day is in force for the whole of that day. [`crate::tax::compute_tax`] uses the instant. Tax rates take effect at
 //! midnight in practice, so the two agree for them; a sub-day rate would not.
 
 use std::collections::BTreeMap;
@@ -112,7 +112,7 @@ pub fn tax_card_from_table(
     Ok(card)
 }
 
-/// Compute tax per jurisdiction through a tax card. The same result as [`compute_tax`] for a table
+/// Compute tax per jurisdiction through a tax card. The same result as [`crate::tax::compute_tax`] for a table
 /// migrated with [`tax_card_from_table`]. A line with no rate in force is [`TaxError::NoRate`].
 pub fn compute_tax_with_card(
     card: &RateCard,
