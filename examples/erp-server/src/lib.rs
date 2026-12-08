@@ -141,7 +141,7 @@ pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
 
 /// Build the vertical routers for one tenant, mounted under `/oms`, `/pos`, `/tms` and `/gl`. The
 /// TMS app is passed in, so the caller can start its position feed on the store this router serves.
-/// The verticals start fresh; [`assemble`] restores them from a data directory.
+/// The verticals start fresh; `assemble` (crate-private) restores them from a data directory.
 pub fn build_tenant_router(tenant: TenantId, tms: TmsApp) -> Router {
     assemble(tenant, tms, None)
         .expect("fresh verticals restore nothing, so they cannot fail")

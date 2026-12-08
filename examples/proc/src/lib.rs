@@ -11,7 +11,7 @@
 //! [`Principal`] in the request extensions, and a request without one gets 401.
 //!
 //! Decisions taken in the build, for the owner to confirm:
-//! - Approval limit: an order above [`orders::APPROVAL_LIMIT`] needs an approver or admin to approve
+//! - Approval limit: an order above [`orders::approval_limit`] needs an approver or admin to approve
 //!   it; a buyer may approve orders at or below the limit. Nobody approves their own submission.
 //! - Items are referenced by a free-text id (SKU) rather than an `inv` item id, so `proc` does not
 //!   depend on `inv`. Stock is not moved in `inv`: receipts post the value to this crate's own

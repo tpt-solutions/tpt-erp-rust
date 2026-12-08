@@ -1,7 +1,7 @@
 //! Purchase orders and goods receipts.
 //!
 //! An order is a draft until a buyer submits it. Someone other than the submitter approves it. An
-//! order above [`APPROVAL_LIMIT`] needs an approver or admin to approve it. Receipts book goods in
+//! order above [`approval_limit`] needs an approver or admin to approve it. Receipts book goods in
 //! against the order's lines. A receipt cannot take a line past what was ordered (409), and a
 //! repeated client reference on the same order replays the first receipt rather than receiving twice.
 //! Each receipt posts its value to the ledger: inventory against goods received not invoiced.
