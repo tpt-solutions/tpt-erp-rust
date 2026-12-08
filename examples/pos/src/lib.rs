@@ -35,7 +35,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use tpt_erp_entity::Principal;
-use tpt_erp_primitives::{Id, Money, Usd};
+use tpt_erp_primitives::{Id, Money, MoneyError, Usd};
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
 use crate::loyalty::{LoyaltyEngine, LoyaltyError};
@@ -143,6 +143,9 @@ pub enum PosError {
     /// A sale named a promotion card, but no rate service is wired to price it.
     #[error("promotion service is not configured")]
     PromotionUnavailable,
+    /// The sale's quantities and prices add up to more than a money amount can hold.
+    #[error("amount too large: {0}")]
+    Overflow(#[from] MoneyError),
 }
 
 /// Credits applied to one sale as `StoreCredit`, never diluted by a cash tender.
@@ -367,8 +370,10 @@ impl PosApp {
                 tax: l.tax,
             })?;
         }
-        let subtotal = txn.subtotal();
-        let tax = txn.tax_total();
+        let subtotal = txn.checked_subtotal()?;
+        let tax = txn.checked_tax_total()?;
+        // The grand total must also fit, since it is the amount tendered against.
+        subtotal.checked_add(tax)?;
 
         // Feed the customer's earned loyalty balance to the pricing host so the
         // balance-tiered discount reflects what they have actually accrued.
@@ -381,9 +386,11 @@ impl PosApp {
         // Pricing discount on the *pre-tax subtotal* (not the tax-inclusive gross), so the
         // effective tax rate is unchanged. `pricing.discount` returns the discounted
         // subtotal in cents.
-        let subtotal_cents = (subtotal.amount() * Decimal::from(100))
-            .to_i64()
-            .unwrap_or(0);
+        let subtotal_cents = subtotal
+            .amount()
+            .checked_mul(Decimal::from(100))
+            .and_then(|cents| cents.to_i64())
+            .ok_or(PosError::Overflow(MoneyError::Overflow))?;
         let (discounted_subtotal_cents, pricing_applied) = {
             let mut pricing = self.pricing.lock().await;
             match pricing.discount("store-1", subtotal_cents) {
@@ -743,6 +750,31 @@ mod tests {
         assert_eq!(out.status, TxnStatus::Captured);
         assert_eq!(out.applied_tenders.len(), 1);
         assert_eq!(app.sync.pending_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sale_that_overflows_is_refused_not_panicked() {
+        let app = PosApp::new(demo_tenant());
+        let item = Id::new();
+        // A register price near the Decimal maximum, times a quantity of two, overflows.
+        let huge = Money::<Usd>::new(Decimal::MAX / Decimal::TWO);
+        let lines = vec![SaleLine {
+            item,
+            name: "huge".to_string(),
+            qty: 4,
+            unit_price: huge,
+            tax: Money::zero(),
+        }];
+        let res = app
+            .sale(
+                lines,
+                vec![SaleTender {
+                    kind: TenderKind::Cash,
+                    amount: Money::<Usd>::from_major(1),
+                }],
+            )
+            .await;
+        assert!(matches!(res, Err(PosError::Overflow(_))), "{res:?}");
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tpt_erp_primitives::{Entity, Id, Money, StateMachine, Usd};
+use tpt_erp_primitives::{Entity, Id, Money, MoneyError, StateMachine, Usd};
 
 /// Marker entity for a POS transaction.
 #[derive(Debug)]
@@ -52,6 +52,12 @@ impl LineItem {
     /// The extended (qty × unit) merchandise value for the line.
     pub fn merchandise(&self) -> Money<Usd> {
         self.unit_price * Decimal::from(self.qty)
+    }
+
+    /// [`merchandise`](Self::merchandise), refusing an overflow instead of panicking. Quantities and
+    /// prices come from the register, so a sale must be priced through this path.
+    pub fn checked_merchandise(&self) -> Result<Money<Usd>, MoneyError> {
+        self.unit_price.checked_mul_decimal(Decimal::from(self.qty))
     }
 
     /// The merchandise value plus the line tax.
@@ -119,6 +125,22 @@ impl Transaction {
             .iter()
             .map(|l| l.merchandise())
             .fold(Money::<Usd>::zero(), |a, b| a + b)
+    }
+
+    /// [`subtotal`](Self::subtotal), refusing an overflow instead of panicking.
+    pub fn checked_subtotal(&self) -> Result<Money<Usd>, MoneyError> {
+        self.lines
+            .iter()
+            .try_fold(Money::<Usd>::zero(), |sum, line| {
+                sum.checked_add(line.checked_merchandise()?)
+            })
+    }
+
+    /// [`tax_total`](Self::tax_total), refusing an overflow instead of panicking.
+    pub fn checked_tax_total(&self) -> Result<Money<Usd>, MoneyError> {
+        self.lines
+            .iter()
+            .try_fold(Money::<Usd>::zero(), |sum, line| sum.checked_add(line.tax))
     }
 
     /// Total tax across all lines.
