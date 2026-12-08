@@ -379,7 +379,7 @@ impl PosApp {
         // balance-tiered discount reflects what they have actually accrued.
         if let Some(c) = customer {
             let pts = self.loyalty.balance(c).points;
-            let wasm = points_to_wasm_money(pts);
+            let wasm = points_to_wasm_money(pts)?;
             self.pricing.lock().await.set_balance(wasm).await;
         }
 
@@ -662,13 +662,37 @@ pub struct PosSaleRequest {
 
 /// Convert an exact loyalty-point decimal into the WIT-portable `wasm` [`Money`] the
 /// pricing plugin reads (major units + 1/10_000ths minor), with no floating point.
-fn points_to_wasm_money(points: Decimal) -> tpt_erp_wasm::Money {
-    let major = points.trunc().to_i64().unwrap_or(0);
+///
+/// A balance too large for the host's integer money is refused: sending it as zero would quietly
+/// drop the customer's discount tier.
+fn points_to_wasm_money(points: Decimal) -> Result<tpt_erp_wasm::Money, PosError> {
+    let overflow = || PosError::Overflow(MoneyError::Overflow);
+    let major = points.trunc().to_i64().ok_or_else(overflow)?;
     let minor = ((points - points.trunc()) * Decimal::from(10_000))
         .trunc()
         .to_i64()
-        .unwrap_or(0);
-    tpt_erp_wasm::Money::new(major, minor)
+        .ok_or_else(overflow)?;
+    Ok(tpt_erp_wasm::Money::new(major, minor))
+}
+
+#[cfg(test)]
+mod points_tests {
+    use super::*;
+
+    #[test]
+    fn points_convert_to_major_and_minor_units() {
+        let m = points_to_wasm_money(Decimal::new(12345, 2)).unwrap();
+        assert_eq!((m.major, m.minor), (123, 4500));
+    }
+
+    #[test]
+    fn a_balance_beyond_i64_is_refused_not_zeroed() {
+        let huge = Decimal::from(i64::MAX) * Decimal::TWO;
+        assert!(matches!(
+            points_to_wasm_money(huge),
+            Err(PosError::Overflow(_))
+        ));
+    }
 }
 
 /// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).
