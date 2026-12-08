@@ -30,7 +30,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -70,11 +73,16 @@ async fn parts_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = MesApp::restore(mes::demo_tenant(), &path).expect("restore").router();
+    let restored = MesApp::restore(mes::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (status, one_after) = send(&restored, Method::GET, &format!("/parts/{id}"), None).await;
     assert_eq!(status, StatusCode::OK, "{one_after}");
-    assert_eq!(one_after, one_before, "the part is the same after a restart");
+    assert_eq!(
+        one_after, one_before,
+        "the part is the same after a restart"
+    );
     let (_, all_after) = send(&restored, Method::GET, "/parts", None).await;
     assert_eq!(all_after, all_before);
 
@@ -86,7 +94,9 @@ async fn parts_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = MesApp::restore(mes::demo_tenant(), &path).expect("restore").router();
+    let router = MesApp::restore(mes::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, all) = send(&router, Method::GET, "/parts", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(all["items"].as_array().map_or(0, Vec::len), 0, "{all}");

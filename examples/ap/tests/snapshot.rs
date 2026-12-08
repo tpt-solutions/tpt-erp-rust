@@ -58,7 +58,14 @@ async fn vendors_bills_and_the_ledger_survive_a_restart() {
     let router = app.router();
 
     let row = serde_json::to_value(new_vendor("Supplies Ltd", 30, "tester")).unwrap();
-    let (status, vendor) = send(&router, Method::POST, "/vendors", who("clerk-1", &["ap_clerk"]), Some(row)).await;
+    let (status, vendor) = send(
+        &router,
+        Method::POST,
+        "/vendors",
+        who("clerk-1", &["ap_clerk"]),
+        Some(row),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{vendor}");
     let vendor_id = vendor["id"].as_str().unwrap().to_string();
 
@@ -102,20 +109,53 @@ async fn vendors_bills_and_the_ledger_survive_a_restart() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (_, bill_before) = send(&router, Method::GET, &format!("/bills/{bill_id}"), who("v", &["viewer"]), None).await;
-    let (_, vendors_before) = send(&router, Method::GET, "/vendors", who("v", &["viewer"]), None).await;
+    let (_, bill_before) = send(
+        &router,
+        Method::GET,
+        &format!("/bills/{bill_id}"),
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
+    let (_, vendors_before) = send(
+        &router,
+        Method::GET,
+        "/vendors",
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
 
     app.save_snapshot(&path).await.expect("save");
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = ApApp::restore(ap::demo_tenant(), &path).expect("restore").router();
+    let restored = ApApp::restore(ap::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
-    let (status, bill_after) = send(&restored, Method::GET, &format!("/bills/{bill_id}"), who("v", &["viewer"]), None).await;
+    let (status, bill_after) = send(
+        &restored,
+        Method::GET,
+        &format!("/bills/{bill_id}"),
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{bill_after}");
-    assert_eq!(bill_after, bill_before, "the bill is the same after a restart");
+    assert_eq!(
+        bill_after, bill_before,
+        "the bill is the same after a restart"
+    );
 
-    let (_, vendors_after) = send(&restored, Method::GET, "/vendors", who("v", &["viewer"]), None).await;
+    let (_, vendors_after) = send(
+        &restored,
+        Method::GET,
+        "/vendors",
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(vendors_after, vendors_before);
 
     // A payment after the restore posts to the restored ledger, so the accounts must have come back.
@@ -133,7 +173,14 @@ async fn vendors_bills_and_the_ledger_survive_a_restart() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{payment}");
 
-    let (_, bill_paid) = send(&restored, Method::GET, &format!("/bills/{bill_id}"), who("v", &["viewer"]), None).await;
+    let (_, bill_paid) = send(
+        &restored,
+        Method::GET,
+        &format!("/bills/{bill_id}"),
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(bill_paid["balance"]["amount"], "17.00");
 }
 
@@ -141,8 +188,17 @@ async fn vendors_bills_and_the_ledger_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = ApApp::restore(ap::demo_tenant(), &path).expect("restore").router();
-    let (status, vendors) = send(&router, Method::GET, "/vendors", who("v", &["viewer"]), None).await;
+    let router = ApApp::restore(ap::demo_tenant(), &path)
+        .expect("restore")
+        .router();
+    let (status, vendors) = send(
+        &router,
+        Method::GET,
+        "/vendors",
+        who("v", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(vendors.as_array().is_none_or(|v| v.is_empty()), "{vendors}");
 }

@@ -61,7 +61,7 @@ pub fn decode(payload: &[u8]) -> IngestEvent {
 }
 
 /// Throughput/correctness counters produced by [`run_pipeline`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestStats {
     /// Number of messages successfully decoded into a domain event.
     pub decoded: u64,

@@ -4,11 +4,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use tpt_erp_tenant::TenantId;
 
-use crate::{SubsApp, Store};
+use crate::{Store, SubsApp};
 
 /// Why a subs snapshot could not be saved or restored.
 #[derive(Debug, thiserror::Error)]

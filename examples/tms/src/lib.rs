@@ -29,7 +29,12 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::Extension;
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{post, put},
+};
 use serde::{Deserialize, Serialize};
 use tpt_erp_entity::Principal;
 use tpt_erp_tenant::{TenantId, TenantSlug};
@@ -135,6 +140,7 @@ impl TmsApp {
         let state = TmsState { app: self.clone() };
         let dispatch = Router::new()
             .route("/dispatch/score", post(score_handler))
+            .route("/dispatch/demand/{stop}", put(demand_handler))
             .with_state(state.clone());
         Router::new()
             .merge(dispatch)
@@ -174,6 +180,31 @@ async fn score_handler(
         .into_response(),
         None => json_error(StatusCode::SERVICE_UNAVAILABLE, "no dispatch plugin loaded"),
     }
+}
+
+/// Body of `PUT /tms/dispatch/demand/{stop}`.
+#[derive(Deserialize)]
+struct DemandRequest {
+    demand: StopDemand,
+}
+
+/// `PUT /tms/dispatch/demand/{stop}`: dispatchers and administrators set a stop's demand, the value the
+/// dispatch plugin reads through the host's `stock_level`. Replies 204 with no body.
+async fn demand_handler(
+    State(st): State<TmsState>,
+    Path(stop): Path<String>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, &["dispatcher", "admin"]) {
+        return *refusal;
+    }
+    let req: DemandRequest = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    st.app.set_stop_demand(&stop, req.demand).await;
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// JSON error body `{"error": "..."}`, the shape GL and the CRUD routes use (ask A10).

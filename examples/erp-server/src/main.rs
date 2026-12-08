@@ -89,7 +89,9 @@ async fn main() {
             }
         };
         if let Err(error) = tms::TmsApp::new(tms::demo_tenant()).with_dispatch(&wasm) {
-            eprintln!("refusing to start: TPT_TMS_DISPATCH_WASM {path} is not a valid dispatch plugin: {error}");
+            eprintln!(
+                "refusing to start: TPT_TMS_DISPATCH_WASM {path} is not a valid dispatch plugin: {error}"
+            );
             std::process::exit(1);
         }
         println!("TMS dispatch plugin loaded from {path}");

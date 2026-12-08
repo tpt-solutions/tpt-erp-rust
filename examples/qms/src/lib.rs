@@ -23,10 +23,10 @@
 //!   claimed (qms.md section 11).
 
 pub mod checklists;
-pub mod snapshot;
 pub mod documents;
 pub mod inspections;
 pub mod nc;
+pub mod snapshot;
 
 use std::sync::Arc;
 
@@ -36,8 +36,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 use tpt_erp_entity::Principal;

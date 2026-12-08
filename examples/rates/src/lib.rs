@@ -24,12 +24,12 @@ use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 use tpt_erp_entity::Principal;
 use tpt_erp_primitives::{Id, Money, Usd};
-use rust_decimal::Decimal;
 use tpt_erp_rates::{
     CardEntity, Evaluation, Facts, RateCard, RatesError, RuleDiff, apply_adjustment, evaluate,
     evaluate_version,
@@ -183,7 +183,9 @@ impl RatesApp {
             "lines": evaluation.lines,
         });
         let output = {
-            let mut handle = plugin.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut handle = plugin
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             handle
                 .run(&input.to_string())
                 .map_err(|error| PriceError::Plugin(error.to_string()))?

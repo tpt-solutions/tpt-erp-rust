@@ -70,7 +70,9 @@ pub struct Page<T> {
 
 /// Version of a stored entity, used for optimistic concurrency. A row starts at
 /// [`Version::INITIAL`] and is bumped by every successful replace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Version(pub u64);
 
 impl Version {

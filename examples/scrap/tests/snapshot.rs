@@ -29,7 +29,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -45,9 +48,21 @@ async fn sellers_and_materials_survive_a_restart() {
 
     let app = ScrapApp::new(scrap::demo_tenant());
     let router = app.router();
-    let (status, seller) = send(&router, Method::POST, "/sellers", Some(json!({ "name": "Harbour Yard", "id_reference": null }))).await;
+    let (status, seller) = send(
+        &router,
+        Method::POST,
+        "/sellers",
+        Some(json!({ "name": "Harbour Yard", "id_reference": null })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{seller}");
-    let (status, material) = send(&router, Method::POST, "/materials", Some(json!({ "name": "Copper" }))).await;
+    let (status, material) = send(
+        &router,
+        Method::POST,
+        "/materials",
+        Some(json!({ "name": "Copper" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{material}");
 
     let (_, sellers_before) = send(&router, Method::GET, "/sellers", None).await;
@@ -57,14 +72,25 @@ async fn sellers_and_materials_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = ScrapApp::restore(scrap::demo_tenant(), &path).expect("restore").router();
+    let restored = ScrapApp::restore(scrap::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, sellers_after) = send(&restored, Method::GET, "/sellers", None).await;
-    assert_eq!(sellers_after, sellers_before, "the sellers are the same after a restart");
+    assert_eq!(
+        sellers_after, sellers_before,
+        "the sellers are the same after a restart"
+    );
     let (_, materials_after) = send(&restored, Method::GET, "/materials", None).await;
     assert_eq!(materials_after, materials_before);
 
-    let (status, second) = send(&restored, Method::POST, "/sellers", Some(json!({ "name": "Second Yard", "id_reference": null }))).await;
+    let (status, second) = send(
+        &restored,
+        Method::POST,
+        "/sellers",
+        Some(json!({ "name": "Second Yard", "id_reference": null })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
 }
 
@@ -72,7 +98,9 @@ async fn sellers_and_materials_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_yard() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = ScrapApp::restore(scrap::demo_tenant(), &path).expect("restore").router();
+    let router = ScrapApp::restore(scrap::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, sellers) = send(&router, Method::GET, "/sellers", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(sellers.as_array().is_none_or(|s| s.is_empty()), "{sellers}");

@@ -28,7 +28,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -64,7 +67,9 @@ async fn jobs_and_the_ledger_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = ConApp::restore(construction::demo_tenant(), &path).expect("restore").router();
+    let restored = ConApp::restore(construction::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (status, job_after) = send(&restored, Method::GET, &format!("/jobs/{job_id}"), None).await;
     assert_eq!(status, StatusCode::OK, "{job_after}");
@@ -80,7 +85,9 @@ async fn jobs_and_the_ledger_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = ConApp::restore(construction::demo_tenant(), &path).expect("restore").router();
+    let router = ConApp::restore(construction::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, jobs) = send(&router, Method::GET, "/jobs", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(jobs.as_array().is_none_or(|j| j.is_empty()), "{jobs}");

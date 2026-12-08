@@ -102,7 +102,14 @@ async fn batches_and_the_ledger_survive_a_restart() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{feed}");
 
-    let (_, batch_before) = send(&router, Method::GET, &format!("/batches/{batch_id}"), viewer(), None).await;
+    let (_, batch_before) = send(
+        &router,
+        Method::GET,
+        &format!("/batches/{batch_id}"),
+        viewer(),
+        None,
+    )
+    .await;
     let (_, units_before) = send(&router, Method::GET, "/units", viewer(), None).await;
     let before: Decimal = {
         let b = app.journal.balance_of(app.coa.biological_assets);
@@ -117,9 +124,19 @@ async fn batches_and_the_ledger_survive_a_restart() {
     let restored = AquaApp::restore(aqua::demo_tenant(), &path).expect("restore");
     let restored_router = restored.router();
 
-    let (status, batch_after) = send(&restored_router, Method::GET, &format!("/batches/{batch_id}"), viewer(), None).await;
+    let (status, batch_after) = send(
+        &restored_router,
+        Method::GET,
+        &format!("/batches/{batch_id}"),
+        viewer(),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{batch_after}");
-    assert_eq!(batch_after, batch_before, "the batch is the same after a restart");
+    assert_eq!(
+        batch_after, batch_before,
+        "the batch is the same after a restart"
+    );
     let (_, units_after) = send(&restored_router, Method::GET, "/units", viewer(), None).await;
     assert_eq!(units_after, units_before);
 
@@ -127,7 +144,10 @@ async fn batches_and_the_ledger_survive_a_restart() {
         let b = restored.journal.balance_of(restored.coa.biological_assets);
         (b.debits - b.credits).amount()
     };
-    assert_eq!(after, before, "the restored ledger holds the same biological assets balance");
+    assert_eq!(
+        after, before,
+        "the restored ledger holds the same biological assets balance"
+    );
 
     // A feed posted after the restore lands on the restored ledger.
     let (status, feed) = send(
@@ -150,8 +170,17 @@ async fn batches_and_the_ledger_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_farm() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = AquaApp::restore(aqua::demo_tenant(), &path).expect("restore").router();
-    let (status, units) = send(&router, Method::GET, "/units", who("val", &["viewer"]), None).await;
+    let router = AquaApp::restore(aqua::demo_tenant(), &path)
+        .expect("restore")
+        .router();
+    let (status, units) = send(
+        &router,
+        Method::GET,
+        "/units",
+        who("val", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(units.as_array().is_none_or(|u| u.is_empty()), "{units}");
 }

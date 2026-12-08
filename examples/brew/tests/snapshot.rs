@@ -28,7 +28,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -74,11 +77,16 @@ async fn recipes_and_vessels_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = BrewApp::restore(brew::demo_tenant(), &path).expect("restore").router();
+    let restored = BrewApp::restore(brew::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (status, one_after) = send(&restored, Method::GET, &format!("/recipes/{id}"), None).await;
     assert_eq!(status, StatusCode::OK, "{one_after}");
-    assert_eq!(one_after, one_before, "the recipe is the same after a restart");
+    assert_eq!(
+        one_after, one_before,
+        "the recipe is the same after a restart"
+    );
     let (_, recipes_after) = send(&restored, Method::GET, "/recipes", None).await;
     assert_eq!(recipes_after, recipes_before);
     let (_, vessels_after) = send(&restored, Method::GET, "/vessels", None).await;
@@ -92,8 +100,14 @@ async fn recipes_and_vessels_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_brewery() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = BrewApp::restore(brew::demo_tenant(), &path).expect("restore").router();
+    let router = BrewApp::restore(brew::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, recipes) = send(&router, Method::GET, "/recipes", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(recipes["items"].as_array().map_or(0, Vec::len), 0, "{recipes}");
+    assert_eq!(
+        recipes["items"].as_array().map_or(0, Vec::len),
+        0,
+        "{recipes}"
+    );
 }

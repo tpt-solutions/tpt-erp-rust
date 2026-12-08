@@ -165,30 +165,139 @@ pub(crate) fn assemble(
         |p| rates::RatesApp::restore(tenant, p),
         || rates::RatesApp::new(tenant),
     )?;
-    let ar = restore_or_fresh("ar", file("ar"), |p| ar::ArApp::restore(tenant, p), || ar::ArApp::new(tenant))?;
-    let ap = restore_or_fresh("ap", file("ap"), |p| ap::ApApp::restore(tenant, p), || ap::ApApp::new(tenant))?;
-    let procurement = restore_or_fresh("proc", file("proc"), |p| proc::ProcApp::restore(tenant, p), || proc::ProcApp::new(tenant))?;
-    let inv = restore_or_fresh("inv", file("inv"), |p| inv::InvApp::restore(tenant, p), || inv::InvApp::new(tenant))?;
-    let cmms = restore_or_fresh("cmms", file("cmms"), |p| cmms::CmmsApp::restore(tenant, p), || cmms::CmmsApp::new(tenant))?;
-    let aqua = restore_or_fresh("aqua", file("aqua"), |p| aqua::AquaApp::restore(tenant, p), || aqua::AquaApp::new(tenant))?;
-    let construction = restore_or_fresh("construction", file("construction"), |p| construction::ConApp::restore(tenant, p), || construction::ConApp::new(tenant))?;
-    let fa = restore_or_fresh("fa", file("fa"), |p| fa::FaApp::restore(tenant, p), || fa::FaApp::new(tenant))?;
-    let fsm = restore_or_fresh("fsm", file("fsm"), |p| fsm::FsmApp::restore(tenant, p), || fsm::FsmApp::new(tenant))?;
-    let marina = restore_or_fresh("marina", file("marina"), |p| marina::MarinaApp::restore(tenant, p), || marina::MarinaApp::new(tenant))?;
-    let nurs = restore_or_fresh("nurs", file("nurs"), |p| nurs::NursApp::restore(tenant, p), || nurs::NursApp::new(tenant))?;
-    let property = restore_or_fresh("property", file("property"), |p| property::PropertyApp::restore(tenant, p), || property::PropertyApp::new(tenant))?;
-    let rent = restore_or_fresh("rent", file("rent"), |p| rent::RentApp::restore(tenant, p), || rent::RentApp::new(tenant))?;
-    let scrap = restore_or_fresh("scrap", file("scrap"), |p| scrap::ScrapApp::restore(tenant, p), || scrap::ScrapApp::new(tenant))?;
-    let qms = restore_or_fresh("qms", file("qms"), |p| qms::QmsApp::restore(tenant, p), || qms::QmsApp::new(tenant))?;
-    let crm = restore_or_fresh("crm", file("crm"), |p| crm::CrmApp::restore(tenant, p), || crm::CrmApp::new(tenant))?;
-    let subs = restore_or_fresh("subs", file("subs"), |p| subs::SubsApp::restore(tenant, p), || subs::SubsApp::new(tenant))?;
-    let psa = restore_or_fresh("psa", file("psa"), |p| psa::PsaApp::restore(tenant, p), || psa::PsaApp::new(tenant))?;
-    let brew = restore_or_fresh("brew", file("brew"), |p| brew::BrewApp::restore(tenant, p), || brew::BrewApp::new(tenant))?;
-    let mes_app = restore_or_fresh("mes", file("mes"), |p| mes::MesApp::restore(tenant, p), || mes::MesApp::new(tenant))?;
+    let ar = restore_or_fresh(
+        "ar",
+        file("ar"),
+        |p| ar::ArApp::restore(tenant, p),
+        || ar::ArApp::new(tenant),
+    )?;
+    let ap = restore_or_fresh(
+        "ap",
+        file("ap"),
+        |p| ap::ApApp::restore(tenant, p),
+        || ap::ApApp::new(tenant),
+    )?;
+    let procurement = restore_or_fresh(
+        "proc",
+        file("proc"),
+        |p| proc::ProcApp::restore(tenant, p),
+        || proc::ProcApp::new(tenant),
+    )?;
+    let inv = restore_or_fresh(
+        "inv",
+        file("inv"),
+        |p| inv::InvApp::restore(tenant, p),
+        || inv::InvApp::new(tenant),
+    )?;
+    let cmms = restore_or_fresh(
+        "cmms",
+        file("cmms"),
+        |p| cmms::CmmsApp::restore(tenant, p),
+        || cmms::CmmsApp::new(tenant),
+    )?;
+    let aqua = restore_or_fresh(
+        "aqua",
+        file("aqua"),
+        |p| aqua::AquaApp::restore(tenant, p),
+        || aqua::AquaApp::new(tenant),
+    )?;
+    let construction = restore_or_fresh(
+        "construction",
+        file("construction"),
+        |p| construction::ConApp::restore(tenant, p),
+        || construction::ConApp::new(tenant),
+    )?;
+    let fa = restore_or_fresh(
+        "fa",
+        file("fa"),
+        |p| fa::FaApp::restore(tenant, p),
+        || fa::FaApp::new(tenant),
+    )?;
+    let fsm = restore_or_fresh(
+        "fsm",
+        file("fsm"),
+        |p| fsm::FsmApp::restore(tenant, p),
+        || fsm::FsmApp::new(tenant),
+    )?;
+    let marina = restore_or_fresh(
+        "marina",
+        file("marina"),
+        |p| marina::MarinaApp::restore(tenant, p),
+        || marina::MarinaApp::new(tenant),
+    )?;
+    let nurs = restore_or_fresh(
+        "nurs",
+        file("nurs"),
+        |p| nurs::NursApp::restore(tenant, p),
+        || nurs::NursApp::new(tenant),
+    )?;
+    let property = restore_or_fresh(
+        "property",
+        file("property"),
+        |p| property::PropertyApp::restore(tenant, p),
+        || property::PropertyApp::new(tenant),
+    )?;
+    let rent = restore_or_fresh(
+        "rent",
+        file("rent"),
+        |p| rent::RentApp::restore(tenant, p),
+        || rent::RentApp::new(tenant),
+    )?;
+    let scrap = restore_or_fresh(
+        "scrap",
+        file("scrap"),
+        |p| scrap::ScrapApp::restore(tenant, p),
+        || scrap::ScrapApp::new(tenant),
+    )?;
+    let qms = restore_or_fresh(
+        "qms",
+        file("qms"),
+        |p| qms::QmsApp::restore(tenant, p),
+        || qms::QmsApp::new(tenant),
+    )?;
+    let crm = restore_or_fresh(
+        "crm",
+        file("crm"),
+        |p| crm::CrmApp::restore(tenant, p),
+        || crm::CrmApp::new(tenant),
+    )?;
+    let subs = restore_or_fresh(
+        "subs",
+        file("subs"),
+        |p| subs::SubsApp::restore(tenant, p),
+        || subs::SubsApp::new(tenant),
+    )?;
+    let psa = restore_or_fresh(
+        "psa",
+        file("psa"),
+        |p| psa::PsaApp::restore(tenant, p),
+        || psa::PsaApp::new(tenant),
+    )?;
+    let brew = restore_or_fresh(
+        "brew",
+        file("brew"),
+        |p| brew::BrewApp::restore(tenant, p),
+        || brew::BrewApp::new(tenant),
+    )?;
+    let mes_app = restore_or_fresh(
+        "mes",
+        file("mes"),
+        |p| mes::MesApp::restore(tenant, p),
+        || mes::MesApp::new(tenant),
+    )?;
+    let wms_app = restore_or_fresh(
+        "wms",
+        file("wms"),
+        |p| wms::WmsApp::restore(tenant, p),
+        || wms::WmsApp::new(tenant),
+    )?;
 
     let router = Router::new()
         .nest("/oms", OmsApp::new(tenant).router())
-        .nest("/pos", PosApp::new(tenant).with_rates(rates.clone()).router())
+        .nest(
+            "/pos",
+            PosApp::new(tenant).with_rates(rates.clone()).router(),
+        )
         .nest("/tms", tms.router())
         .nest("/gl", GlApp::new(tenant).router())
         .nest("/inv", inv.router())
@@ -197,7 +306,7 @@ pub(crate) fn assemble(
         .nest("/proc", procurement.router())
         .nest("/qms", qms.router())
         .nest("/cmms", cmms.router())
-        .nest("/wms", wms::WmsApp::new(tenant).router())
+        .nest("/wms", wms_app.router())
         .nest("/crm", crm.router())
         .nest("/subs", subs.router())
         .nest("/fa", fa.router())
@@ -237,6 +346,7 @@ pub(crate) fn assemble(
         psa,
         brew,
         mes: mes_app,
+        wms: wms_app,
     });
     Ok((router, snapshots))
 }
@@ -324,7 +434,9 @@ impl TenantRouters {
         }
         let mut tms = TmsApp::new(tenant);
         if let Some(wasm) = &self.dispatch_wasm {
-            tms = tms.with_dispatch(wasm).map_err(|error| PersistenceError::new("tms", error))?;
+            tms = tms
+                .with_dispatch(wasm)
+                .map_err(|error| PersistenceError::new("tms", error))?;
         }
         let tms = tms.with_bus(self.bus.clone());
         if let Err(error) = tms.start_position_feed().await {
@@ -469,5 +581,8 @@ pub fn app_with_routers(
         )),
         None => protected.layer(from_fn_with_state(Arc::new(config), auth_middleware)),
     };
-    (Router::new().route("/health", get(health)).merge(protected), tenants)
+    (
+        Router::new().route("/health", get(health)).merge(protected),
+        tenants,
+    )
 }

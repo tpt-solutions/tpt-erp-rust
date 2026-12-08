@@ -551,12 +551,12 @@
       keeps stored `sequence`/`occurred_at`, orders by `occurred_at`, and fails loudly on unparseable
       ids, negative or non-contiguous sequences; `block_in_place` replaced by a helper thread. Unit
       tests pass (27/27); clippy `-D warnings` clean. `tests/event_store_postgres.rs` type-checks but
-      has NOT run against a live Postgres yet. Caveat: an infallible `append` whose write fails
+      ran against Postgres 18 (`event_store_postgres`, 1/1). Caveat: an infallible `append` whose write fails
       returns an event that is not in the log (counted in `durability_failures`).
 - [x] Outbox: stage in `append_versioned*` too, in the same transaction as the event insert;
       `FOR UPDATE SKIP LOCKED` in `fetch_pending` (claims with a 30 s lease); prune delivered rows;
       never send empty payload. Unit tests pass (26/26); `tests/outbox_postgres.rs` type-checks but
-      has NOT run against a live Postgres yet (needs `TPT_TEST_POSTGRES_URL`).
+      ran against Postgres 18 (`outbox_postgres`, 1/1).
 - [x] Anomaly detector: signature normalizes `Decimal` (`50` and `50.00` match, test
       `duplicate_detected_across_decimal_representations`); reported amount is the exact checked total, not
       `as i64`. Still open: bound the `seen`/`anomalies` collections.
@@ -604,7 +604,7 @@
       Tests: `poison_message_is_dead_lettered_after_max_deliveries`, `try_ack_resolves_after_the_cursor_is_persisted`.
       Caveat: a dead letter has no replay API yet; redelivery within a live subscription is still not implemented.
 - [x] `lock_timeout` on global advisory publish lock (5 s, `SET LOCAL`); startup DDL runs under its own
-      advisory lock inside one transaction. Not yet exercised against a live Postgres.
+      advisory lock inside one transaction. Exercised against Postgres 18: the bus suite (11/11) passes.
 - [x] Run bus Postgres tests in CI (add `-p tpt-erp-bus --features postgres` + Postgres service to
       `postgres-backends`); unify test env var name (`TPT_BUS_TEST_DATABASE_URL` vs `TPT_TEST_POSTGRES_URL`);
       add pure unit tests for `Tracker`. DONE: `ci.yml` runs `cargo test -p tpt-erp-bus --features postgres -- --ignored`;
@@ -667,12 +667,16 @@
       from `TPT_TMS_DISPATCH_WASM`, checked at startup (tests `examples/erp-server/tests/tms_dispatch.rs`).
       Fixed on the way: stop scoring panicked inside the async handler (`blocking_lock` in the host
       `stock_level`); the demand map is now a `std::sync::Mutex`.
-      Still open: state is persisted only via `TPT_DATA_DIR` snapshots for the snapshot-capable verticals,
-      and WMS is not in that list. WMS state is event-sourced (`InMemoryEventStore` per shard, plus the serial
-      and pallet registries, count tasks and ingest stats); a snapshot must rebuild on-hand and lot ledgers
-      from the saved events exactly, which needs its own design and round-trip tests. No route or caller feeds
-      stop demand (`TmsApp::set_stop_demand` is unused), so the server's dispatch scores run against an empty
-      demand map.
+      WMS persistence DONE: `examples/wms/src/snapshot.rs` saves the event logs of every inventory shard,
+      with the on-hand and lot maps, serial and pallet registries, count tasks and ingest counters. Restore
+      rebuilds the shards by the current hash and refuses a log with a gap (`InMemoryEventStore::from_events`).
+      Tests: round trip, missing file, and a refused gap. erp-server saves and restores it as `wms.json`.
+      Stop demand DONE: `PUT /tms/dispatch/demand/{stop}` (dispatcher or admin, 204) sets the demand the plugin
+      reads; test `dispatchers_set_stop_demand_and_viewers_cannot`.
+      Postgres backend tests all pass against a live Postgres 18 (run against a disposable cluster on port 5433):
+      ledger event store and outbox, durability (3/3), entity and tenant (incl. RLS isolation), bus (11/11),
+      the `TptApi` tenant router over Postgres, and the dead-letter restart test. Redis-backed tests were not run
+      (no Redis here).
 - [x] `tpt new <name> --template api|vertical|plugin` and `tpt entity new` (struct + sqlx migration) — DONE:
       both commands generate projects that compile against the framework (`--framework-path` for a local checkout);
       the vertical project's end-to-end test passes. Excluded: the cargo-generate template (that is publishing).
@@ -704,7 +708,7 @@
       Done since: OIDC discovery (`discover_jwks_uri`, `JwksSource::from_issuer`; the document must name the
       configured issuer), `refreshed_auth_middleware` (RS256/ES256 against the refreshed keys, HS256 still via the
       secret), and `erp-server` enables it with `TPT_OIDC_ISSUER` and refuses to start if discovery fails. Still open:
-      webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; durable via `PostgresDeadLetterQueue` (`tpt-erp-tenant::dead_letters_pg`, features `http`+`sqlx`; a failed record is reported as `DeadLetterNotStored`, never dropped silently; list/remove for replay. Its restart test `tests/dead_letters_postgres.rs` skips without `TPT_TEST_POSTGRES_URL` and has NOT yet run against a live database); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
+      webhook retries and dead-lettering are DONE (`deliver_webhook_with_retry`, `DeadLetterQueue`; 4xx is not retried; durable via `PostgresDeadLetterQueue` (`tpt-erp-tenant::dead_letters_pg`, features `http`+`sqlx`; a failed record is reported as `DeadLetterNotStored`, never dropped silently; list/remove for replay. Its restart test `tests/dead_letters_postgres.rs` skips without `TPT_TEST_POSTGRES_URL` and passes against a live Postgres 18); `sync_wrapper` is vendored with a `futures` feature that `reqwest` needs (the patch now applies);
       `cargo deny` passes on all four checks. `ring` and `aws-lc-rs` were removed (`aws-lc-sys` bundles a bare Apache-2.0 part, so it is rejected too). TLS uses the pre-release `rustls-rustcrypto`, which is not audited; no test does a real TLS handshake yet;
       entity-metadata-driven admin UI. CSV import/export is DONE: `tpt_erp_entity::csv_io` (`export_csv`,
       `import_csv`, RFC 4180 parsing, typed cells, validation per row). DONE: the generated `TptApi` router serves `GET <path>/export.csv` (all pages, `List` policy, `text/csv`) and `POST <path>/import.csv` (`Create` policy). Import validates every row before writing anything, but rows are then created one at a time, so a backend failure part-way through can leave earlier rows stored. Test `csv_import_and_export_validate_and_fail_closed`.

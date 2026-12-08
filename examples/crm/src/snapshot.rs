@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use tpt_erp_tenant::TenantId;
 
 use crate::{CrmApp, Store};

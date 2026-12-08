@@ -21,8 +21,8 @@
 //! - A rejected requisition is terminal (as the design states); the requester raises a new one.
 
 pub mod orders;
-pub mod snapshot;
 pub mod requisitions;
+pub mod snapshot;
 pub mod suppliers;
 
 use std::sync::Arc;

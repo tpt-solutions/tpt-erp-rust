@@ -28,7 +28,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -52,7 +55,13 @@ async fn varieties_and_locations_survive_a_restart() {
 
     let app = NursApp::new(nurs::demo_tenant());
     let router = app.router();
-    let (status, created) = send(&router, Method::POST, "/varieties", Some(variety("Lavender"))).await;
+    let (status, created) = send(
+        &router,
+        Method::POST,
+        "/varieties",
+        Some(variety("Lavender")),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let (status, location) = send(
         &router,
@@ -70,14 +79,25 @@ async fn varieties_and_locations_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = NursApp::restore(nurs::demo_tenant(), &path).expect("restore").router();
+    let restored = NursApp::restore(nurs::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, varieties_after) = send(&restored, Method::GET, "/varieties", None).await;
-    assert_eq!(varieties_after, varieties_before, "the varieties are the same after a restart");
+    assert_eq!(
+        varieties_after, varieties_before,
+        "the varieties are the same after a restart"
+    );
     let (_, locations_after) = send(&restored, Method::GET, "/locations", None).await;
     assert_eq!(locations_after, locations_before);
 
-    let (status, second) = send(&restored, Method::POST, "/varieties", Some(variety("Thyme"))).await;
+    let (status, second) = send(
+        &restored,
+        Method::POST,
+        "/varieties",
+        Some(variety("Thyme")),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
 }
 
@@ -85,8 +105,13 @@ async fn varieties_and_locations_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_nursery() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = NursApp::restore(nurs::demo_tenant(), &path).expect("restore").router();
+    let router = NursApp::restore(nurs::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, varieties) = send(&router, Method::GET, "/varieties", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(varieties.as_array().is_none_or(|v| v.is_empty()), "{varieties}");
+    assert!(
+        varieties.as_array().is_none_or(|v| v.is_empty()),
+        "{varieties}"
+    );
 }

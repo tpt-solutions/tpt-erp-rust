@@ -29,7 +29,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -45,7 +48,13 @@ async fn customers_and_sites_survive_a_restart() {
 
     let app = FsmApp::new(fsm::demo_tenant());
     let router = app.router();
-    let (status, created) = send(&router, Method::POST, "/customers", Some(json!({ "name": "Acme Pumps" }))).await;
+    let (status, created) = send(
+        &router,
+        Method::POST,
+        "/customers",
+        Some(json!({ "name": "Acme Pumps" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let customer_id = created["id"].as_str().unwrap().to_string();
     let (status, site) = send(
@@ -64,14 +73,25 @@ async fn customers_and_sites_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = FsmApp::restore(fsm::demo_tenant(), &path).expect("restore").router();
+    let restored = FsmApp::restore(fsm::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, customers_after) = send(&restored, Method::GET, "/customers", None).await;
-    assert_eq!(customers_after, customers_before, "the customers are the same after a restart");
+    assert_eq!(
+        customers_after, customers_before,
+        "the customers are the same after a restart"
+    );
     let (_, sites_after) = send(&restored, Method::GET, "/sites", None).await;
     assert_eq!(sites_after, sites_before);
 
-    let (status, second) = send(&restored, Method::POST, "/customers", Some(json!({ "name": "Beta Mill" }))).await;
+    let (status, second) = send(
+        &restored,
+        Method::POST,
+        "/customers",
+        Some(json!({ "name": "Beta Mill" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
 }
 
@@ -79,8 +99,13 @@ async fn customers_and_sites_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = FsmApp::restore(fsm::demo_tenant(), &path).expect("restore").router();
+    let router = FsmApp::restore(fsm::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, customers) = send(&router, Method::GET, "/customers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(customers.as_array().is_none_or(|c| c.is_empty()), "{customers}");
+    assert!(
+        customers.as_array().is_none_or(|c| c.is_empty()),
+        "{customers}"
+    );
 }

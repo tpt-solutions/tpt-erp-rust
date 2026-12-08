@@ -73,7 +73,14 @@ async fn assets_and_work_orders_survive_a_restart() {
     let router = app.router();
 
     let row = serde_json::to_value(new_asset("PMP-01", "Coolant pump", "tester")).unwrap();
-    let (status, asset) = send(&router, Method::POST, "/assets", who("pat", &["planner"]), Some(row)).await;
+    let (status, asset) = send(
+        &router,
+        Method::POST,
+        "/assets",
+        who("pat", &["planner"]),
+        Some(row),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{asset}");
     let asset_id = asset["id"].as_str().unwrap().to_string();
 
@@ -81,22 +88,58 @@ async fn assets_and_work_orders_survive_a_restart() {
     assert_eq!(status, StatusCode::CREATED, "{order}");
     let order_id = order["id"].as_str().unwrap().to_string();
 
-    let (_, order_before) = send(&router, Method::GET, &format!("/work-orders/{order_id}"), who("pat", &["planner"]), None).await;
-    let (_, asset_before) = send(&router, Method::GET, &format!("/assets/{asset_id}"), who("pat", &["planner"]), None).await;
+    let (_, order_before) = send(
+        &router,
+        Method::GET,
+        &format!("/work-orders/{order_id}"),
+        who("pat", &["planner"]),
+        None,
+    )
+    .await;
+    let (_, asset_before) = send(
+        &router,
+        Method::GET,
+        &format!("/assets/{asset_id}"),
+        who("pat", &["planner"]),
+        None,
+    )
+    .await;
 
     app.save_snapshot(&path).await.expect("save");
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = CmmsApp::restore(cmms::demo_tenant(), &path).expect("restore").router();
+    let restored = CmmsApp::restore(cmms::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
-    let (status, order_after) = send(&restored, Method::GET, &format!("/work-orders/{order_id}"), who("pat", &["planner"]), None).await;
+    let (status, order_after) = send(
+        &restored,
+        Method::GET,
+        &format!("/work-orders/{order_id}"),
+        who("pat", &["planner"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{order_after}");
-    assert_eq!(order_after, order_before, "the work order is the same after a restart");
+    assert_eq!(
+        order_after, order_before,
+        "the work order is the same after a restart"
+    );
 
-    let (status, asset_after) = send(&restored, Method::GET, &format!("/assets/{asset_id}"), who("pat", &["planner"]), None).await;
+    let (status, asset_after) = send(
+        &restored,
+        Method::GET,
+        &format!("/assets/{asset_id}"),
+        who("pat", &["planner"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{asset_after}");
-    assert_eq!(asset_after, asset_before, "the asset is the same after a restart");
+    assert_eq!(
+        asset_after, asset_before,
+        "the asset is the same after a restart"
+    );
 
     // New work raised after the restore refers to the restored asset.
     let (status, second) = breakdown(&restored, &asset_id, "rita").await;
@@ -107,8 +150,17 @@ async fn assets_and_work_orders_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = CmmsApp::restore(cmms::demo_tenant(), &path).expect("restore").router();
-    let (status, assets) = send(&router, Method::GET, "/assets", who("pat", &["planner"]), None).await;
+    let router = CmmsApp::restore(cmms::demo_tenant(), &path)
+        .expect("restore")
+        .router();
+    let (status, assets) = send(
+        &router,
+        Method::GET,
+        "/assets",
+        who("pat", &["planner"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(assets.as_array().is_none_or(|a| a.is_empty()), "{assets}");
 }

@@ -117,7 +117,14 @@ async fn cards_audit_and_priced_documents_survive_a_restart() {
         .expect("restore")
         .router();
 
-    let (_, cards) = send(&restored, Method::GET, "/cards", who("viewer", &["viewer"]), None).await;
+    let (_, cards) = send(
+        &restored,
+        Method::GET,
+        "/cards",
+        who("viewer", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(cards.as_array().unwrap().len(), 1);
     assert_eq!(cards[0]["name"], "Late fee");
 
@@ -179,7 +186,14 @@ async fn a_missing_snapshot_is_an_empty_service() {
     let router = RatesApp::restore(rates::demo_tenant(), &path)
         .expect("restore")
         .router();
-    let (status, cards) = send(&router, Method::GET, "/cards", who("viewer", &["viewer"]), None).await;
+    let (status, cards) = send(
+        &router,
+        Method::GET,
+        "/cards",
+        who("viewer", &["viewer"]),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(cards.as_array().unwrap().is_empty());
 }

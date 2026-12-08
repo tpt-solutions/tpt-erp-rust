@@ -75,6 +75,17 @@ where
         &self.log
     }
 
+    /// Rebuild a store from events saved by [`Self::events`], in their original order. Each event
+    /// keeps its sequence and timestamp. Fails unless every aggregate's sequences run 1, 2, 3, …
+    /// with no gap or repeat, so a damaged snapshot cannot produce a log that looks valid.
+    pub fn from_events(events: Vec<StoredEvent<A>>) -> Result<Self, EventStoreError> {
+        let mut store = Self::new();
+        for event in events {
+            store.commit(event)?;
+        }
+        Ok(store)
+    }
+
     /// Build the stored form of `event` at the next sequence, without recording it. Pairs
     /// with [`Self::commit`]: a durable backend writes the prepared event first and records
     /// it here only once the write has succeeded.

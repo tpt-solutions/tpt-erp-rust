@@ -29,7 +29,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -54,7 +57,13 @@ async fn properties_units_and_tenants_survive_a_restart() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{property}");
     let property_id = property["id"].as_str().unwrap().to_string();
-    let (status, unit) = send(&router, Method::POST, "/units", Some(json!({ "property": property_id, "label": "2A" }))).await;
+    let (status, unit) = send(
+        &router,
+        Method::POST,
+        "/units",
+        Some(json!({ "property": property_id, "label": "2A" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{unit}");
     let (status, tenant) = send(
         &router,
@@ -73,10 +82,15 @@ async fn properties_units_and_tenants_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = PropertyApp::restore(property::demo_tenant(), &path).expect("restore").router();
+    let restored = PropertyApp::restore(property::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, properties_after) = send(&restored, Method::GET, "/properties", None).await;
-    assert_eq!(properties_after, properties_before, "the properties are the same after a restart");
+    assert_eq!(
+        properties_after, properties_before,
+        "the properties are the same after a restart"
+    );
     let (_, units_after) = send(&restored, Method::GET, "/units", None).await;
     assert_eq!(units_after, units_before);
     let (_, tenants_after) = send(&restored, Method::GET, "/tenants", None).await;
@@ -96,8 +110,13 @@ async fn properties_units_and_tenants_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = PropertyApp::restore(property::demo_tenant(), &path).expect("restore").router();
+    let router = PropertyApp::restore(property::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, properties) = send(&router, Method::GET, "/properties", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(properties.as_array().is_none_or(|p| p.is_empty()), "{properties}");
+    assert!(
+        properties.as_array().is_none_or(|p| p.is_empty()),
+        "{properties}"
+    );
 }

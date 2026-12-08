@@ -19,6 +19,7 @@ pub mod ingest;
 pub mod inventory;
 pub mod picking;
 pub mod routes;
+pub mod snapshot;
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -728,7 +728,10 @@ mod tests {
         let snapshot: JournalSnapshot<Usd> = serde_json::from_str(&json).unwrap();
         let restored = JournalEngine::restore(crate::demo_tenant(), snapshot).unwrap();
 
-        assert_eq!(restored.balance_of(d.cash).debits.amount(), Decimal::from(100));
+        assert_eq!(
+            restored.balance_of(d.cash).debits.amount(),
+            Decimal::from(100)
+        );
         assert_eq!(
             restored.balance_of(d.common_stock).credits.amount(),
             Decimal::from(100)
@@ -738,7 +741,10 @@ mod tests {
             restored.recorded_legs(None).unwrap().len(),
             eng.recorded_legs(None).unwrap().len()
         );
-        assert_eq!(restored.chart_of_accounts().len(), eng.chart_of_accounts().len());
+        assert_eq!(
+            restored.chart_of_accounts().len(),
+            eng.chart_of_accounts().len()
+        );
 
         // A posting after the restore continues the same log.
         restored
@@ -752,7 +758,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(restored.balance_of(d.cash).debits.amount(), Decimal::from(105));
+        assert_eq!(
+            restored.balance_of(d.cash).debits.amount(),
+            Decimal::from(105)
+        );
     }
 
     #[tokio::test]

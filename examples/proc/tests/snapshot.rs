@@ -29,7 +29,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -50,18 +53,35 @@ async fn suppliers_survive_a_restart() {
     assert_eq!(status, StatusCode::CREATED, "{supplier}");
     let supplier_id = supplier["id"].as_str().unwrap().to_string();
 
-    let (_, one_before) = send(&router, Method::GET, &format!("/suppliers/{supplier_id}"), None).await;
+    let (_, one_before) = send(
+        &router,
+        Method::GET,
+        &format!("/suppliers/{supplier_id}"),
+        None,
+    )
+    .await;
     let (_, all_before) = send(&router, Method::GET, "/suppliers", None).await;
 
     app.save_snapshot(&path).await.expect("save");
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = ProcApp::restore(proc::demo_tenant(), &path).expect("restore").router();
+    let restored = ProcApp::restore(proc::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
-    let (status, one_after) = send(&restored, Method::GET, &format!("/suppliers/{supplier_id}"), None).await;
+    let (status, one_after) = send(
+        &restored,
+        Method::GET,
+        &format!("/suppliers/{supplier_id}"),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{one_after}");
-    assert_eq!(one_after, one_before, "the supplier is the same after a restart");
+    assert_eq!(
+        one_after, one_before,
+        "the supplier is the same after a restart"
+    );
     let (_, all_after) = send(&restored, Method::GET, "/suppliers", None).await;
     assert_eq!(all_after, all_before);
 
@@ -74,8 +94,13 @@ async fn suppliers_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = ProcApp::restore(proc::demo_tenant(), &path).expect("restore").router();
+    let router = ProcApp::restore(proc::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, suppliers) = send(&router, Method::GET, "/suppliers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(suppliers.as_array().is_none_or(|s| s.is_empty()), "{suppliers}");
+    assert!(
+        suppliers.as_array().is_none_or(|s| s.is_empty()),
+        "{suppliers}"
+    );
 }

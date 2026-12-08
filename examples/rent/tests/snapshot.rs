@@ -29,7 +29,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -63,7 +66,13 @@ async fn resources_and_customers_survive_a_restart() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{resource}");
-    let (status, customer) = send(&router, Method::POST, "/customers", Some(json!({ "name": "Lee Park" }))).await;
+    let (status, customer) = send(
+        &router,
+        Method::POST,
+        "/customers",
+        Some(json!({ "name": "Lee Park" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{customer}");
 
     let (_, resources_before) = send(&router, Method::GET, "/resources", None).await;
@@ -73,14 +82,25 @@ async fn resources_and_customers_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = RentApp::restore(rent::demo_tenant(), &path).expect("restore").router();
+    let restored = RentApp::restore(rent::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, resources_after) = send(&restored, Method::GET, "/resources", None).await;
-    assert_eq!(resources_after, resources_before, "the resources are the same after a restart");
+    assert_eq!(
+        resources_after, resources_before,
+        "the resources are the same after a restart"
+    );
     let (_, customers_after) = send(&restored, Method::GET, "/customers", None).await;
     assert_eq!(customers_after, customers_before);
 
-    let (status, second) = send(&restored, Method::POST, "/customers", Some(json!({ "name": "Kim Hale" }))).await;
+    let (status, second) = send(
+        &restored,
+        Method::POST,
+        "/customers",
+        Some(json!({ "name": "Kim Hale" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
 }
 
@@ -88,8 +108,13 @@ async fn resources_and_customers_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_book() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = RentApp::restore(rent::demo_tenant(), &path).expect("restore").router();
+    let router = RentApp::restore(rent::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, resources) = send(&router, Method::GET, "/resources", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(resources.as_array().is_none_or(|r| r.is_empty()), "{resources}");
+    assert!(
+        resources.as_array().is_none_or(|r| r.is_empty()),
+        "{resources}"
+    );
 }

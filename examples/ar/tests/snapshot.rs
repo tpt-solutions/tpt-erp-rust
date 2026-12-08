@@ -63,7 +63,15 @@ async fn customers_invoices_and_the_ledger_survive_a_restart() {
         Method::POST,
         "/customers",
         who(&["biller"]),
-        Some(serde_json::to_value(new_customer("Acme Buyer", 30, Money::<Usd>::from_major(0), "tester")).unwrap()),
+        Some(
+            serde_json::to_value(new_customer(
+                "Acme Buyer",
+                30,
+                Money::<Usd>::from_major(0),
+                "tester",
+            ))
+            .unwrap(),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{customer}");
@@ -106,7 +114,8 @@ async fn customers_invoices_and_the_ledger_survive_a_restart() {
         None,
     )
     .await;
-    let (_, customers_before) = send(&router, Method::GET, "/customers", who(&["viewer"]), None).await;
+    let (_, customers_before) =
+        send(&router, Method::GET, "/customers", who(&["viewer"]), None).await;
 
     app.save_snapshot(&path).await.expect("save");
     assert!(path.exists());
@@ -125,10 +134,14 @@ async fn customers_invoices_and_the_ledger_survive_a_restart() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{invoice_after}");
-    assert_eq!(invoice_after, invoice_before, "the invoice is the same after a restart");
+    assert_eq!(
+        invoice_after, invoice_before,
+        "the invoice is the same after a restart"
+    );
     assert_eq!(invoice_after["number"], "INV-000001");
 
-    let (_, customers_after) = send(&restored, Method::GET, "/customers", who(&["viewer"]), None).await;
+    let (_, customers_after) =
+        send(&restored, Method::GET, "/customers", who(&["viewer"]), None).await;
     assert_eq!(customers_after, customers_before);
 
     // A payment after the restore posts to the restored ledger, so the accounts must have come back.
@@ -164,7 +177,11 @@ async fn a_missing_snapshot_is_an_empty_book() {
     let router = ArApp::restore(ar::demo_tenant(), &path)
         .expect("restore")
         .router();
-    let (status, customers) = send(&router, Method::GET, "/customers", who(&["viewer"]), None).await;
+    let (status, customers) =
+        send(&router, Method::GET, "/customers", who(&["viewer"]), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(customers.as_array().is_none_or(|c| c.is_empty()), "{customers}");
+    assert!(
+        customers.as_array().is_none_or(|c| c.is_empty()),
+        "{customers}"
+    );
 }

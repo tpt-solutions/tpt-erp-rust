@@ -321,15 +321,24 @@ async fn charge_late_fee(
         Err(refusal) => return *refusal,
     };
     let Some(rates) = app.rates.clone() else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "rate service is not configured");
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "rate service is not configured",
+        );
     };
 
     let mut store = app.store.lock().await;
     let Some(inv) = store.invoices.iter().find(|inv| inv.id == id) else {
         return json_error(StatusCode::NOT_FOUND, "invoice not found");
     };
-    if !matches!(inv.status, InvoiceStatus::Issued | InvoiceStatus::PartiallyPaid) {
-        return json_error(StatusCode::CONFLICT, "late fees apply to issued invoices only");
+    if !matches!(
+        inv.status,
+        InvoiceStatus::Issued | InvoiceStatus::PartiallyPaid
+    ) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "late fees apply to issued invoices only",
+        );
     }
     if inv.balance.amount() <= Decimal::ZERO {
         return json_error(StatusCode::CONFLICT, "invoice has no balance");
@@ -342,7 +351,10 @@ async fn charge_late_fee(
         .iter()
         .any(|f| f.invoice == id && f.as_of == req.as_of)
     {
-        return json_error(StatusCode::CONFLICT, "a late fee is already charged for that date");
+        return json_error(
+            StatusCode::CONFLICT,
+            "a late fee is already charged for that date",
+        );
     }
     let days_overdue = (req.as_of - inv.due).num_days();
     let balance_at = inv.balance;

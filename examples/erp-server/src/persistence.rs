@@ -72,7 +72,10 @@ pub(crate) fn restore_or_fresh<T, E: fmt::Display>(
 }
 
 /// Tag a save result with the vertical it came from.
-fn saved<E: fmt::Display>(vertical: &'static str, result: Result<(), E>) -> Result<(), PersistenceError> {
+fn saved<E: fmt::Display>(
+    vertical: &'static str,
+    result: Result<(), E>,
+) -> Result<(), PersistenceError> {
     result.map_err(|error| PersistenceError {
         vertical,
         message: error.to_string(),
@@ -104,6 +107,7 @@ pub struct TenantSnapshots {
     pub(crate) psa: PsaApp,
     pub(crate) brew: BrewApp,
     pub(crate) mes: MesApp,
+    pub(crate) wms: wms::WmsApp,
 }
 
 impl TenantSnapshots {
@@ -122,16 +126,30 @@ impl TenantSnapshots {
             saved("rates", self.rates.save_snapshot(&self.file("rates")).await),
             saved("ar", self.ar.save_snapshot(&self.file("ar")).await),
             saved("ap", self.ap.save_snapshot(&self.file("ap")).await),
-            saved("proc", self.procurement.save_snapshot(&self.file("proc")).await),
+            saved(
+                "proc",
+                self.procurement.save_snapshot(&self.file("proc")).await,
+            ),
             saved("inv", self.inv.save_snapshot(&self.file("inv"))),
             saved("cmms", self.cmms.save_snapshot(&self.file("cmms")).await),
             saved("aqua", self.aqua.save_snapshot(&self.file("aqua")).await),
-            saved("construction", self.construction.save_snapshot(&self.file("construction")).await),
+            saved(
+                "construction",
+                self.construction
+                    .save_snapshot(&self.file("construction"))
+                    .await,
+            ),
             saved("fa", self.fa.save_snapshot(&self.file("fa")).await),
             saved("fsm", self.fsm.save_snapshot(&self.file("fsm")).await),
-            saved("marina", self.marina.save_snapshot(&self.file("marina")).await),
+            saved(
+                "marina",
+                self.marina.save_snapshot(&self.file("marina")).await,
+            ),
             saved("nurs", self.nurs.save_snapshot(&self.file("nurs")).await),
-            saved("property", self.property.save_snapshot(&self.file("property")).await),
+            saved(
+                "property",
+                self.property.save_snapshot(&self.file("property")).await,
+            ),
             saved("rent", self.rent.save_snapshot(&self.file("rent")).await),
             saved("scrap", self.scrap.save_snapshot(&self.file("scrap")).await),
             saved("qms", self.qms.save_snapshot(&self.file("qms")).await),
@@ -140,6 +158,7 @@ impl TenantSnapshots {
             saved("psa", self.psa.save_snapshot(&self.file("psa"))),
             saved("brew", self.brew.save_snapshot(&self.file("brew")).await),
             saved("mes", self.mes.save_snapshot(&self.file("mes"))),
+            saved("wms", self.wms.save_snapshot(&self.file("wms"))),
         ];
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }

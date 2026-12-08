@@ -30,7 +30,13 @@ fn principal(roles: &[&str]) -> Option<Principal> {
     })
 }
 
-async fn send(router: &Router, method: Method, uri: &str, roles: &[&str], body: Option<Value>) -> (StatusCode, Value) {
+async fn send(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    roles: &[&str],
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut req = Request::builder()
         .method(method)
         .uri(uri)
@@ -41,7 +47,10 @@ async fn send(router: &Router, method: Method, uri: &str, roles: &[&str], body: 
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -60,8 +69,21 @@ async fn a_tenants_customers_survive_a_restart_of_the_registry() {
     let registry = TenantRouters::new(bus()).with_data_dir(dir.clone());
     let router = registry.router_for(tenant()).await.expect("fresh tenant");
 
-    let row = serde_json::to_value(new_customer("Acme Buyer", 30, Money::<tpt_erp_primitives::Usd>::from_major(0), "tester")).unwrap();
-    let (status, created) = send(&router, Method::POST, "/ar/customers", &["biller"], Some(row)).await;
+    let row = serde_json::to_value(new_customer(
+        "Acme Buyer",
+        30,
+        Money::<tpt_erp_primitives::Usd>::from_major(0),
+        "tester",
+    ))
+    .unwrap();
+    let (status, created) = send(
+        &router,
+        Method::POST,
+        "/ar/customers",
+        &["biller"],
+        Some(row),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
 
     registry.save_all().await.expect("save");
@@ -83,8 +105,24 @@ async fn a_tenants_customers_survive_a_restart_of_the_registry() {
 async fn without_a_data_directory_nothing_is_written() {
     let registry = TenantRouters::new(bus());
     let router = registry.router_for(tenant()).await.expect("fresh tenant");
-    let row = serde_json::to_value(new_customer("Nobody Saved", 30, Money::<tpt_erp_primitives::Usd>::from_major(0), "tester")).unwrap();
-    let (status, _) = send(&router, Method::POST, "/ar/customers", &["biller"], Some(row)).await;
+    let row = serde_json::to_value(new_customer(
+        "Nobody Saved",
+        30,
+        Money::<tpt_erp_primitives::Usd>::from_major(0),
+        "tester",
+    ))
+    .unwrap();
+    let (status, _) = send(
+        &router,
+        Method::POST,
+        "/ar/customers",
+        &["biller"],
+        Some(row),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
-    registry.save_all().await.expect("nothing to save is not an error");
+    registry
+        .save_all()
+        .await
+        .expect("nothing to save is not an error");
 }

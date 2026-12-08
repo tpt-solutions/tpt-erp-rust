@@ -18,7 +18,9 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tpt_erp_cache::{CacheError, ReadModelCache};
-use tpt_erp_ledger::{Event, EventStore, InMemoryEventStore, Projector, StoredEvent, replay};
+use tpt_erp_ledger::{
+    Event, EventStore, EventStoreError, InMemoryEventStore, Projector, StoredEvent, replay,
+};
 use tpt_erp_primitives::{Entity, Id};
 use tpt_erp_tenant::{TenantId, TenantSlug};
 
@@ -209,7 +211,7 @@ pub struct Pallet {
 }
 
 /// A generated cycle-count task for a single bin.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountTask {
     pub bin: Id<Bin>,
     pub lines: Vec<Id<Sku>>,
@@ -1071,6 +1073,93 @@ impl InventoryEngine {
             .collect::<Result<_, serde_json::Error>>()?;
         let proj = replay(LotProjection::default(), events).await?;
         Ok(proj.lots)
+    }
+}
+
+/// Everything a snapshot holds about the engine, taken under every lock at once. The derived maps
+/// (`on_hand`, `lots`) are saved beside the log they come from; `rebuild_read_models` checks them
+/// against it.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct EngineState {
+    pub(crate) events: Vec<StoredEvent<StockKey>>,
+    pub(crate) on_hand: Vec<(StockKey, i64)>,
+    pub(crate) lots: Vec<(StockKey, Vec<LotDetail>)>,
+    pub(crate) serials: Vec<(SerialNumber, (StockKey, LotNumber))>,
+    pub(crate) pallets: Vec<Pallet>,
+}
+
+impl InventoryEngine {
+    /// Capture the engine's state for a snapshot. Shards are locked in index order, then the
+    /// registries. Writers never hold a registry lock while taking a shard lock, so this order
+    /// cannot deadlock with them, and the result is one consistent cut.
+    pub(crate) fn export_state(&self) -> EngineState {
+        let shards: Vec<_> = self.shards.iter().map(|s| s.lock()).collect();
+        let serials = self.serials.lock();
+        let pallets = self.pallets.lock();
+        let mut state = EngineState {
+            events: Vec::new(),
+            on_hand: Vec::new(),
+            lots: Vec::new(),
+            serials: serials
+                .iter()
+                .map(|(sn, at)| (sn.clone(), at.clone()))
+                .collect(),
+            pallets: pallets.values().cloned().collect(),
+        };
+        for shard in &shards {
+            state.events.extend(shard.store.events().iter().cloned());
+            state
+                .on_hand
+                .extend(shard.on_hand.iter().map(|(k, v)| (*k, *v)));
+            state
+                .lots
+                .extend(shard.lots.iter().map(|(k, v)| (*k, v.clone())));
+        }
+        state
+    }
+
+    /// Rebuild an engine from a snapshot. Each key goes to the shard the current hash names for it,
+    /// so a snapshot does not depend on shard placement from when it was written. Fails when the
+    /// saved events are not a valid log (see [`InMemoryEventStore::from_events`]).
+    pub(crate) fn import_state(
+        tenant: TenantId,
+        reorder_point: i64,
+        state: EngineState,
+    ) -> Result<Self, EventStoreError> {
+        let mut logs: Vec<Vec<StoredEvent<StockKey>>> = (0..SHARDS).map(|_| Vec::new()).collect();
+        for event in state.events {
+            logs[Self::shard_index(&event.aggregate_id)].push(event);
+        }
+        let mut shards = Vec::with_capacity(SHARDS);
+        for events in logs {
+            shards.push(Mutex::new(Shard {
+                store: InMemoryEventStore::from_events(events)?,
+                on_hand: HashMap::new(),
+                lots: HashMap::new(),
+            }));
+        }
+        for (key, qty) in state.on_hand {
+            shards[Self::shard_index(&key)]
+                .get_mut()
+                .on_hand
+                .insert(key, qty);
+        }
+        for (key, lots) in state.lots {
+            shards[Self::shard_index(&key)]
+                .get_mut()
+                .lots
+                .insert(key, lots);
+        }
+        Ok(Self {
+            shards,
+            tenant,
+            reorder_point,
+            bus: None,
+            cache: None,
+            published_jobs: AtomicU64::new(0),
+            serials: Mutex::new(state.serials.into_iter().collect()),
+            pallets: Mutex::new(state.pallets.into_iter().map(|p| (p.id, p)).collect()),
+        })
     }
 }
 

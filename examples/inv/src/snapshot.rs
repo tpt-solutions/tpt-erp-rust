@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use tpt_erp_entity::{InMemoryRepository, Versioned};
 use tpt_erp_tenant::TenantId;
 
+use crate::InvApp;
 use crate::counts::CountSheet;
 use crate::items::{ItemRow, LocationRow};
 use crate::ledger::Ledger;
-use crate::InvApp;
 
 /// Why an inventory snapshot could not be saved or restored.
 #[derive(Debug, thiserror::Error)]
@@ -48,8 +48,14 @@ impl InvApp {
     /// over it, so a crash leaves the previous snapshot whole.
     pub fn save_snapshot(&self, path: &Path) -> Result<(), SnapshotError> {
         let bytes = {
-            let ledger = self.ledger.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let counts = self.counts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ledger = self
+                .ledger
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let counts = self
+                .counts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             serde_json::to_vec_pretty(&SnapshotRef {
                 items: self.items.export(),
                 locations: self.locations.export(),

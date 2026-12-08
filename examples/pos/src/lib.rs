@@ -258,14 +258,7 @@ impl PosApp {
         promotion: Option<Id<CardEntity>>,
     ) -> Result<SaleOutcome, PosError> {
         let r = self
-            .ring_sale(
-                lines,
-                tenders,
-                None,
-                Credits::none(),
-                cashier,
-                promotion,
-            )
+            .ring_sale(lines, tenders, None, Credits::none(), cashier, promotion)
             .await?;
         Ok(SaleOutcome {
             txn_id: r.txn_id,
@@ -287,10 +280,7 @@ impl PosApp {
         lines: &[SaleLine],
         base: Money<Usd>,
     ) -> Result<Evaluation, PosError> {
-        let rates = self
-            .rates
-            .as_ref()
-            .ok_or(PosError::PromotionUnavailable)?;
+        let rates = self.rates.as_ref().ok_or(PosError::PromotionUnavailable)?;
         let qty: u32 = lines.iter().map(|l| l.qty).sum();
         let facts = Facts {
             date: chrono::Utc::now().date_naive(),
@@ -306,9 +296,9 @@ impl PosApp {
                     PosError::Promotion("promotion card not found".to_string())
                 }
                 RatesPriceError::Rates(error) => PosError::Promotion(error.to_string()),
-                RatesPriceError::PluginUnavailable(name) => PosError::Promotion(format!(
-                    "plugin `{name}` is not registered"
-                )),
+                RatesPriceError::PluginUnavailable(name) => {
+                    PosError::Promotion(format!("plugin `{name}` is not registered"))
+                }
                 RatesPriceError::Plugin(message) => {
                     PosError::Promotion(format!("plugin failed: {message}"))
                 }

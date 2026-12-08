@@ -28,7 +28,10 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -65,10 +68,15 @@ async fn berths_and_the_ledger_survive_a_restart() {
     assert!(path.exists());
     assert!(!path.with_extension("tmp").exists());
 
-    let restored = MarinaApp::restore(marina::demo_tenant(), &path).expect("restore").router();
+    let restored = MarinaApp::restore(marina::demo_tenant(), &path)
+        .expect("restore")
+        .router();
 
     let (_, berths_after) = send(&restored, Method::GET, "/berths", None).await;
-    assert_eq!(berths_after, berths_before, "the berths are the same after a restart");
+    assert_eq!(
+        berths_after, berths_before,
+        "the berths are the same after a restart"
+    );
 
     let (status, second) = send(&restored, Method::POST, "/berths", Some(berth("A2"))).await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
@@ -78,7 +86,9 @@ async fn berths_and_the_ledger_survive_a_restart() {
 async fn a_missing_snapshot_is_an_empty_marina() {
     let path = scratch("empty");
     let _ = std::fs::remove_file(&path);
-    let router = MarinaApp::restore(marina::demo_tenant(), &path).expect("restore").router();
+    let router = MarinaApp::restore(marina::demo_tenant(), &path)
+        .expect("restore")
+        .router();
     let (status, berths) = send(&router, Method::GET, "/berths", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(berths.as_array().is_none_or(|b| b.is_empty()), "{berths}");

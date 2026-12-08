@@ -162,5 +162,9 @@ async fn a_promotion_is_refused_without_a_rate_service_and_for_an_unknown_card()
         .sale_promoted(None, mugs(), cash(20), Some(unknown))
         .await;
     assert!(matches!(res, Err(PosError::Promotion(_))));
-    assert_eq!(app.sync.pending_count(), 0, "a refused sale is not recorded");
+    assert_eq!(
+        app.sync.pending_count(),
+        0,
+        "a refused sale is not recorded"
+    );
 }
