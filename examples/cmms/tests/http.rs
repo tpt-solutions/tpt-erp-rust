@@ -280,6 +280,45 @@ async fn a_breakdown_is_worked_with_a_part_and_labour_then_closed() {
 }
 
 #[tokio::test]
+async fn an_oversized_labour_entry_is_refused_before_it_is_posted() {
+    let app = app();
+    let a = asset(&app).await;
+    let order = breakdown(&app, &a, "ana").await;
+    let id = order["id"].as_str().unwrap().to_string();
+    let (status, _) = transition(&app, &id, "pat", &["planner"], json!({ "to": "approved" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = transition(
+        &app,
+        &id,
+        "pat",
+        &["planner"],
+        json!({ "to": "scheduled", "assignee": "tom" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = transition(
+        &app,
+        &id,
+        "tom",
+        &["technician"],
+        json!({ "to": "in_progress" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Sixty dollars an hour times 1e28 hours is beyond what a money amount can hold.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/work-orders/{id}/time"),
+        who("tom", &["technician"]),
+        Some(json!({ "hours": "10000000000000000000000000000", "date": "2026-12-06" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
+
+#[tokio::test]
 async fn meter_readings_never_decrease_and_roles_are_separated() {
     let app = app();
     let a = asset(&app).await;

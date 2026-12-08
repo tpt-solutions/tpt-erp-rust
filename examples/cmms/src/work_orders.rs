@@ -495,7 +495,21 @@ async fn record_time(
             "time is recorded on scheduled or active work",
         );
     }
-    let cost = money_2dp(labour_rate().amount() * req.hours);
+    // Hours come from the request: the product and the running total are checked before anything
+    // is posted, so a refusal never leaves a ledger entry without its work-order line.
+    let too_large = || {
+        json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the labour cost is too large",
+        )
+    };
+    let Some(hours_cost) = labour_rate().amount().checked_mul(req.hours) else {
+        return too_large();
+    };
+    let cost = money_2dp(hours_cost);
+    let Ok(labour_total) = current.labour_cost.checked_add(cost) else {
+        return too_large();
+    };
     let entries = [
         leg(app.coa.operating_expense, EntrySide::Debit, cost),
         leg(app.coa.accounts_payable, EntrySide::Credit, cost),
@@ -514,7 +528,7 @@ async fn record_time(
         note: req.note,
         recorded_by: principal.subject,
     });
-    wo.labour_cost += cost;
+    wo.labour_cost = labour_total;
     (StatusCode::CREATED, Json(wo.clone())).into_response()
 }
 
@@ -566,6 +580,12 @@ async fn record_part(
         Ok(cost) => cost,
         Err(message) => return json_error(StatusCode::CONFLICT, message),
     };
+    let Ok(parts_total) = current.parts_cost.checked_add(cost) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the parts cost is too large",
+        );
+    };
     let entries = [
         leg(app.coa.operating_expense, EntrySide::Debit, cost),
         leg(app.coa.inventory, EntrySide::Credit, cost),
@@ -586,7 +606,7 @@ async fn record_part(
         recorded_by: principal.subject,
         at: Utc::now(),
     });
-    wo.parts_cost += cost;
+    wo.parts_cost = parts_total;
     (StatusCode::CREATED, Json(wo.clone())).into_response()
 }
 

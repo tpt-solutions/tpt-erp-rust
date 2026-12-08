@@ -55,7 +55,11 @@ pub(crate) fn quote(parts: &[PartStock], sku: &str, qty: Decimal) -> Result<Mone
     if qty > part.qty {
         return Err(format!("only {} of {sku} on hand", part.qty));
     }
-    Ok(money_2dp(part.avg_cost.amount() * qty))
+    part.avg_cost
+        .amount()
+        .checked_mul(qty)
+        .map(money_2dp)
+        .ok_or_else(|| format!("the cost of {qty} {sku} is too large"))
 }
 
 /// Take `qty` of `sku` off the shelf, after a successful [`quote`].
