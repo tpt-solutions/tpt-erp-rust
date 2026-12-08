@@ -125,17 +125,71 @@ pub type Priced = (Money<Usd>, Money<Usd>, Money<Usd>);
 /// Work out the subtotal, tax and total of `lines`. Each line's net is `qty x unit cost` rounded to
 /// the minor unit, and its tax is that net times the code's rate, rounded the same way.
 pub fn price_lines(lines: &[BillLine]) -> Result<Priced, String> {
+    // Quantities and costs come from the client, so every step is checked: an overflow is a refusal,
+    // not a panic in the request handler.
+    let too_large = || "the bill total is too large".to_string();
     let mut subtotal = Money::<Usd>::zero();
     let mut tax = Money::<Usd>::zero();
     for line in lines {
         let rate = tax_rate(&line.tax_code)
             .ok_or_else(|| format!("unknown tax code {:?}", line.tax_code))?;
-        let net = Money::<Usd>::new((line.unit_cost.amount() * line.qty).round_dp(2));
-        let line_tax = Money::<Usd>::new((net.amount() * rate).round_dp(2));
-        subtotal += net;
-        tax += line_tax;
+        let net = line
+            .unit_cost
+            .amount()
+            .checked_mul(line.qty)
+            .map(|amount| Money::<Usd>::new(amount.round_dp(2)))
+            .ok_or_else(too_large)?;
+        let line_tax = net
+            .amount()
+            .checked_mul(rate)
+            .map(|amount| Money::<Usd>::new(amount.round_dp(2)))
+            .ok_or_else(too_large)?;
+        subtotal = subtotal.checked_add(net).map_err(|_| too_large())?;
+        tax = tax.checked_add(line_tax).map_err(|_| too_large())?;
     }
-    Ok((subtotal, tax, subtotal + tax))
+    let total = subtotal.checked_add(tax).map_err(|_| too_large())?;
+    Ok((subtotal, tax, total))
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::*;
+
+    fn line(unit_cost: Decimal, qty: Decimal) -> BillLine {
+        BillLine {
+            description: "item".to_string(),
+            qty,
+            unit_cost: Money::new(unit_cost),
+            tax_code: "S".to_string(),
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_price_as_before() {
+        let (subtotal, tax, total) =
+            price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
+        assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
+        assert_eq!(tax.amount(), Decimal::new(200, 2));
+        assert_eq!(total.amount(), Decimal::new(2200, 2));
+    }
+
+    #[test]
+    fn a_line_that_overflows_is_refused_not_panicked() {
+        let error = price_lines(&[line(Decimal::MAX, Decimal::TWO)]).unwrap_err();
+        assert_eq!(error, "the bill total is too large");
+    }
+
+    #[test]
+    fn a_total_that_overflows_is_refused_not_panicked() {
+        let half = Decimal::MAX / Decimal::TWO;
+        let error = price_lines(&[
+            line(half, Decimal::ONE),
+            line(half, Decimal::ONE),
+            line(Decimal::TWO, Decimal::ONE),
+        ])
+        .unwrap_err();
+        assert_eq!(error, "the bill total is too large");
+    }
 }
 
 /// Check the lines of a bill: at least one, each with a positive quantity and a cost that is not
