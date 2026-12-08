@@ -559,7 +559,7 @@
       ran against Postgres 18 (`outbox_postgres`, 1/1).
 - [x] Anomaly detector: signature normalizes `Decimal` (`50` and `50.00` match, test
       `duplicate_detected_across_decimal_representations`); reported amount is the exact checked total, not
-      `as i64`. Still open: bound the `seen`/`anomalies` collections.
+      `as i64`. Bounded since: see `MAX_ANOMALIES` / `MAX_TRACKED_SIGNATURES` below.
 
 ### WS3 — WASM sandbox
 - [x] Wall-clock limit: 10 ms epoch tick with deadline = ceil(wall/tick) (`EPOCH_TICK`,
@@ -574,8 +574,8 @@
       `declared_memory_over_the_limit_is_resource_exhausted` and `guest_growth_past_the_limit_is_denied_not_granted`.
       The `.expect("fuel enabled")` item is gone from `runtime.rs`. Done since: `max_instances`/`max_tables` in `StoreLimits`; `max_io_bytes` caps input and
       output (`RuntimeError::PayloadTooLarge`); the epoch ticker returns `RuntimeError::Setup` instead of
-      panicking. Still open: the memory-limit message check; `.expect("fuel enabled")` (an invariant, since
-      fuel is always enabled). Wasm unit tests 19/19 and clippy `-D warnings` pass; no guest-level test yet.
+      panicking. Also closed: the memory-limit check matches typed `ErrorKind`/`TrapCode` values (no message text), and
+      the `.expect("fuel enabled")` is gone. Wasm unit tests and clippy `-D warnings` pass; no guest-level test yet.
 - [x] Registry: the signature covers name, publisher, version and bytes under a domain tag
       (`metadata_is_covered_by_the_signature`); `verify_strict`; publish requires a strictly newer version
       (`registry_refuses_rollback_and_equal_versions`); `revoke_publisher` withdraws a publisher's plugins
@@ -655,7 +655,7 @@
 ### WS7 — Adoption & usability
 - [x] Fix onboarding: `make plugin-validate` now calls `plugin validate`; README documents
       `cargo install --path crates/tpt-erp-cli`; `docs/getting-started.md` uses the `tpt` binary name.
-      Still open: its code snippet is not compiled (see next item).
+      The getting-started Rust snippet is now compiled and tested (`examples/quickstart/tests/getting_started.rs`).
 - [x] Docs-as-tests CI job: run documented Makefile targets and README commands
       (`scripts/docs-as-tests.sh`, job `docs` in `ci.yml`: dry-runs every `.PHONY` target, runs the
       quickstart, and runs the README API flow against the live server with a minted token)

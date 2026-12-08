@@ -127,11 +127,14 @@ Configuration variables are listed in [`.env.example`](https://github.com/tpt-so
 
 ## 5. Define your own entity
 
-The pattern from the quickstart, in three steps:
+The pattern from the quickstart, in three steps. This code is compiled and tested as
+`examples/quickstart/tests/getting_started.rs`.
 
 ```rust
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
-use tpt_erp_entity::{InMemoryRepository, AllowAll, TptApi, TptEntity};
+use tpt_erp_entity::{AllowAll, InMemoryRepository, TptApi, TptEntity};
 use tpt_erp_primitives::{Entity, Id};
 
 impl Entity for Invoice {}
@@ -161,8 +164,10 @@ struct Invoice {
 struct InvoiceApi;
 
 // 3. Mount it. AllowAll is for demos only; supply a real AuthPolicy in production.
-let repo = std::sync::Arc::new(InMemoryRepository::<Invoice>::new());
-let app = InvoiceApi::router::<_, AllowAll>(repo);
+fn mount() -> axum::Router {
+    let repo = Arc::new(InMemoryRepository::<Invoice>::new());
+    InvoiceApi::router::<_, AllowAll>(repo)
+}
 ```
 
 Two things to know before you copy this:
