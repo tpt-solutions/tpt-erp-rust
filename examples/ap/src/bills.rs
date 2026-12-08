@@ -151,46 +151,6 @@ pub fn price_lines(lines: &[BillLine]) -> Result<Priced, String> {
     Ok((subtotal, tax, total))
 }
 
-#[cfg(test)]
-mod price_tests {
-    use super::*;
-
-    fn line(unit_cost: Decimal, qty: Decimal) -> BillLine {
-        BillLine {
-            description: "item".to_string(),
-            qty,
-            unit_cost: Money::new(unit_cost),
-            tax_code: "S".to_string(),
-        }
-    }
-
-    #[test]
-    fn ordinary_lines_price_as_before() {
-        let (subtotal, tax, total) =
-            price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
-        assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
-        assert_eq!(tax.amount(), Decimal::new(200, 2));
-        assert_eq!(total.amount(), Decimal::new(2200, 2));
-    }
-
-    #[test]
-    fn a_line_that_overflows_is_refused_not_panicked() {
-        let error = price_lines(&[line(Decimal::MAX, Decimal::TWO)]).unwrap_err();
-        assert_eq!(error, "the bill total is too large");
-    }
-
-    #[test]
-    fn a_total_that_overflows_is_refused_not_panicked() {
-        let half = Decimal::MAX / Decimal::TWO;
-        let error = price_lines(&[
-            line(half, Decimal::ONE),
-            line(half, Decimal::ONE),
-            line(Decimal::TWO, Decimal::ONE),
-        ])
-        .unwrap_err();
-        assert_eq!(error, "the bill total is too large");
-    }
-}
 
 /// Check the lines of a bill: at least one, each with a positive quantity and a cost that is not
 /// negative.
@@ -602,4 +562,45 @@ async fn match_bill(
 /// Whether an amount is larger than what a bill still owes.
 pub(crate) fn exceeds(amount: Money<Usd>, balance: Money<Usd>) -> bool {
     amount.partial_cmp(&balance) == Some(Ordering::Greater)
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::*;
+
+    fn line(unit_cost: Decimal, qty: Decimal) -> BillLine {
+        BillLine {
+            description: "item".to_string(),
+            qty,
+            unit_cost: Money::new(unit_cost),
+            tax_code: "S".to_string(),
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_price_as_before() {
+        let (subtotal, tax, total) =
+            price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
+        assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
+        assert_eq!(tax.amount(), Decimal::new(200, 2));
+        assert_eq!(total.amount(), Decimal::new(2200, 2));
+    }
+
+    #[test]
+    fn a_line_that_overflows_is_refused_not_panicked() {
+        let error = price_lines(&[line(Decimal::MAX, Decimal::TWO)]).unwrap_err();
+        assert_eq!(error, "the bill total is too large");
+    }
+
+    #[test]
+    fn a_total_that_overflows_is_refused_not_panicked() {
+        let half = Decimal::MAX / Decimal::TWO;
+        let error = price_lines(&[
+            line(half, Decimal::ONE),
+            line(half, Decimal::ONE),
+            line(Decimal::TWO, Decimal::ONE),
+        ])
+        .unwrap_err();
+        assert_eq!(error, "the bill total is too large");
+    }
 }

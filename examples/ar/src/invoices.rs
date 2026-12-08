@@ -176,45 +176,6 @@ pub fn price_lines(lines: &[InvoiceLine]) -> Result<Priced, String> {
     Ok((subtotal, tax, total))
 }
 
-#[cfg(test)]
-mod price_tests {
-    use super::*;
-
-    fn line(unit_price: Decimal, qty: Decimal) -> InvoiceLine {
-        InvoiceLine {
-            description: "item".to_string(),
-            qty,
-            unit_price: Money::new(unit_price),
-            tax_code: "S".to_string(),
-        }
-    }
-
-    #[test]
-    fn ordinary_lines_price_as_before() {
-        let (subtotal, tax, total) = price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
-        assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
-        assert_eq!(tax.amount(), Decimal::new(200, 2));
-        assert_eq!(total.amount(), Decimal::new(2200, 2));
-    }
-
-    #[test]
-    fn a_line_that_overflows_is_refused_not_panicked() {
-        let error = price_lines(&[line(Decimal::MAX, Decimal::TWO)]).unwrap_err();
-        assert_eq!(error, "the invoice total is too large");
-    }
-
-    #[test]
-    fn a_total_that_overflows_is_refused_not_panicked() {
-        let half = Decimal::MAX / Decimal::TWO;
-        let result = price_lines(&[
-            line(half, Decimal::ONE),
-            line(half, Decimal::ONE),
-            line(Decimal::TWO, Decimal::ONE),
-        ])
-        .unwrap_err();
-        assert_eq!(result, "the invoice total is too large");
-    }
-}
 
 /// Check the lines of an invoice or credit note: at least one, each with a positive quantity and a
 /// price that is not negative.
@@ -871,4 +832,44 @@ async fn create_credit_note(
     }
     store.credit_notes.push(note.clone());
     (StatusCode::CREATED, Json(note)).into_response()
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::*;
+
+    fn line(unit_price: Decimal, qty: Decimal) -> InvoiceLine {
+        InvoiceLine {
+            description: "item".to_string(),
+            qty,
+            unit_price: Money::new(unit_price),
+            tax_code: "S".to_string(),
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_price_as_before() {
+        let (subtotal, tax, total) = price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
+        assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
+        assert_eq!(tax.amount(), Decimal::new(200, 2));
+        assert_eq!(total.amount(), Decimal::new(2200, 2));
+    }
+
+    #[test]
+    fn a_line_that_overflows_is_refused_not_panicked() {
+        let error = price_lines(&[line(Decimal::MAX, Decimal::TWO)]).unwrap_err();
+        assert_eq!(error, "the invoice total is too large");
+    }
+
+    #[test]
+    fn a_total_that_overflows_is_refused_not_panicked() {
+        let half = Decimal::MAX / Decimal::TWO;
+        let result = price_lines(&[
+            line(half, Decimal::ONE),
+            line(half, Decimal::ONE),
+            line(Decimal::TWO, Decimal::ONE),
+        ])
+        .unwrap_err();
+        assert_eq!(result, "the invoice total is too large");
+    }
 }
