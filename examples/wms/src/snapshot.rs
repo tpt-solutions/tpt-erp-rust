@@ -3,8 +3,9 @@
 //! and renamed over it, so a crash leaves the previous snapshot whole.
 //!
 //! On restore the logs are checked as they are rebuilt: a log with a gap or a repeated sequence
-//! is refused. The on-hand and lot maps are restored as saved, and [`WmsApp::rebuild_read_models`]
-//! can be run after a restore to confirm they match the log.
+//! is refused. The on-hand and lot maps are restored as saved, and
+//! [`InventoryEngine::rebuild_read_models`] can be run after a restore to confirm they match the
+//! log.
 
 use std::path::Path;
 use std::sync::Arc;
