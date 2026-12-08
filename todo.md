@@ -548,7 +548,9 @@
       `TaxError::Overflow`. OMS checkout and the order saga are checked too: a price too large for cents used to become a
       zero price (`OmsError::Overflow`, 422; test `an_oversized_price_is_refused_not_priced_as_zero`). Return quantities are checked too: `already + qty` was an unchecked u32 add, which in a release build could
       wrap past the "more than was ordered" check (test `an_oversized_return_quantity_is_refused`). CMMS labour and parts costs are checked before posting: `hours x rate` and the running totals refuse with 422
-      (test `an_oversized_labour_entry_is_refused_before_it_is_posted`), so a refusal never leaves a ledger entry behind. Not yet audited: reporting totals (trial balance and statements sum balances that are already
+      (test `an_oversized_labour_entry_is_refused_before_it_is_posted`), so a refusal never leaves a ledger entry behind. Construction change-order approval checks `contract_value + amount` before changing the job. Still
+      unchecked, but the running totals would need about 10^28 of postings to overflow: aqua, nurs and scrap cost
+      accumulators, and the stock and inventory sums. Not yet audited: reporting totals (trial balance and statements sum balances that are already
       bounded per account), and the operator call sites in the other
       verticals (about 90 files use `Money` operators). The example tax plugin's balance arithmetic is checked
       (`balance out of range` instead of an i64 wrap); `tax` end-to-end test runs against a rebuilt `tax.wasm`.

@@ -625,7 +625,14 @@ async fn move_change(
     if to == ChangeStatus::Approved
         && let Some(job) = store.jobs.iter_mut().find(|j| j.id == change.job)
     {
-        job.contract_value += change.amount;
+        // Checked before anything changes: a refused approval leaves the job and the change as they were.
+        let Ok(contract_value) = job.contract_value.checked_add(change.amount) else {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the contract value is too large",
+            );
+        };
+        job.contract_value = contract_value;
         job.version += 1;
     }
     let row = &mut store.change_orders[index];
