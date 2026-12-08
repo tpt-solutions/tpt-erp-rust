@@ -544,7 +544,8 @@
       `ring_sale` (line subtotal, tax, and grand total are checked and return `PosError::Overflow`; test
       `a_sale_that_overflows_is_refused_not_panicked`). Not yet audited: POS return/exchange and tender splitting
       (they sum values that were captured earlier), tax, reporting totals, and the operator call sites in the other
-      verticals (about 90 files use `Money` operators).
+      verticals (about 90 files use `Money` operators). The example tax plugin's balance arithmetic is checked
+      (`balance out of range` instead of an i64 wrap); `tax` end-to-end test runs against a rebuilt `tax.wasm`.
 - [x] Double-entry validation (`ledger/src/double_entry.rs`): `validate()` rejects zero/negative legs
       (`NonPositiveAmount`), sub-minor legs (`ScaleExceeded`), and overflowing totals (`Overflow`), and
       uses checked addition. `BalanceProjection` (`projection.rs`) now calls `validate()`, skips a

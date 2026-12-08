@@ -20,7 +20,11 @@ fn run(input: String) -> Result<String, String> {
     };
     // Represent the balance in integer minor units (1/10_000ths) to avoid any `f64`
     // drift; tax is computed in basis points, also as integers.
-    let balance_minor = major * 10_000 + minor;
+    // Checked: the host's balance is not bounded here, and an overflow is refused, not wrapped.
+    let balance_minor = major
+        .checked_mul(10_000)
+        .and_then(|m| m.checked_add(minor))
+        .ok_or_else(|| "account balance is out of range".to_string())?;
 
     // Jurisdiction-specific tax tiers (basis points of the taxable base).
     let (tier, basis_points) = match jurisdiction.as_str() {
@@ -30,7 +34,10 @@ fn run(input: String) -> Result<String, String> {
         _ => ("standard", 2000),
     };
     let tax_minor = if basis_points > 0 {
-        balance_minor * basis_points / 10_000
+        balance_minor
+            .checked_mul(basis_points)
+            .ok_or_else(|| "account balance is out of range".to_string())?
+            / 10_000
     } else {
         0
     };
