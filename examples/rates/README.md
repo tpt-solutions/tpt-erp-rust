@@ -1,16 +1,21 @@
 # rates
 
-The rate-card HTTP API on TPT ERP, mounted under `/rates`. Framework ask A34, slice 2. The model and
-evaluator are in `crates/tpt-erp-rates` (slice 1). Design: `docs/domains/rates.md` in `tpt-app-erp-rust`.
+The rate-card HTTP API on TPT ERP, mounted under `/rates`. Framework ask A34, slices 1 to 4. The model and
+evaluator are in `crates/tpt-erp-rates`. Design: `docs/domains/rates.md` in `tpt-app-erp-rust`.
 
-## Status: slice 2 (storage, routes, governance, audit, impact)
+## Status
 
-Built: cards, drafts, two-person publishing, immutable versions, the audit trail with a rule diff,
-the impact query, and evaluation pinned to a version or by fact date, with optional document recording.
+Built: cards, drafts, two-person publishing, immutable versions, the audit trail with a rule diff, the impact
+query, and evaluation pinned to a version or by fact date, with optional document recording (slice 2). Plugin
+composition is in place: a card can name a Wasm plugin whose adjustment is bounded by the card (slice 4, with the
+`rate-adjust` example plugin). The tax-table migration to a tax-flagged card is in `gl` (slice 3a).
 
-Not yet built: the plugin composition (slice 4), the tax-table migration and the `ar` and `pos`
-integrations (slice 3). Storage is in memory, like the other verticals. A ledger posting is not
-made here: a card prices, and the calling domain posts.
+`erp-server` passes the service to `ar` (late fees) and `pos` (pricing). Storage is in memory, except for snapshots under `TPT_DATA_DIR` when run through
+`erp-server`. Rate-card plugins are not persisted and must be registered again after a restart. A ledger posting
+is not made here: a card prices, and the calling domain posts.
+
+Routes are mounted under `/rates` (`/rates/cards`, `/rates/cards/{id}/versions`, `/rates/cards/{id}/audit`,
+`/rates/cards/{id}/impact` and `/rates/evaluate`).
 
 ## Roles
 

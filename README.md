@@ -31,6 +31,7 @@ of ERP projects — data corruption, customization forks, and batch bottlenecks 
 | `tpt-erp-plugin-sdk` | Guest-side SDK for writing plugins: the `erp::call` bindings and the `export_plugin!` macro. |
 | `tpt-erp-bus` | Event/pub-sub + background-job transport (Postgres-backed, in-memory reference). |
 | `tpt-erp-cache` | Tenant-scoped sessions + CQRS read-model cache (Redis/Dragonfly, in-memory reference). |
+| `tpt-erp-rates` | Rate cards: customer-editable fees, rates, discounts and tax as versioned data, evaluated with exact `Decimal`/`Money` and a per-rule breakdown. |
 | `tpt-erp-observability` | `tracing` subscriber driven by `RUST_LOG` and a Prometheus `/metrics` endpoint. |
 | `tpt-erp-mqtt` | Small async MQTT 3.1.1 client for IoT ingestion (QoS 0 publish, QoS 1 subscribe). |
 | `tpt-erp-cli` | `tpt` CLI: scaffold services and plugins, build, test, validate, run and sign WebAssembly plugins, mint dev tokens, replay the ledger, and emit OpenAPI and TypeScript clients. |
@@ -46,11 +47,13 @@ docs/        # architecture & usage documentation
 
 ## Status
 
-All six reference ERPs (3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS,
-Fleet/TMS) are implemented. The framework core has been through a full-source security and
-correctness review (Phases 5 and 6), and a later independent review (Phase 7) is tracked in
-[`todo.md`](./todo.md) along with the roadmap. See [`CHANGELOG.md`](./CHANGELOG.md) for what changed
-and any breaking changes.
+The six core reference ERPs (3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS,
+Fleet/TMS) are implemented, along with a further set of verticals (receivables, payables, procurement,
+inventory, quality, maintenance, CRM, subscriptions, fixed assets, projects, field service, construction,
+rentals, property, craft beverage, scrap, aquaculture, marina, nursery and rate cards). The framework core has
+been through a full-source security and correctness review (Phases 5 and 6), and a later independent review
+(Phase 7) is tracked in [`todo.md`](./todo.md) along with the roadmap. See [`examples/README.md`](./examples/README.md)
+for the full list of verticals and [`CHANGELOG.md`](./CHANGELOG.md) for what changed and any breaking changes.
 
 - [x] Workspace + `tpt-erp-primitives` (`Money`, `Id`, currency markers) and `StateMachine` derive macro
 - [x] `tpt-erp-macros`: `TptEntity` + `TptApi` derives (validation, audit, filter, Axum CRUD router, RBAC, CSV import/export, OpenAPI)
@@ -63,7 +66,7 @@ and any breaking changes.
 - [x] `tpt-erp-cli`: `tpt new`, `entity new`, `plugin new|build|test|validate|run|keygen|publish|install`, `openapi`, `replay`, `seed-demo`, `token`
 - [x] `tpt-erp-frontend` Leptos demo
 - [x] Reference implementations: 3PL/WMS, Manufacturing/MES, Accounting/GL, E-commerce/OMS, Retail/POS, Fleet/TMS
-- [x] `erp-server`: OMS, POS, TMS and GL behind one JWT-authenticated, tenant-scoped API
+- [x] `erp-server`: OMS, POS, TMS, GL and the other verticals behind one JWT-authenticated, tenant-scoped API, with optional file snapshots (`TPT_DATA_DIR`) and a TMS dispatch plugin (`TPT_TMS_DISPATCH_WASM`)
 
 ## Quickstart
 

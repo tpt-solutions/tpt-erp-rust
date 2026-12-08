@@ -182,8 +182,8 @@ Two things to know before you copy this:
 
 - [Architecture](architecture.md): how the crates fit together.
 - [Plugin authoring](plugin-authoring.md): write sandboxed WebAssembly business logic.
-- [Examples overview](examples.md): six reference verticals (warehouse, manufacturing,
-  accounting, e-commerce, retail, fleet) with their own UIs.
+- [Examples overview](examples.md): the reference verticals (warehouse, manufacturing,
+  accounting, e-commerce, retail, fleet, and the business verticals) and the `erp-server` that mounts them.
 - [Operations and deployment](ops.md): running this in production.
 - [Threat model](threat-model.md): what the platform does and does not protect against.
 

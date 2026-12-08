@@ -22,7 +22,7 @@ read-only ERP data.
 cargo install --path crates/tpt-erp-cli   # provides the `tpt` binary
 tpt plugin new my-pricing                 # scaffold a computation-only guest
 cd my-pricing
-tpt plugin build                          # cargo build for wasm32-unknown-unknown, then componentize and validate
+tpt plugin build                          # cargo build for wasm32-unknown-unknown, then validate the module
 tpt plugin validate target/wasm32-unknown-unknown/release/my_pricing.wasm
 tpt plugin test target/wasm32-unknown-unknown/release/my_pricing.wasm fixtures.json
 tpt plugin run target/wasm32-unknown-unknown/release/my_pricing.wasm --tenant acme
@@ -44,7 +44,8 @@ export_plugin!(run);
 ```
 
 The reference plugins in `examples/plugins/` (`pricing`, `promo`, `tax`, `routing`, `qc`,
-`dispatch`) are complete, working examples of this shape.
+`dispatch`, `rate-adjust`) are complete, working examples of this shape. `rate-adjust` is the one that
+returns an adjustment to a rate card rather than a price.
 
 ## The ABI
 
@@ -141,16 +142,25 @@ for per-client routing and QC logic. The swap test in `crates/tpt-erp-wasm` cove
 The signed registry in `tpt-erp-wasm` accepts a plugin only when it is signed by a known
 publisher. Signing uses Ed25519.
 
-- The signature covers the plugin name, the publisher name, the version and the component
-  bytes, each length-prefixed under a domain tag. Changing any of them invalidates it.
+- The signature covers the plugin name, the publisher name, the version, the capability manifest (the
+  host imports the plugin asks for) and the module bytes, each length-prefixed under a domain tag
+  (`tpt-erp plugin signature v2`). Changing any of them invalidates it. Version 1 signatures are refused.
 - Verification uses `verify_strict`.
 - The registry accepts a publish only if the version is strictly newer than the current one.
   A vulnerable old build cannot be reinstated by publishing it again.
 - `load_verified` re-verifies the signature before loading. It is the production load path.
 - Revoking a publisher withdraws all of that publisher's plugins.
 
-The `tpt plugin publish` and `tpt plugin install` commands are not built yet (see the
-roadmap in `todo.md`). Today a registry is used through the `tpt-erp-wasm` API.
+The `tpt` CLI drives the registry over a `registry.json` file:
+
+```bash
+tpt plugin keygen                  # create a publisher key
+tpt plugin trust                   # trust a publisher's public key
+tpt plugin publish                 # sign and add a new, strictly newer version
+tpt plugin install                 # install a verified plugin
+```
+
+Every load re-verifies the signature, so a plugin edited after signing is refused.
 
 ## Common mistakes
 

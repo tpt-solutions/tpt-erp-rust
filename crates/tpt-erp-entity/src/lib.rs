@@ -36,8 +36,8 @@ pub use audit::{AuditFields, Auditable};
 pub use auth::{AllowAll, AuthError, AuthPolicy, Operation, Principal};
 pub use entity::{ApplyFilter, EntityTable, Filter, SqlCondition};
 pub use repository::{
-    DeleteOutcome, InMemoryRepository, InvalidIfMatch, Page, Pagination, ReplaceOutcome, Repository,
-    RepositoryError, Version, Versioned, parse_if_match,
+    DeleteOutcome, InMemoryRepository, InvalidIfMatch, Page, Pagination, ReplaceOutcome,
+    Repository, RepositoryError, Version, Versioned, parse_if_match,
 };
 pub use tenancy::{RepoSource, RepoSourceError, SharedRepo, TenantRepos, TenantRoutingError};
 pub use validation::{Validatable, ValidationError};

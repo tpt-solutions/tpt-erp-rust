@@ -1059,18 +1059,18 @@ mod tls_tests {
     /// Start a TLS server on loopback that answers every request with `body` as JSON. Returns its port.
     async fn serve_json(body: &'static str) -> u16 {
         ensure_crypto_provider();
-        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&fixture("server.pem"))
-            .collect::<Result<_, _>>()
-            .expect("server certificate");
+        let certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(&fixture("server.pem"))
+                .collect::<Result<_, _>>()
+                .expect("server certificate");
         let key = PrivateKeyDer::from_pem_slice(&fixture("server.key")).expect("server key");
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls_rustcrypto::provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("protocol versions")
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .expect("server config");
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+                .with_safe_default_protocol_versions()
+                .expect("protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .expect("server config");
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();

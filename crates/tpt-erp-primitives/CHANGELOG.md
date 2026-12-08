@@ -6,3 +6,8 @@ All notable changes to this crate are documented in this file. This project adhe
 
 - Initial workspace scaffold and crate extraction.
 - Domain-modeling primitives for TPT ERP: type-safe Money, strong Ids, and state machines.
+
+## [Unreleased]
+
+### Changed
+- `MoneyError` is re-exported from the crate root, next to `Money`.

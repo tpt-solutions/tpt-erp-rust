@@ -3,13 +3,13 @@
 Customer-editable rate cards: fees, rates, discounts and tax held as versioned data, not code.
 Framework ask A34. Design: `docs/domains/rates.md` in `tpt-app-erp-rust`.
 
-## Status: slice 1 (model and evaluator)
+## Status: slices 1 to 4
 
 Built: the data model, draft validation, publish with the two-person rule, immutable versions,
-effective-date version selection, and pure evaluation with a per-rule breakdown.
-
-Not yet built (later slices): storage and HTTP routes (`/rates/...`), the audit trail, the impact
-route, plugin composition, the tax-table migration, and the `ar` and `pos` integrations.
+effective-date version selection, and pure evaluation with a per-rule breakdown (slice 1). Storage, HTTP
+routes under `/rates`, the audit trail and the impact query live in `examples/rates` (slice 2). The tax-table
+migration to a tax-flagged card is in `examples/gl` (slice 3a). Plugin composition is in `apply_adjustment`:
+a plugin's adjustment is applied to an evaluation and refused when it exceeds the card's bound (slice 4).
 
 ## Model
 
@@ -19,7 +19,7 @@ route, plugin composition, the tax-table migration, and the `ar` and `pos` integ
 - Kinds: `flat`, `percent`, `per_unit`, `tiered`, `banded`, `step`, `cap`, `discount`.
 - Conditions: `equals`, `in` (text facts), `range` (`qty`, `base`, or number facts), `date_window`.
 
-No expression language. A condition or rule that data cannot express needs a plugin, which is slice 4.
+No expression language. A condition or rule that data cannot express needs a plugin, bounded by the card (slice 4).
 
 ## Rules that are enforced
 

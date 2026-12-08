@@ -151,7 +151,6 @@ pub fn price_lines(lines: &[BillLine]) -> Result<Priced, String> {
     Ok((subtotal, tax, total))
 }
 
-
 /// Check the lines of a bill: at least one, each with a positive quantity and a cost that is not
 /// negative.
 pub fn check_lines(lines: &[BillLine]) -> Result<(), String> {

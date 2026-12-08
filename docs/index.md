@@ -31,8 +31,12 @@ curl -s http://localhost:3000/balances -H "Authorization: Bearer $TOKEN"
 
 ## Reference implementations
 
-Six reference verticals ship in `examples/`: 3PL/WMS, Manufacturing/MES, Accounting/GL,
-E-commerce/OMS, Retail/POS, and Fleet/TMS. Each has a Leptos UI and a README.
+The `examples/` directory holds six core reference verticals (3PL/WMS, Manufacturing/MES,
+Accounting/GL, E-commerce/OMS, Retail/POS, and Fleet/TMS) and a further set of business verticals:
+receivables, payables, procurement, inventory, quality, maintenance, CRM, subscriptions, fixed assets,
+projects, field service, construction, rentals, property, craft beverage, scrap, aquaculture, marina,
+nursery and rate cards. The `erp-server` binary mounts them behind one JWT-authenticated API.
+See the [Examples overview](examples.md) for the full list.
 
 ## Links
 

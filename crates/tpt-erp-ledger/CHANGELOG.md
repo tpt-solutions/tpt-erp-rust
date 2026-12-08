@@ -14,6 +14,12 @@ All notable changes to this crate are documented in this file. This project adhe
 - `is_balanced` returns `false` on arithmetic overflow instead of wrapping.
 - `InMemoryEventStore::append` returns an error where it previously used `expect`.
 
+### Added
+- `EventStore::events` returns the recorded log in append order, and `EventStore::from_events` rebuilds a store
+  from it. The rebuild fails unless every aggregate's sequence runs 1, 2, 3 with no gap or repeat, so a damaged
+  snapshot cannot produce a log that looks valid. Used for vertical snapshots (ask A9).
+- `StoredEvent` is serializable, so a journal can be snapshotted.
+
 ## [0.1.0] - 2026-08-03
 
 - Initial workspace scaffold and crate extraction.

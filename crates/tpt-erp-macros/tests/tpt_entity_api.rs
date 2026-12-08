@@ -743,15 +743,24 @@ async fn conditional_delete_honours_if_match() {
 
     let stale = delete_with_if_match(&app, &uri, Some("\"1\"")).await;
     assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
-    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::OK);
+    assert_eq!(
+        request(&app, "GET", &uri, None).await.status(),
+        StatusCode::OK
+    );
 
     let malformed = delete_with_if_match(&app, &uri, Some("nope")).await;
     assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::OK);
+    assert_eq!(
+        request(&app, "GET", &uri, None).await.status(),
+        StatusCode::OK
+    );
 
     let current = delete_with_if_match(&app, &uri, Some("\"2\"")).await;
     assert_eq!(current.status(), StatusCode::NO_CONTENT);
-    assert_eq!(request(&app, "GET", &uri, None).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        request(&app, "GET", &uri, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
 
     // Unconditional delete of a missing row is a 404, as before.
     let gone = delete_with_if_match(&app, &uri, None).await;

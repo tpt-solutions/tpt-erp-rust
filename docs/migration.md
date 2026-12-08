@@ -17,9 +17,10 @@ Written for: engineers upgrading a service or a deployment built on `0.1.0`.
   `tpt_bus_consumers`. The migration is idempotent.
 - Payloads over 1 MiB are refused (`BusError::PayloadTooLarge`).
 
-**Behaviour change.** Redelivery happens when a subscription is next opened. Redelivery within
-a live subscription is not implemented. Use `Message::try_ack` when you need to know that the
-cursor was persisted. `ack()` still exists but only logs a failure.
+**Behaviour change.** An unacknowledged message is redelivered within a live subscription, through a
+per-delivery lease, as well as when a subscription is next opened. `requeue_dead_letter` replays a dead
+letter to its consumer. Use `Message::try_ack` when you need to know that the cursor was persisted.
+`ack()` still exists but only logs a failure.
 
 ## 2. Usage billing removed
 
@@ -78,6 +79,8 @@ secret values, and it fails at render time without them.
 - `PUT /:id` returns `400` when the path id and the body id differ.
 - `PUT /:id` honours `If-Match`. A stale version returns `412`. Clients that send no `If-Match`
   still work, but they can overwrite a newer version. Send `If-Match` to get optimistic concurrency.
+- `DELETE /:id` honours `If-Match` in the same way. A stale version returns `412`, and a missing row
+  returns `404`.
 - Internal errors return a generic `internal error`. Backend error text is no longer sent to the
   client.
 - Generated `GET /:id` responses carry an `ETag`.
@@ -99,6 +102,14 @@ and `DoubleEntry::debits()` and `credits()`.
 
 ## 7. Plugin runtime
 
+- **Breaking.** Plugins are WebAssembly **core modules**, not components. The WIT contract
+  (`wit/erp.wit`) is removed, and the ABI is implemented by the `tpt-erp-plugin-sdk` crate. Rebuild every
+  plugin with `tpt plugin build`. A component plugin does not load.
+- **Breaking.** The runtime is `wasmi`, not `wasmtime`. The wall-clock watchdog is removed, so fuel is
+  the only CPU limit. `RuntimeConfig::max_tables` is now `max_table_elements`, and `RuntimeError::Compile`
+  is gone. Compile failures are `RuntimeError::InvalidPlugin`.
+- **Breaking.** Plugin signatures use domain tag `v2` and cover the capability manifest. A signature made by
+  an earlier build is refused. Re-sign every plugin with `tpt plugin publish`.
 - Module size is capped before compilation (`RuntimeConfig::max_module_bytes`, 8 MiB by default).
   A larger module is refused.
 - Input and output are capped at `max_io_bytes` (1 MiB by default). Oversized payloads return
@@ -108,7 +119,21 @@ and `DoubleEntry::debits()` and `credits()`.
 - Signed plugins: a registry publish must carry a strictly newer version. Republishing an older or
   equal version is refused.
 
-## 8. Tenancy and repositories
+## 8. Business API changes (OMS, POS, TMS)
+
+The changes below landed after `0.1.0`.
+
+- **Breaking.** Role checks are on. OMS checkout needs any authenticated principal. A POS sale needs
+  `cashier`, `shift_lead` or `admin`. TMS dispatch scoring needs `dispatcher` or `admin`. Before, any
+  signed-in principal could use them.
+- **Breaking.** POS amounts are exact `Money` objects: `{"amount": "4.99", "currency": "USD"}`, not whole
+  major units. A bare whole number is still read as major units for one release, and the reply then carries
+  `Deprecation: true`. A currency other than USD, or more than two decimal places, is a JSON 422.
+- **Breaking.** The POS sale, return, exchange, drawer and loyalty routes return JSON errors
+  (`{"error": "..."}`), not plain text. Engine text is not echoed for server faults.
+- Malformed ids and queries on the OMS, POS and TMS routes return a JSON 400.
+
+## 9. Tenancy and repositories
 
 - `TptApi::tenant_router` picks the repository from the verified principal's tenant. A request with
   no tenant returns `401`, and an unknown tenant returns `403`.
@@ -118,7 +143,7 @@ and `DoubleEntry::debits()` and `credits()`.
 - The RLS migration helper, `TenantPostgresRepository::create_table`, must run as the **owner**
   role, not the application role.
 
-## 9. Observability
+## 10. Observability
 
 - `tpt-erp-observability` installs the tracing subscriber and the Prometheus recorder. Use
   `install_metrics()`, which returns a `Result`.
@@ -133,6 +158,8 @@ and `DoubleEntry::debits()` and `credits()`.
 - [ ] Scrapers send the metrics bearer token.
 - [ ] Helm values carry the Postgres password and server secrets, or `existingSecret` references.
 - [ ] Any anonymous `TptApi` access has an explicit `AuthPolicy`.
-- [ ] Clients send `If-Match` on `PUT`.
+- [ ] Clients send `If-Match` on `PUT` and `DELETE`.
+- [ ] POS clients send exact money objects and read JSON error bodies.
+- [ ] Plugins rebuilt as core modules and re-signed (domain tag `v2`).
 - [ ] Callers of `Money::allocate` handle the `Result`.
 - [ ] Scripts that parse `tpt plugin run` output expect `fuel: N`.

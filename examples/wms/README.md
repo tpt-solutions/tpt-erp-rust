@@ -14,6 +14,22 @@ real-time logistics subsystems without touching the ledger's core:
 - **IoT ingestion** (`ingest`): decodes RFID and weight frames into back-pressured
   batches on `tpt-erp-bus`. An optional `mqtt` feature bridges `rumqttc`.
 
+## HTTP API
+
+`erp-server` mounts the warehouse under `/wms` (framework ask A7). Roles come from the token; the crate
+itself does not authenticate anyone.
+
+| Route | What |
+|---|---|
+| `GET /stock?item=&bin=` | Stock by bin and item, with its lots and version. |
+| `POST /receipts` | Receive stock. |
+| `POST /picks` | Pick by lot, by expiry, or from a pallet. A stale `expected_version` is 412. |
+| `POST /pallets`, `GET /pallets/{lpn}`, `POST /pallets/{lpn}/move` | Pallets and putaway. |
+| `POST /counts`, `POST /counts/{id}/reconcile` | Cycle counts generated per bin, reconciled once with reason codes. |
+| `GET /serials/{sn}` | Serial location. |
+| `POST /waves` | Pick waves comparing the four route strategies. |
+| `GET /ingest/stats`, `POST /ingest/run` | Ingest health, and a synthetic feed run for demos. |
+
 ## Test and benchmark
 
 ```bash

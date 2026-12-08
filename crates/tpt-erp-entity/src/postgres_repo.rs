@@ -30,8 +30,8 @@ use sqlx::{Postgres, QueryBuilder};
 
 use crate::entity::{ApplyFilter, EntityId, EntityTable, SqlCondition};
 use crate::repository::{
-    DeleteOutcome, Page, Pagination, ReplaceOutcome, Repository, RepositoryError, Version, Versioned,
-    unversioned_get, unversioned_replace,
+    DeleteOutcome, Page, Pagination, ReplaceOutcome, Repository, RepositoryError, Version,
+    Versioned, unversioned_get, unversioned_replace,
 };
 use crate::validation::Validatable;
 
@@ -1124,7 +1124,9 @@ mod tests {
         assert!(globex.get(1).await.unwrap().is_none());
         assert_eq!(acme.get(1).await.unwrap().unwrap().name, "acme-secret");
         assert_eq!(
-            acme.delete_versioned(1, Some(Version::INITIAL)).await.unwrap(),
+            acme.delete_versioned(1, Some(Version::INITIAL))
+                .await
+                .unwrap(),
             DeleteOutcome::Deleted
         );
         assert!(acme.get(1).await.unwrap().is_none());

@@ -12,7 +12,13 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
-- TMS position feed (framework ask A30, part): `TmsApp::start_position_feed` subscribes to `gps.telemetry` and records each batch in the position store behind `GET /tms/positions`. Malformed payloads are skipped. The erp-server does not attach a bus to the TMS app yet, so its positions stay empty until it does.
+- `erp-server` snapshots (framework ask A9): set `TPT_DATA_DIR` and the verticals that keep their books in files (AP, AR, aquaculture, brew, CMMS, construction, CRM, FA, FSM, inventory, MES, marina, nursery, procurement, property, PSA, QMS, rates, rentals, scrap, subscriptions and WMS) are restored from `<dir>/<tenant>/<vertical>.json` on first use and saved every `TPT_SNAPSHOT_SECS` seconds (default 60) and at shutdown. Without `TPT_DATA_DIR`, everything stays in memory, as before.
+- Per-vertical snapshot tests across the example verticals, and persistence and tenant-feed tests for `erp-server`.
+- `TPT_TMS_DISPATCH_WASM` on `erp-server`: the built TMS dispatch plugin is loaded for every tenant and checked at startup (the server refuses to start if the file is unreadable or invalid). `POST /tms/dispatch/score` answers 503 when it is unset.
+- Rate-adjust Wasm plugin, `examples/plugins/rate-adjust` (framework ask A34, slice 4): a rate card names it with a bound, and the host refuses any adjustment larger than that bound.
+- Compiled, tested getting-started example in `examples/quickstart/tests/getting_started.rs`; the code in `docs/getting-started.md` now matches it.
+- WMS inventory and ingest extensions, with a WMS snapshot module.
+- TMS position feed (framework ask A30, part): `TmsApp::start_position_feed` subscribes to `gps.telemetry` and records each batch in the position store behind `GET /tms/positions`. Malformed payloads are skipped. `erp-server` attaches the bus to each tenant's TMS app and starts the feed.
 - OMS return steps (framework ask A31): `POST /oms/returns/{id}/authorize`, `/receive` and `/refund`, staff only. Each moves the return and the order together (`ReturnRequested` to `ReturnAuthorized` to `ReturnReceived` to `Refunded`). Receive restocks the returned units; refund posts the reversing ledger entry and replies `{"rma", "transaction_id"}`. Steps run under one lock so a return cannot be restocked or refunded twice, and an out-of-order step is a 409 that changes nothing.
 - OpenAPI document for the GL routes (framework ask A8), served at `GET /gl/openapi.json`. Hand-written, with two tests: every served route is documented, and every documented operation is served by the router.
 - Auth configuration discovery (framework ask A5): `GET /auth/config` is unauthenticated and reports `mode` (`oidc` or `token`), the issuer, and the sign-in and token endpoints from the provider's discovery document. Discovery runs once at startup for both the key set and the endpoints. Endpoints must pass the HTTPS rule; a bad one fails startup. The client id is not published and stays client configuration.
@@ -127,20 +133,19 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
   CRUD (planners change, viewers read); `POST /tms/drivers/{id}/duty` appends a duty interval to the
   driver's hours-of-service log (409 for a status change the graph forbids, 422 for an interval that ends
   before it starts; rule breaches are reported, not refused); `GET /tms/drivers/{id}/hours` reports
-  driving and on-duty time left; `GET /tms/positions` returns the newest frame per vehicle. Nothing in the
-  server feeds the position store from the telemetry bus yet, so the list is empty until a deployment
-  calls `PositionStore::record`.
+  driving and on-duty time left; `GET /tms/positions` returns the newest frame per vehicle, fed from the
+  telemetry bus.
 - OMS order operation routes (framework ask A31): `POST /oms/orders/{id}/transition` (staff; moves an
   order along its state machine; 409 for a move the machine does not allow, 422 for `ReturnRequested`,
   which goes through the returns route), `POST /oms/orders/{id}/returns` (the customer who placed the
   order, or staff; the order must be `Shipped`; the returned quantity may not exceed what was ordered
   less open returns; creates a `Requested` return record), and `POST /oms/backorders/fulfill` (staff;
   runs the order saga on backordered lines). Return records are held in memory and have no read route
-  yet. Receiving and refunding a return are not routed yet.
+  yet. Authorise, receive and refund are routed (see the return steps entry above).
 - TMS fleet routes (framework ask A30, part): CRUD for `/tms/vehicles`, `/tms/drivers`, `/tms/stops`
   and `/tms/trips`, and `POST /tms/trips/{id}/optimise`, which returns the stops in a shorter visiting
   order with the loop distance. The trip's first stop is the start. Viewers read the fleet; dispatchers
-  and admins change it and plan trips. Geofences, duty, hours and positions are not built yet.
+  and admins change it and plan trips. Geofences, duty, hours and positions are listed above.
 
 ### Security
 - **Breaking:** the OMS checkout, POS sale and TMS dispatch-score routes now check the caller
@@ -252,6 +257,30 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 - Ledger: `is_balanced` returns `false` on arithmetic overflow instead of wrapping, and the in-memory event
   store no longer panics on append.
 - Backend CI tests fail, rather than skip, when the services they need are missing.
+- Panics on oversized client input. Quantities and prices from a request could overflow `Decimal` or `Money`
+  arithmetic and panic the handler. These paths now use checked operations and refuse the request instead:
+  - AR and AP line pricing returns a 422 for an overflowing document (`ec6ff8c`).
+  - POS sale pricing refuses an overflowing sale with `PosError::Overflow`, and the cents conversion no longer
+    turns an overflow into a zero subtotal (`e03281d`).
+  - POS loyalty: a balance the pricing host cannot represent is refused, not treated as zero, so a balance-tiered
+    discount is never silently dropped (`8b59c7b`).
+  - POS returns and tender amounts are checked (`d6e122c`).
+  - OMS checkout refuses oversized prices instead of pricing them as zero (`c363bfe`), and OMS return quantities
+    are checked against overflow (`e9595ea`).
+  - GL tax computation (`compute_tax` and the tax-card path) returns `TaxError::Overflow` (`5b9802b`), and GL
+    journal posting refuses an overflowing posting whole, before anything is appended (`39938bb`).
+  - The tax plugin checks its balance arithmetic (`e0e95e6`).
+  - CMMS labour and parts costs are checked before a work order posts (`33615ac`).
+  - Construction: approving a change order whose amount overflows the job's contract value returns 422 and leaves
+    the job and the change order unchanged (`83752bf`).
+- Optimistic concurrency: `DELETE` honours `If-Match` through a single conditional statement, in memory and
+  in Postgres. A stale version is 412 and a missing row is 404 (`39938bb`).
+- Event bus (Postgres): unacked messages are redelivered within a live subscription through per-delivery leases,
+  and `requeue_dead_letter` replays a dead letter to its consumer (`39938bb`).
+- Tests: the JWKS fetch is tested over a real TLS handshake against a fixture CA. The fixture certificates are
+  test-only, and the CA key is not committed (`39938bb`).
+- `docs/getting-started.md` contained a Rust snippet that could not compile (it used a type before defining it).
+  The example is now a complete program that is compiled and tested (`c684af6`).
 
 ## [0.1.0] - 2026-08-11
 

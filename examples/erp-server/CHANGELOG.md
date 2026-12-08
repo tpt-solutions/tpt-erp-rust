@@ -13,4 +13,19 @@ All notable changes to this crate are documented in this file. This project adhe
 - CSV export and import and an OpenAPI document for the OMS catalog (`/oms/products/...`).
 
 ### Changed
-- Only WMS and MES lack an HTTP layer. OMS, POS, TMS and GL are mounted.
+- All reference verticals with an HTTP layer are mounted (see the Added list), and the OMS catalog is the only one with CSV import and export.
+
+### Added
+- Snapshots (framework ask A9): with `TPT_DATA_DIR`, the verticals with a snapshot module are restored on first use and
+  saved every `TPT_SNAPSHOT_SECS` seconds (default 60) and at shutdown (`52af0b2`).
+- `TPT_TMS_DISPATCH_WASM`: the dispatch plugin is loaded for every tenant and checked at startup. `POST /tms/dispatch/score`
+  answers 503 without it (`1142514`).
+- CORS for browser clients through `TPT_CORS_ORIGINS` (`0b54af0`).
+- `GET /auth/config`: unauthenticated sign-in discovery (`afe02e0`).
+- OpenAPI for the GL routes at `GET /gl/openapi.json` (`90d74e7`).
+- OMS return authorise, receive and refund routes (`2d70031`).
+- Mounted verticals: CRM, subscriptions, fixed assets, projects, field service, construction, property, rentals, brew,
+  scrap, aquaculture, marina, nursery, procurement, quality, maintenance, inventory, receivables, payables, WMS, MES and
+  rate cards, each under its own prefix (`/crm`, `/subs`, `/fa`, `/psa`, `/fsm`, `/con`, `/re`, `/rent`, `/brew`,
+  `/scrap`, `/aqua`, `/marina`, `/nurs`, `/proc`, `/qms`, `/cmms`, `/inv`, `/ar`, `/ap`, `/wms`, `/mes`, `/rates`).
+

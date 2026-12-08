@@ -23,6 +23,7 @@
 - [tpt-erp-mqtt](crates/tpt-erp-mqtt.md)
 - [tpt-erp-cli](crates/tpt-erp-cli.md)
 - [tpt-erp-frontend](crates/tpt-erp-frontend.md)
+- [tpt-erp-rates](crates/tpt-erp-rates.md)
 
 # Reference implementations
 

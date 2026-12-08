@@ -22,6 +22,9 @@ All notable changes to this crate are documented in this file. This project adhe
   for outbound TLS. `rustls-rustcrypto` is pre-release and unaudited, and no test performs a real TLS handshake yet.
 - Auth and database middleware are hardened, with Postgres middleware tests.
 
+### Added
+- The JWKS fetch is tested over a real TLS handshake against a test-only fixture CA. The CA key is not committed.
+
 ## [0.1.0] - 2026-08-03
 
 - Initial workspace scaffold and crate extraction.

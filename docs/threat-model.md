@@ -61,9 +61,9 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   an outage does not log users out. The cost: a key removed at the provider stays trusted until the
   next successful refresh. Plain HTTP is refused except to loopback addresses.
 - **Refreshed keys in verification.** `outbound::verify_with_source` verifies a token against the
-  source's current keys, so a rotated key is accepted after the next refresh. The axum
-  `auth_middleware` (used by `erp-server`) still takes a fixed key set, so it does not yet use this
-  path. Token revocation is not implemented; the only control is expiry.
+  source's current keys, so a rotated key is accepted after the next refresh. `erp-server` uses this path
+  (`refreshed_auth_middleware`) when `TPT_OIDC_ISSUER` is set. Without an issuer it uses the fixed HS256
+  key set in `auth_middleware`. Token revocation is not implemented; the only control is expiry.
 
 ### 2. Tenant confusion (cross-tenant access)
 
@@ -78,7 +78,7 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
 - **Fail closed.** The generated `TptApi` router returns `401` with no principal and `403` for
   an unknown tenant.
 - **Open gap.** The event bus has no tenant column and no RLS policy, so bus messages are **not**
-  tenant-isolated at the database layer. `docs/ops.md` says so. A consumer that subscribes
+  tenant-isolated at the database layer. [Operations](ops.md) says so. A consumer that subscribes
   to a subject sees messages for every tenant on that subject.
 
 ### 3. Authorisation bypass
@@ -106,9 +106,13 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   transaction as the event insert, and the relay delivers them at least once.
 - **Concurrency.** `PUT` honours `If-Match` with compare-and-set on a version column. A stale
   write returns `412`.
-- **Open gaps.** `DELETE` is still unconditional, and `If-Match` is optional, so unversioned
-  clients keep working but can overwrite. Period close is enforced in the GL example, not in the
-  framework core.
+- **Concurrency.** `DELETE` honours `If-Match` in one conditional statement, as `PUT` does. A stale
+  version returns `412`.
+- **Open gap.** `If-Match` is optional, so unversioned clients keep working but can overwrite. Period
+  close is enforced in the GL example, not in the framework core.
+- **Idempotency.** `POST /gl/journal` and the POS sale, return and exchange routes accept an
+  `Idempotency-Key`. A retry with the same body replays the first reply, and a different body with the same
+  key is refused with 409.
 
 ### 5. Plugin escape and abuse
 
@@ -120,12 +124,11 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   refused before it is compiled. Denied memory growth is reported as a resource failure, not a
   host crash. A limiter denial is matched on its typed error kind, never on message text.
 - **Supply integrity.** The signed registry verifies Ed25519 signatures with `verify_strict`. The
-  signature covers the name, publisher, version and bytes. The registry refuses rollback and
-  equal-version publishes, and revoking a publisher removes its plugins.
+  signature covers the name, publisher, version, capability manifest and module bytes (domain tag `v2`).
+  The registry refuses rollback and equal-version publishes, and revoking a publisher removes its plugins.
+  The `tpt plugin keygen|trust|publish|install` commands drive it.
 - **Open gap.** There is no wall-clock limit. wasmi cannot preempt a guest, so fuel is the only
   bound on CPU time, and a call's cost is bounded by fuel rather than by elapsed time.
-- **Open gap.** The registry's publish and install CLI commands are not built. Signing is
-  available through the library API only.
 
 ### 6. Denial of service
 
@@ -142,8 +145,10 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
   cannot be replayed later.
 - **Delivery (feature `http`).** `tpt-erp-tenant::outbound::deliver_webhook` POSTs the body with the
   signature header over HTTPS, with a 10-second timeout. Plain HTTP is refused except to loopback.
-  A non-2xx answer is an error for the caller to retry. Retries and a dead-letter queue are not
-  built here; the bus's dead-letter table is the place for that.
+  A non-2xx answer is an error for the caller to retry. `deliver_webhook_with_retry` retries with
+  exponential backoff (4xx responses are not retried). A delivery that cannot be stored in a dead-letter
+  queue is reported as `OutboundError::DeadLetterNotStored`, never dropped. The in-memory and Postgres
+  dead-letter queues are in `tpt-erp-tenant`.
 
 ### 8. Information leakage
 
@@ -176,10 +181,8 @@ principal, and the **plugin boundary**, where untrusted guest code meets host da
 |---|---|---|
 | No rate limiting in the framework | High | Put a gateway in front |
 | Bus not tenant-isolated at the database layer | High if tenants must not see each other's events | `docs/ops.md`, `todo.md` |
-| Refreshed JWKS keys not yet used by the auth middleware | Medium | `todo.md`, Phase 7 WS1 |
 | No token revocation | Medium | Only expiry is enforced |
-| Unconditional `DELETE` and optional `If-Match` | Medium | `todo.md`, Phase 7 WS1 |
-| Webhook retries and dead-lettering not built | Low (feature gap) | `todo.md`, Phase 7 WS1 |
+| Optional `If-Match` on `PUT` and `DELETE` | Medium | Clients must send it |
 | No wall-clock limit on plugins | Low (fuel bounds CPU) | Plugin authoring guide |
 | Unaudited MQTT TLS crates (optional feature) | Medium if the feature is enabled | `deny.toml`, `crates/tpt-erp-mqtt` |
 

@@ -1202,9 +1202,22 @@ mod tests {
         assert_eq!(dead.len(), 1);
         let seq = dead[0].seq;
 
-        assert!(b.requeue_dead_letter("requeue-worker", &subject, seq).await.unwrap());
-        assert!(b.dead_letters("requeue-worker", &subject).await.unwrap().is_empty());
-        assert!(!b.requeue_dead_letter("requeue-worker", &subject, seq).await.unwrap());
+        assert!(
+            b.requeue_dead_letter("requeue-worker", &subject, seq)
+                .await
+                .unwrap()
+        );
+        assert!(
+            b.dead_letters("requeue-worker", &subject)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !b.requeue_dead_letter("requeue-worker", &subject, seq)
+                .await
+                .unwrap()
+        );
 
         // Another consumer gets "bad" once through its own cursor and never a replay of it.
         let mut other = b

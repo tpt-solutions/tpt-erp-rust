@@ -176,7 +176,6 @@ pub fn price_lines(lines: &[InvoiceLine]) -> Result<Priced, String> {
     Ok((subtotal, tax, total))
 }
 
-
 /// Check the lines of an invoice or credit note: at least one, each with a positive quantity and a
 /// price that is not negative.
 pub fn check_lines(lines: &[InvoiceLine]) -> Result<(), String> {
@@ -849,7 +848,8 @@ mod price_tests {
 
     #[test]
     fn ordinary_lines_price_as_before() {
-        let (subtotal, tax, total) = price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
+        let (subtotal, tax, total) =
+            price_lines(&[line(Decimal::new(1000, 2), Decimal::TWO)]).unwrap();
         assert_eq!(subtotal.amount(), Decimal::new(2000, 2));
         assert_eq!(tax.amount(), Decimal::new(200, 2));
         assert_eq!(total.amount(), Decimal::new(2200, 2));
