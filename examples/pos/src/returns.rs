@@ -20,7 +20,7 @@
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use tpt_erp_primitives::{Id, Money, Usd};
+use tpt_erp_primitives::{Id, Money, MoneyError, Usd};
 
 use crate::tender::{Tender, split_total};
 use crate::txn::{LineItem, PosItem, TxnStatus};
@@ -84,6 +84,9 @@ pub enum ReturnError {
     OverReturn,
     #[error("refund tender split failed: {0}")]
     Tender(#[from] crate::tender::TenderError),
+    /// The returned quantities add up to more than a money amount can hold.
+    #[error("returned value is too large: {0}")]
+    Overflow(#[from] MoneyError),
 }
 
 /// The merchandise value of the requested returns.
@@ -99,15 +102,17 @@ pub fn returned_merchandise(
     let total = if returns.is_empty() {
         record.subtotal
     } else {
+        // Quantities come from the client: every product and sum is checked.
         let mut sum = Money::<Usd>::zero();
         for r in returns {
-            let matched: Money<Usd> = record
-                .lines
-                .iter()
-                .filter(|l| l.item == r.item)
-                .map(|l| l.unit_price * Decimal::from(r.qty))
-                .fold(Money::zero(), |a, b| a + b);
-            sum += matched;
+            let matched: Money<Usd> = record.lines.iter().filter(|l| l.item == r.item).try_fold(
+                Money::zero(),
+                |acc, l| {
+                    let value = l.unit_price.checked_mul_decimal(Decimal::from(r.qty))?;
+                    acc.checked_add(value)
+                },
+            )?;
+            sum = sum.checked_add(matched)?;
         }
         sum
     };
@@ -132,8 +137,8 @@ pub fn compute_refund(
     if returned > record.subtotal {
         return Err(ReturnError::OverReturn);
     }
-    let r_w = crate::tender::weight(returned);
-    let s_w = crate::tender::weight(record.subtotal);
+    let r_w = crate::tender::weight(returned)?;
+    let s_w = crate::tender::weight(record.subtotal)?;
     // Largest-remainder split of `total` into [returned, remainder]; part 0 is the refund.
     let parts = record
         .total

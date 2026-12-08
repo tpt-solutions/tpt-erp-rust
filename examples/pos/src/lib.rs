@@ -460,6 +460,7 @@ impl PosApp {
                     covered: Money::zero(),
                     total: subtotal,
                 },
+                crate::tender::TenderError::Overflow(error) => PosError::Overflow(error),
             })?
         } else {
             vec![Money::zero(); offered.len()]

@@ -542,8 +542,9 @@
       (refused before append) and AR/AP invoice and bill pricing (`price_lines` uses checked arithmetic and returns an error;
       tests `a_line_that_overflows_is_refused_not_panicked`, `a_total_that_overflows_is_refused_not_panicked`), and POS
       `ring_sale` (line subtotal, tax, and grand total are checked and return `PosError::Overflow`; test
-      `a_sale_that_overflows_is_refused_not_panicked`). Not yet audited: POS return/exchange and tender splitting
-      (they sum values that were captured earlier), tax, reporting totals, and the operator call sites in the other
+      `a_sale_that_overflows_is_refused_not_panicked`). POS returns (`returned_merchandise`, `compute_refund`), tender splitting (`split_total`, the
+      weights) and the loyalty balance handed to the pricing host are checked, with `PosError::Overflow` or
+      `ReturnError::Overflow` on overflow. Not yet audited: tax, reporting totals, and the operator call sites in the other
       verticals (about 90 files use `Money` operators). The example tax plugin's balance arithmetic is checked
       (`balance out of range` instead of an i64 wrap); `tax` end-to-end test runs against a rebuilt `tax.wasm`.
 - [x] Double-entry validation (`ledger/src/double_entry.rs`): `validate()` rejects zero/negative legs

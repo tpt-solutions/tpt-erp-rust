@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 use rust_decimal::MathematicalOps;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use tpt_erp_primitives::{Currency, Money, Usd};
+use tpt_erp_primitives::{Currency, Money, MoneyError, Usd};
 
 /// The kind of payment instrument used for a tender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,9 @@ pub enum TenderError {
         covered: Money<Usd>,
         total: Money<Usd>,
     },
+    /// The tendered amounts add up to more than a money amount can hold.
+    #[error("amount too large: {0}")]
+    Overflow(#[from] MoneyError),
 }
 
 /// Split `total` across `tenders` so that each tender's *applied* share is apportioned
@@ -62,10 +65,10 @@ pub fn split_total(total: Money<Usd>, tenders: &[Tender]) -> Result<Vec<Money<Us
         return Err(TenderError::EmptyTenders);
     }
     // The customer must have tendered at least the sale total across all instruments.
+    // Tendered amounts come from the client, so the sum is checked.
     let offered: Money<Usd> = tenders
         .iter()
-        .map(|t| t.amount)
-        .fold(Money::zero(), |a, b| a + b);
+        .try_fold(Money::zero(), |sum, t| sum.checked_add(t.amount))?;
     if offered < total {
         return Err(TenderError::Underfunded {
             covered: offered,
@@ -76,7 +79,10 @@ pub fn split_total(total: Money<Usd>, tenders: &[Tender]) -> Result<Vec<Money<Us
     // parts always sum *exactly* back to `total` at the minor unit. `allocate` returns an
     // error only for an empty/zero-weight list, which cannot happen here (weights are
     // derived from non-empty `tenders` and cannot all be zero since `offered >= total > 0`).
-    let weights: Vec<u64> = tenders.iter().map(|t| amount_to_u64(t.amount)).collect();
+    let weights: Vec<u64> = tenders
+        .iter()
+        .map(|t| amount_to_u64(t.amount))
+        .collect::<Result<_, _>>()?;
     let applied = total
         .allocate(&weights)
         .map_err(|_| TenderError::EmptyTenders)?;
@@ -112,18 +118,22 @@ impl Drawer {
 }
 
 /// Extract the minor-unit integer of a [`Money`] as a `u64` weight for [`Money::allocate`].
-fn amount_to_u64<C: Currency>(m: Money<C>) -> u64 {
+fn amount_to_u64<C: Currency>(m: Money<C>) -> Result<u64, TenderError> {
     // Scale to minor units (e.g. cents) so the proportional split is meaningful; guard
-    // against negative amounts by saturating at zero.
-    let minor = (m.amount() * Decimal::from(10).powi(C::MINOR_UNITS as i64))
-        .to_i64()
-        .unwrap_or(0);
-    minor.max(0) as u64
+    // against negative amounts by saturating at zero. An amount too large to weigh is refused:
+    // a zero weight would hand the customer's tender a share of nothing.
+    let overflow = || TenderError::Overflow(MoneyError::Overflow);
+    let minor = m
+        .amount()
+        .checked_mul(Decimal::from(10).powi(C::MINOR_UNITS as i64))
+        .and_then(|scaled| scaled.to_i64())
+        .ok_or_else(overflow)?;
+    Ok(minor.max(0) as u64)
 }
 
 /// `pub(crate)` accessor for the minor-unit weight of a `Money<Usd>` (used by the
 /// returns module to apportion a refund across the original tenders).
-pub(crate) fn weight(m: Money<Usd>) -> u64 {
+pub(crate) fn weight(m: Money<Usd>) -> Result<u64, TenderError> {
     amount_to_u64(m)
 }
 
@@ -207,5 +217,29 @@ mod tests {
             .map(|t| t.amount)
             .fold(Money::zero(), |a, b| a + b);
         assert_eq!(expected, Money::<Usd>::from_major(50));
+    }
+
+    #[test]
+    fn tenders_whose_sum_overflows_are_refused_not_panicked() {
+        let big = Money::<Usd>::new(Decimal::MAX / Decimal::TWO);
+        let tenders = [
+            Tender {
+                kind: TenderKind::Cash,
+                amount: big,
+            },
+            Tender {
+                kind: TenderKind::Cash,
+                amount: big,
+            },
+            Tender {
+                kind: TenderKind::Cash,
+                amount: big,
+            },
+        ];
+        let result = split_total(Money::from_major(1), &tenders);
+        assert!(
+            matches!(result, Err(TenderError::Overflow(_))),
+            "{result:?}"
+        );
     }
 }
