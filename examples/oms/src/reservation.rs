@@ -871,3 +871,86 @@ mod tests {
         assert_eq!(eng.available(s), 9);
     }
 }
+
+/// The reservation engine's durable state (ask A9): every shard's event log, the hold expiries of each
+/// SKU, and the expiry index that drives auto-release. The read model is not stored; it is replayed from
+/// the log on restore, so it cannot drift from the events.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReservationSnapshot {
+    /// Every shard's event log, shard by shard, each in its own order.
+    pub events: Vec<StoredEvent<Id<Sku>>>,
+    /// The expiry of each active hold, keyed by its SKU.
+    pub expiries: Vec<(Id<Sku>, Id<Hold>, DateTime<Utc>)>,
+    /// The expiry index used for time-based release when no cache is attached.
+    pub expiry_index: Vec<(Id<Hold>, DateTime<Utc>)>,
+}
+
+impl ReservationEngine {
+    /// Capture the engine's durable state.
+    pub fn snapshot(&self) -> ReservationSnapshot {
+        let mut events = Vec::new();
+        let mut expiries = Vec::new();
+        for shard in &self.shards {
+            let shard = shard.lock();
+            events.extend(shard.store.log().iter().cloned());
+            for (sku, state) in &shard.states {
+                for (hold, expires) in &state.expires_at {
+                    expiries.push((*sku, *hold, *expires));
+                }
+            }
+        }
+        let expiry_index = self
+            .expiry_index
+            .lock()
+            .iter()
+            .map(|(hold, expires)| (*hold, *expires))
+            .collect();
+        ReservationSnapshot {
+            events,
+            expiries,
+            expiry_index,
+        }
+    }
+
+    /// Rebuild an engine for `tenant` from a snapshot. The per-SKU state is replayed from the event log.
+    /// Holds whose expiry has passed are released by the next sweep, as they would have been live.
+    ///
+    /// Synchronous: the projection's apply never waits on I/O, so it completes without a runtime.
+    pub fn from_snapshot(
+        tenant: TenantId,
+        snapshot: ReservationSnapshot,
+    ) -> Result<Self, ReservationError> {
+        let engine = Self::new(tenant);
+        let events: Vec<(Id<Sku>, ReserveEvent)> = snapshot
+            .events
+            .iter()
+            .map(|e| {
+                let ev = serde_json::from_value::<ReserveEvent>(e.payload.clone())?;
+                Ok((e.aggregate_id, ev))
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        let proj = futures::executor::block_on(replay(ReservationProjection::default(), events))?;
+
+        for stored in snapshot.events {
+            let idx = Self::shard_index(&stored.aggregate_id);
+            let mut shard = engine.shards[idx].lock();
+            shard.store.append(Event {
+                aggregate_id: stored.aggregate_id,
+                event_type: stored.event_type,
+                payload: stored.payload,
+            });
+        }
+        for (sku, state) in proj.states {
+            let idx = Self::shard_index(&sku);
+            engine.shards[idx].lock().states.insert(sku, state);
+        }
+        for (sku, hold, expires) in snapshot.expiries {
+            let idx = Self::shard_index(&sku);
+            if let Some(state) = engine.shards[idx].lock().states.get_mut(&sku) {
+                state.expires_at.insert(hold, expires);
+            }
+        }
+        engine.expiry_index.lock().extend(snapshot.expiry_index);
+        Ok(engine)
+    }
+}

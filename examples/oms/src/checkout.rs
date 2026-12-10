@@ -85,7 +85,7 @@ pub struct OmsApp {
     pub reservation: Arc<ReservationEngine>,
     pub(crate) journal: Arc<gl::journal::JournalEngine<Usd>>,
     pub(crate) coa: gl::coa::DemoAccounts<Usd>,
-    bus: Option<Arc<dyn EventBus>>,
+    pub(crate) bus: Option<Arc<dyn EventBus>>,
     pub promo: Arc<tokio::sync::Mutex<PromoEngine>>,
     /// Stores shared by the catalog routes and the operations routes, so a transition or a
     /// return sees the orders the catalog wrote.

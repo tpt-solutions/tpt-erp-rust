@@ -24,6 +24,7 @@ pub mod promo;
 pub mod reservation;
 pub mod returns;
 pub mod saga;
+pub mod snapshot;
 
 pub use catalog::{
     CatalogAuth, CustomerAuth, OrderApi, OrderRow, OrderStatus, ProductApi, ProductRow, StaffAuth,
