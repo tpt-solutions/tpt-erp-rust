@@ -240,7 +240,7 @@ pub enum HosLogError {
 
 /// The live HOS enforcement engine: an append-only time-series of [`DutyInterval`]s that
 /// recomputes every FMCSA-style limit deterministically and flags/escalates violations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HosLog {
     pub driver: Id<Driver>,
     pub status: HosStatus,

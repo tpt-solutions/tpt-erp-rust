@@ -22,6 +22,7 @@ pub mod hos;
 pub mod ingest;
 pub mod positions;
 pub mod route;
+pub mod snapshot;
 
 use std::collections::HashMap;
 use std::sync::Arc;

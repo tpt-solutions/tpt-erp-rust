@@ -78,6 +78,24 @@ pub struct DispatchEngine {
 }
 
 impl DispatchEngine {
+    /// The stop demand the host holds, for a snapshot (ask A9).
+    pub fn demand_snapshot(&self) -> std::collections::HashMap<String, StopDemand> {
+        self.host
+            .demand
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Put back stop demand saved by [`DispatchEngine::demand_snapshot`].
+    pub fn restore_demand(&self, demand: std::collections::HashMap<String, StopDemand>) {
+        *self
+            .host
+            .demand
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = demand;
+    }
+
     /// An engine with no plugin attached: [`DispatchEngine::score`] returns `None`.
     pub fn without_plugin(
         demand: std::collections::HashMap<String, StopDemand>,

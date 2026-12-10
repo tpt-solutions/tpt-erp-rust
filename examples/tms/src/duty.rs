@@ -31,7 +31,7 @@ use crate::{TmsState, json_error, parse_body, path_param};
 /// The HOS log of each driver, keyed by the driver's fleet id.
 #[derive(Clone, Default)]
 pub struct DutyStore {
-    logs: Arc<Mutex<HashMap<String, HosLog>>>,
+    pub(crate) logs: Arc<Mutex<HashMap<String, HosLog>>>,
 }
 
 /// The duty and hours routes, mounted by [`crate::TmsApp::router`].

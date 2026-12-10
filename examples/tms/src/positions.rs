@@ -26,7 +26,7 @@ use crate::require_principal;
 /// The newest frame for each vehicle, keyed by vehicle id.
 #[derive(Clone, Default)]
 pub struct PositionStore {
-    latest: Arc<Mutex<BTreeMap<String, GpsEvent>>>,
+    pub(crate) latest: Arc<Mutex<BTreeMap<String, GpsEvent>>>,
 }
 
 impl PositionStore {
