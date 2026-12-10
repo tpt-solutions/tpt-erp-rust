@@ -71,7 +71,7 @@ impl LineItem {
 /// `Cart -> Tendering -> Authorized -> Captured`, with a pre-capture `Voided`
 /// branch (from `Tendering` or `Authorized`), a post-capture `Refunded` branch, and a
 /// post-capture `Returned` branch for the returns/exchange flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, StateMachine)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, StateMachine)]
 #[state_machine(transitions(
     Cart => Tendering,
     Tendering => Authorized,

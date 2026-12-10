@@ -32,7 +32,7 @@ impl TenderKind {
 }
 
 /// A single applied tender: an instrument kind and the amount tendered.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tender {
     pub kind: TenderKind,
     pub amount: Money<Usd>,

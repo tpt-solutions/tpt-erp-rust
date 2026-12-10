@@ -93,6 +93,34 @@ pub struct PosSync {
 }
 
 impl PosSync {
+    /// The local log and the pending sales, for a snapshot (ask A9).
+    pub fn export(
+        &self,
+    ) -> (
+        Vec<tpt_erp_ledger::StoredEvent<Id<PosTerminal>>>,
+        Vec<SaleEvent>,
+    ) {
+        let log = self.local.lock().log().to_vec();
+        (log, self.pending.lock().clone())
+    }
+
+    /// Put back a local log and pending sales saved by [`PosSync::export`].
+    pub fn import(
+        &self,
+        log: Vec<tpt_erp_ledger::StoredEvent<Id<PosTerminal>>>,
+        pending: Vec<SaleEvent>,
+    ) {
+        let mut store = self.local.lock();
+        for stored in log {
+            store.append(Event {
+                aggregate_id: stored.aggregate_id,
+                event_type: stored.event_type,
+                payload: stored.payload,
+            });
+        }
+        *self.pending.lock() = pending;
+    }
+
     /// Build a sync engine for `terminal` under `tenant`, starting with an empty local log.
     pub fn new(tenant: TenantId, terminal: Id<PosTerminal>) -> Self {
         Self {

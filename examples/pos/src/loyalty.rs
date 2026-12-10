@@ -15,7 +15,7 @@ use tpt_erp_primitives::{Id, Money, Usd};
 use crate::txn::PosCustomer;
 
 /// A customer's loyalty position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoyaltyBalance {
     /// Accrued points (exact decimal; 1 point == 1 major-unit of redeemed value).
     pub points: Decimal,
@@ -48,6 +48,22 @@ pub struct LoyaltyEngine {
 }
 
 impl LoyaltyEngine {
+    /// Every customer's balance, for a snapshot (ask A9).
+    pub fn export(&self) -> Vec<(Id<PosCustomer>, LoyaltyBalance)> {
+        self.balances
+            .lock()
+            .iter()
+            .map(|(customer, balance)| (*customer, balance.clone()))
+            .collect()
+    }
+
+    /// Put back balances saved by [`LoyaltyEngine::export`].
+    pub fn import(&self, rows: Vec<(Id<PosCustomer>, LoyaltyBalance)>) {
+        let mut balances = self.balances.lock();
+        balances.clear();
+        balances.extend(rows);
+    }
+
     /// A new engine earning 1 point per major unit (e.g. dollar) of subtotal.
     pub fn new() -> Self {
         Self {

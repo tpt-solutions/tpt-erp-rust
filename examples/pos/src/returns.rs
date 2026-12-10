@@ -27,8 +27,8 @@ use crate::txn::{LineItem, PosItem, TxnStatus};
 
 /// A captured sale, retained by the app so it can later be returned or exchanged.
 /// The full line and tender detail is needed to compute discount/tax-correct refunds.
-/// Held in memory only (never serialized), so no serde derive.
-#[derive(Debug, Clone)]
+/// Kept in memory, and written to the POS snapshot so a sale can still be returned after a restart (ask A9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaleRecord {
     /// Transaction id (idempotency key) of the original sale.
     pub id: String,

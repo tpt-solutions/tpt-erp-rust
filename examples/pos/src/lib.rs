@@ -20,6 +20,7 @@ pub mod http;
 pub mod loyalty;
 pub mod pricing;
 pub mod returns;
+pub mod snapshot;
 pub mod sync;
 pub mod tender;
 pub mod txn;

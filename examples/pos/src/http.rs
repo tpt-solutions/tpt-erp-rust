@@ -174,7 +174,52 @@ enum Begin {
 const IN_FLIGHT: &str = "a request with this Idempotency-Key is still in progress";
 const OTHER_BODY: &str = "this Idempotency-Key was already used with a different body";
 
+/// A successful register reply kept across a restart (ask A9). In-flight keys are not kept.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedRegisterReply {
+    pub key: String,
+    pub body: Vec<u8>,
+    pub status: u16,
+    pub value: Value,
+}
+
 impl IdempotencyStore {
+    /// The finished replies, for a snapshot.
+    pub(crate) fn export_done(&self) -> Vec<SavedRegisterReply> {
+        let slots = self.slots.lock().expect("idempotency store lock");
+        slots
+            .iter()
+            .filter_map(|(key, slot)| match slot {
+                Slot::Done {
+                    body,
+                    status,
+                    value,
+                } => Some(SavedRegisterReply {
+                    key: key.clone(),
+                    body: body.clone(),
+                    status: status.as_u16(),
+                    value: value.clone(),
+                }),
+                Slot::InFlight(_) => None,
+            })
+            .collect()
+    }
+
+    /// Put back replies saved by [`IdempotencyStore::export_done`].
+    pub(crate) fn import_done(&self, replies: Vec<SavedRegisterReply>) {
+        let mut slots = self.slots.lock().expect("idempotency store lock");
+        for reply in replies {
+            slots.insert(
+                reply.key,
+                Slot::Done {
+                    body: reply.body,
+                    status: StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK),
+                    value: reply.value,
+                },
+            );
+        }
+    }
+
     fn begin(&self, slot: &str, body: &[u8]) -> Begin {
         let mut slots = self.slots.lock().expect("idempotency store lock");
         match slots.get(slot) {
