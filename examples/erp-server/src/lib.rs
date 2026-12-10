@@ -92,12 +92,13 @@
 //!
 //! # Limits of this reference
 //!
-//! Most verticals keep their state in memory. The receivables, payables, procurement, inventory and
-//! the job, asset, rental, marina, nursery, scrap and aquaculture verticals (with the rate service)
-//! persist to `TPT_DATA_DIR` when it is set, saved every `TPT_SNAPSHOT_SECS` seconds and at shutdown;
-//! the rest are lost on restart. Rate-card plugins are not persisted and must be registered again. The TMS dispatch route
-//! answers `503` until a dispatch plugin is loaded into the tenant's TMS instance; this server
-//! does not load one yet.
+//! Most verticals keep their state in memory. With `TPT_DATA_DIR` set, the verticals with a snapshot
+//! module persist: the receivables, payables, procurement, inventory, job, asset, rental, marina, nursery,
+//! scrap, aquaculture, CRM, subscriptions, fixed-asset, project, field-service, property, brewery, MES,
+//! WMS, rate service, and now the GL, OMS, POS and TMS (ask A9). They are saved every `TPT_SNAPSHOT_SECS`
+//! seconds and at shutdown. The rest are lost on restart. Rate-card plugins, the OMS promo plugin, the POS
+//! pricing plugin and the TMS dispatch plugin are not persisted and must be registered again. The TMS
+//! dispatch route answers `503` until a dispatch plugin is loaded into the tenant's TMS instance.
 
 pub mod auth_config;
 pub mod cors;
@@ -292,14 +293,37 @@ pub(crate) fn assemble(
         || wms::WmsApp::new(tenant),
     )?;
 
+    let gl = restore_or_fresh(
+        "gl",
+        file("gl"),
+        |p| GlApp::restore(tenant, p),
+        || GlApp::new(tenant),
+    )?;
+    let oms = restore_or_fresh(
+        "oms",
+        file("oms"),
+        |p| OmsApp::restore(tenant, p),
+        || OmsApp::new(tenant),
+    )?;
+    let pos = restore_or_fresh(
+        "pos",
+        file("pos"),
+        |p| PosApp::restore(tenant, p),
+        || PosApp::new(tenant),
+    )?
+    .with_rates(rates.clone());
+    let tms = match file("tms") {
+        Some(path) => tms
+            .restore(&path)
+            .map_err(|error| PersistenceError::new("tms", error))?,
+        None => tms,
+    };
+
     let router = Router::new()
-        .nest("/oms", OmsApp::new(tenant).router())
-        .nest(
-            "/pos",
-            PosApp::new(tenant).with_rates(rates.clone()).router(),
-        )
-        .nest("/tms", tms.router())
-        .nest("/gl", GlApp::new(tenant).router())
+        .nest("/oms", oms.router())
+        .nest("/pos", pos.router())
+        .nest("/tms", tms.clone().router())
+        .nest("/gl", gl.router())
         .nest("/inv", inv.router())
         .nest("/ar", ar.clone().with_rates(rates.clone()).router())
         .nest("/ap", ap.router())
@@ -347,6 +371,10 @@ pub(crate) fn assemble(
         brew,
         mes: mes_app,
         wms: wms_app,
+        gl,
+        oms,
+        pos,
+        tms,
     });
     Ok((router, snapshots))
 }
@@ -445,8 +473,15 @@ impl TenantRouters {
                 tenant.as_str()
             );
         }
+        // Seed the demo catalog only on a tenant's first start. A restored OMS already holds its catalog.
+        let seed = self
+            .data_dir
+            .as_ref()
+            .is_none_or(|dir| !dir.join(tenant.as_str()).join("oms.json").exists());
         let (router, snapshots) = assemble(tenant, tms, self.data_dir.as_deref())?;
-        seed_tenant(&router).await;
+        if seed {
+            seed_tenant(&router).await;
+        }
         map.insert(
             tenant,
             Tenant {

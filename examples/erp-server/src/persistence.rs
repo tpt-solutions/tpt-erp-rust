@@ -108,6 +108,10 @@ pub struct TenantSnapshots {
     pub(crate) brew: BrewApp,
     pub(crate) mes: MesApp,
     pub(crate) wms: wms::WmsApp,
+    pub(crate) gl: gl::http::GlApp,
+    pub(crate) oms: oms::checkout::OmsApp,
+    pub(crate) pos: pos::PosApp,
+    pub(crate) tms: tms::TmsApp,
 }
 
 impl TenantSnapshots {
@@ -159,6 +163,10 @@ impl TenantSnapshots {
             saved("brew", self.brew.save_snapshot(&self.file("brew")).await),
             saved("mes", self.mes.save_snapshot(&self.file("mes"))),
             saved("wms", self.wms.save_snapshot(&self.file("wms"))),
+            saved("gl", self.gl.save_snapshot(&self.file("gl"))),
+            saved("oms", self.oms.save_snapshot(&self.file("oms")).await),
+            saved("pos", self.pos.save_snapshot(&self.file("pos"))),
+            saved("tms", self.tms.save_snapshot(&self.file("tms")).await),
         ];
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }

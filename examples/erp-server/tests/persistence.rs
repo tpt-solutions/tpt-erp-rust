@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use erp_server::TenantRouters;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 use tpt_erp_bus::EventBus;
 use tpt_erp_bus::memory::InMemoryBus;
@@ -125,4 +125,79 @@ async fn without_a_data_directory_nothing_is_written() {
         .save_all()
         .await
         .expect("nothing to save is not an error");
+}
+
+/// The ledger, the OMS catalog and the seeded demo data survive a restart, and a restart does not seed
+/// the catalog a second time (ask A9).
+#[tokio::test]
+async fn ledger_and_catalog_survive_a_restart_without_reseeding() {
+    let dir = scratch("ledger");
+    let registry = TenantRouters::new(bus()).with_data_dir(dir.clone());
+    let router = registry.router_for(tenant()).await.expect("fresh tenant");
+
+    let (_, accounts) = send(&router, Method::GET, "/gl/accounts", &["accountant"], None).await;
+    let id_of = |code: &str| {
+        accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["code"] == code)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (cash, revenue) = (id_of("1000"), id_of("4000"));
+    let posting = json!({
+        "period": "2026-12",
+        "memo": "cash sale",
+        "entries": [
+            { "account": cash, "side": "debit", "amount": "42.00" },
+            { "account": revenue, "side": "credit", "amount": "42.00" },
+        ],
+    });
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/gl/journal",
+        &["accountant"],
+        Some(posting),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (_, products) = send(&router, Method::GET, "/oms/products", &["staff"], None).await;
+    let seeded = products["items"].as_array().expect("products").len();
+    assert!(seeded > 0, "the demo catalog is seeded on first start");
+
+    registry.save_all().await.expect("save");
+    for vertical in ["gl", "oms", "pos", "tms"] {
+        assert!(
+            dir.join(tenant().as_str())
+                .join(format!("{vertical}.json"))
+                .exists(),
+            "{vertical}"
+        );
+    }
+
+    let restarted = TenantRouters::new(bus()).with_data_dir(dir.clone());
+    let router = restarted.router_for(tenant()).await.expect("restore");
+    let (_, balance) = send(
+        &router,
+        Method::GET,
+        &format!("/gl/accounts/{cash}/balance"),
+        &["viewer"],
+        None,
+    )
+    .await;
+    assert_eq!(balance["debits"], "42.00", "{balance}");
+
+    let (_, products) = send(&router, Method::GET, "/oms/products", &["staff"], None).await;
+    assert_eq!(
+        products["items"].as_array().expect("products").len(),
+        seeded,
+        "a restart does not seed the catalog again"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

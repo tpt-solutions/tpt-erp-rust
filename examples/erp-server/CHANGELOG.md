@@ -16,6 +16,11 @@ All notable changes to this crate are documented in this file. This project adhe
 - All reference verticals with an HTTP layer are mounted (see the Added list), and the OMS catalog is the only one with CSV import and export.
 
 ### Added
+- Snapshots for the GL, OMS, POS and TMS verticals (framework ask A9). With `TPT_DATA_DIR`, the GL journal and its
+  finished `Idempotency-Key` replies, the OMS catalog, orders, returns, reservation log and ledger, the POS terminal,
+  completed sales, loyalty balances, offline sync log and replies, and the TMS fleet, duty logs, positions and dispatch
+  demand are restored on first use and saved with the other verticals. The catalog is seeded only on a tenant's first
+  start. Plugins (promo, pricing, dispatch) are not saved and must be loaded again.
 - Snapshots (framework ask A9): with `TPT_DATA_DIR`, the verticals with a snapshot module are restored on first use and
   saved every `TPT_SNAPSHOT_SECS` seconds (default 60) and at shutdown (`52af0b2`).
 - `TPT_TMS_DISPATCH_WASM`: the dispatch plugin is loaded for every tenant and checked at startup. `POST /tms/dispatch/score`
