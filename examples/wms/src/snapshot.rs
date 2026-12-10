@@ -16,8 +16,9 @@ use tpt_erp_primitives::Id;
 use tpt_erp_tenant::TenantId;
 
 use crate::ingest::IngestStats;
+use crate::inventory::Bin;
 use crate::inventory::{CountTask, EngineState, InventoryEngine};
-use crate::{Count, REORDER_POINT, WmsApp, WmsStore};
+use crate::{Count, REORDER_POINT, Wave, WmsApp, WmsStore};
 
 /// Why a warehouse snapshot could not be saved or restored.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +39,9 @@ pub enum SnapshotError {
 struct Snapshot {
     inventory: EngineState,
     counts: Vec<(Id<Count>, CountTask)>,
+    /// Absent in snapshots written before waves were kept, so it defaults to none.
+    #[serde(default)]
+    waves: Vec<(Id<Wave>, Vec<Id<Bin>>)>,
     ingest: IngestStats,
     ingest_runs: u64,
 }
@@ -47,13 +51,18 @@ impl WmsApp {
     /// and ingest counters are read just after it.
     pub fn save_snapshot(&self, path: &Path) -> Result<(), SnapshotError> {
         let inventory = self.inventory.export_state();
-        let (counts, ingest, ingest_runs) = {
+        let (counts, waves, ingest, ingest_runs) = {
             let store = self.store.lock();
             (
                 store
                     .counts
                     .iter()
                     .map(|(id, task)| (*id, task.clone()))
+                    .collect(),
+                store
+                    .waves
+                    .iter()
+                    .map(|(id, route)| (*id, route.clone()))
                     .collect(),
                 store.ingest.clone(),
                 store.ingest_runs,
@@ -62,6 +71,7 @@ impl WmsApp {
         let bytes = serde_json::to_vec_pretty(&Snapshot {
             inventory,
             counts,
+            waves,
             ingest,
             ingest_runs,
         })?;
@@ -87,6 +97,7 @@ impl WmsApp {
             inventory: Arc::new(inventory),
             store: Arc::new(Mutex::new(WmsStore {
                 counts: snapshot.counts.into_iter().collect(),
+                waves: snapshot.waves.into_iter().collect(),
                 ingest: snapshot.ingest,
                 ingest_runs: snapshot.ingest_runs,
             })),
@@ -147,6 +158,10 @@ mod tests {
             .expect("pick");
         let task = app.inventory.generate_count_task(Id::<Bin>::new());
         app.store.lock().counts.insert(Id::new(), task);
+        app.store
+            .lock()
+            .waves
+            .insert(Id::new(), vec![Id::<Bin>::new()]);
         app.store.lock().ingest_runs = 3;
 
         let path = temp_path("round_trip");
@@ -163,6 +178,7 @@ mod tests {
                 .is_some()
         );
         assert_eq!(restored.store.lock().counts.len(), 1);
+        assert_eq!(restored.store.lock().waves.len(), 1);
         assert_eq!(restored.store.lock().ingest_runs, 3);
 
         // The saved on-hand map agrees with a replay of the restored log.

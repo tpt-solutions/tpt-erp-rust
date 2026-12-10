@@ -11,7 +11,8 @@
 //! | POST | `/counts` | `generate_count_task` |
 //! | POST | `/counts/{id}/reconcile` | `reconcile_count` |
 //! | GET | `/serials/{sn}` | `serial_location` |
-//! | POST | `/waves` | `picking::compare_routes` |
+//! | POST | `/waves` | `picking::compare_routes`; keeps the route under the returned `id` |
+//! | GET | `/waves/{id}` | the kept route, in order |
 //! | GET | `/ingest/stats` | last `run_pipeline` stats |
 //! | POST | `/ingest/run` | `run_pipeline` over a synthetic feed |
 //!
@@ -43,8 +44,8 @@ use crate::picking::{
     BinLocation, batch_route, compare_routes, naive_route, nearest_neighbor_route, s_shape_route,
 };
 use crate::{
-    COUNT_ROLES, Count, PICK_ROLES, PLAN_ROLES, RECEIVE_ROLES, VIEW_ROLES, WmsApp, json_error,
-    require,
+    COUNT_ROLES, Count, PICK_ROLES, PLAN_ROLES, RECEIVE_ROLES, VIEW_ROLES, Wave, WmsApp,
+    json_error, require,
 };
 
 /// Most bins one wave may plan over.
@@ -67,6 +68,7 @@ pub fn routes(app: WmsApp) -> Router {
         .route("/counts/{id}/reconcile", post(reconcile_count))
         .route("/serials/{sn}", get(get_serial))
         .route("/waves", post(plan_wave))
+        .route("/waves/{id}", get(get_wave))
         .route("/ingest/stats", get(ingest_stats))
         .route("/ingest/run", post(run_ingest))
         .with_state(app)
@@ -457,7 +459,7 @@ struct WaveBin {
 }
 
 async fn plan_wave(
-    State(_app): State<WmsApp>,
+    State(app): State<WmsApp>,
     principal: Option<Extension<Principal>>,
     body: Bytes,
 ) -> Response {
@@ -497,7 +499,10 @@ async fn plan_wave(
         _ => s_shape_route(&locations),
     };
     let route: Vec<Id<Bin>> = order.iter().map(|&index| req.bins[index].id).collect();
+    let id = Id::<Wave>::new();
+    app.store.lock().waves.insert(id, route.clone());
     Json(json!({
+        "id": id,
         "best": comparison.best,
         "distances": {
             "naive": comparison.naive,
@@ -508,6 +513,22 @@ async fn plan_wave(
         "route": route,
     }))
     .into_response()
+}
+
+/// `GET /wms/waves/{id}`: the route a wave was planned with, in the order to walk it. Any role that
+/// picks may read it, so a handheld can show the pick list in route order.
+async fn get_wave(
+    State(app): State<WmsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Wave>>,
+) -> Response {
+    if let Err(refusal) = require(principal, PICK_ROLES) {
+        return *refusal;
+    }
+    let Some(route) = app.store.lock().waves.get(&id).cloned() else {
+        return json_error(StatusCode::NOT_FOUND, "wave not found");
+    };
+    Json(json!({ "id": id, "route": route })).into_response()
 }
 
 /// `GET /wms/ingest/stats`: scanner and sensor feed health, totalled over every run. Any warehouse

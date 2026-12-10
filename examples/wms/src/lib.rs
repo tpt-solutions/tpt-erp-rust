@@ -35,7 +35,7 @@ use tpt_erp_primitives::{Entity, Id};
 use tpt_erp_tenant::TenantId;
 
 use crate::ingest::IngestStats;
-use crate::inventory::{CountTask, InventoryEngine};
+use crate::inventory::{Bin, CountTask, InventoryEngine};
 
 /// Reorder threshold the demo engine uses when it emits replenishment jobs.
 pub const REORDER_POINT: i64 = 10;
@@ -61,10 +61,15 @@ pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
 pub struct Count;
 impl Entity for Count {}
 
+/// A planned pick wave: the bins in the order to walk them.
+pub struct Wave;
+impl Entity for Wave {}
+
 /// Server-side state the engine does not hold: open count tasks and ingest health.
 #[derive(Debug, Default)]
 pub(crate) struct WmsStore {
     pub(crate) counts: HashMap<Id<Count>, CountTask>,
+    pub(crate) waves: HashMap<Id<Wave>, Vec<Id<Bin>>>,
     pub(crate) ingest: IngestStats,
     pub(crate) ingest_runs: u64,
 }

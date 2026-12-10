@@ -260,3 +260,63 @@ async fn waves_order_the_bins_and_ingest_totals_every_message() {
     assert_eq!(stats["runs"], 1);
     assert_eq!(stats["decoded"], decoded);
 }
+
+#[tokio::test]
+async fn a_planned_wave_keeps_its_route_for_pickers() {
+    let app = app();
+    let bins: Vec<Value> = (0..3)
+        .map(|i| json!({ "id": Id::<Bin>::new(), "x": i * 10, "y": 0 }))
+        .collect();
+    let (status, plan) = send(
+        &app,
+        Method::POST,
+        "/waves",
+        who(&["supervisor"]),
+        Some(json!({ "bins": bins })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let id = plan["id"]
+        .as_str()
+        .expect("the plan carries its id")
+        .to_string();
+
+    let (status, read) = send(
+        &app,
+        Method::GET,
+        &format!("/waves/{id}"),
+        who(&["picker"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(
+        read["route"], plan["route"],
+        "the picker reads the same route in order"
+    );
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("/waves/{id}"),
+        who(&["viewer"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "viewers do not read pick lists"
+    );
+
+    let unknown = Id::<wms::Wave>::new();
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("/waves/{unknown}"),
+        who(&["picker"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
