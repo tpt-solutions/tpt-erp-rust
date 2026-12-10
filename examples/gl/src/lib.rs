@@ -33,6 +33,7 @@ pub mod http;
 pub mod journal;
 pub mod openapi;
 pub mod reporting;
+pub mod snapshot;
 pub mod tax;
 pub mod tax_cards;
 

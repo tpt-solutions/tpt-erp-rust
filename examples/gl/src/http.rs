@@ -50,8 +50,8 @@ const MAX_PAGE: usize = 1000;
 /// The GL routes for one tenant, backed by that tenant's journal engine.
 #[derive(Clone)]
 pub struct GlApp {
-    engine: Arc<JournalEngine<Usd>>,
-    idempotency: Arc<JournalIdempotency>,
+    pub(crate) engine: Arc<JournalEngine<Usd>>,
+    pub(crate) idempotency: Arc<JournalIdempotency>,
 }
 
 /// Replies to `Idempotency-Key` on `POST /journal`, in memory. The app is one tenant, so a key is
@@ -76,7 +76,54 @@ enum JournalSlot {
 const JOURNAL_IN_FLIGHT: &str = "a request with this Idempotency-Key is still in progress";
 const JOURNAL_OTHER_BODY: &str = "this Idempotency-Key was already used with a different request";
 
+/// A successful journal reply kept across a restart (ask A9). In-flight keys are not kept: a request
+/// that had not finished when the snapshot was taken is retried as new.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedJournalReply {
+    pub key: String,
+    pub fingerprint: String,
+    pub status: u16,
+    pub value: Value,
+}
+
 impl JournalIdempotency {
+    /// The finished replies, for a snapshot.
+    pub(crate) fn export_done(&self) -> Vec<SavedJournalReply> {
+        let slots = self.slots.lock().expect("idempotency lock");
+        slots
+            .iter()
+            .filter_map(|(key, slot)| match slot {
+                JournalSlot::Done {
+                    fingerprint,
+                    status,
+                    value,
+                } => Some(SavedJournalReply {
+                    key: key.clone(),
+                    fingerprint: fingerprint.clone(),
+                    status: status.as_u16(),
+                    value: value.clone(),
+                }),
+                JournalSlot::InFlight(_) => None,
+            })
+            .collect()
+    }
+
+    /// Put back replies saved by [`JournalIdempotency::export_done`].
+    pub(crate) fn import_done(&self, replies: Vec<SavedJournalReply>) {
+        let mut slots = self.slots.lock().expect("idempotency lock");
+        for reply in replies {
+            let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
+            slots.insert(
+                reply.key,
+                JournalSlot::Done {
+                    fingerprint: reply.fingerprint,
+                    status,
+                    value: reply.value,
+                },
+            );
+        }
+    }
+
     fn begin(
         &self,
         key: &str,
