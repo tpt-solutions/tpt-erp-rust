@@ -14,7 +14,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
@@ -24,7 +24,8 @@ use tpt_erp_primitives::Id;
 
 use crate::catalog::{Order, OrderRow, OrderStatus, STAFF_ROLES};
 use crate::checkout::{OmsApp, json_error, parse_body, path_param, require_principal};
-use crate::returns::{ReturnError, Rma, RmaLine, RmaProcessor, RmaStatus};
+use crate::reservation::Sku;
+use crate::returns::{ReturnError, Rma, RmaLine, RmaProcessor, RmaRow, RmaStatus};
 use crate::saga::SagaLine;
 use gl::journal::JournalError;
 
@@ -33,6 +34,8 @@ pub(crate) fn routes(app: OmsApp) -> Router {
     Router::new()
         .route("/orders/{id}/transition", post(transition_order))
         .route("/orders/{id}/returns", post(request_return))
+        .route("/returns", get(list_returns))
+        .route("/returns/{id}", get(get_return))
         .route("/returns/{id}/authorize", post(authorize_return))
         .route("/returns/{id}/receive", post(receive_return))
         .route("/returns/{id}/refund", post(refund_return))
@@ -154,7 +157,21 @@ fn returned_quantities(app: &OmsApp, order: Id<Order>) -> HashMap<String, u32> {
     totals
 }
 
-/// `POST /oms/orders/{id}/returns` body: the lines and quantities sent back.
+/// `POST /oms/orders/{id}/returns` body: `{"lines": [{"sku", "qty"}]}`. The price of each line is
+/// the order's own unit price, so the client does not send one.
+#[derive(Deserialize)]
+struct ReturnRequestBody {
+    lines: Vec<ReturnLineBody>,
+}
+
+/// One requested line of a return: which SKU and how many units.
+#[derive(Deserialize)]
+struct ReturnLineBody {
+    sku: Id<Sku>,
+    qty: u32,
+}
+
+/// `POST /oms/orders/{id}/returns` (the lines and quantities sent back).
 ///
 /// The order moves from `Shipped` to `ReturnRequested` and a return record is created in the
 /// `Requested` state. Stock comes back and the refund posts when the return is received and
@@ -176,8 +193,8 @@ async fn request_return(
         Ok(id) => id,
         Err(refusal) => return *refusal,
     };
-    let lines: Vec<RmaLine> = match parse_body(&body) {
-        Ok(lines) => lines,
+    let lines: Vec<ReturnLineBody> = match parse_body::<ReturnRequestBody>(&body) {
+        Ok(request) => request.lines,
         Err(refusal) => return *refusal,
     };
     if lines.is_empty() || lines.iter().any(|line| line.qty == 0) {
@@ -236,6 +253,23 @@ async fn request_return(
         }
     }
 
+    // Price each returned line at the order's unit price, so the refund is exact. Every SKU here is
+    // on the order (checked above), so the lookup finds a line.
+    let mut rma_lines: Vec<RmaLine> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let Some(order_line) = order.lines.iter().find(|o| o.sku == line.sku.as_str()) else {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a returned SKU is not on this order",
+            );
+        };
+        rma_lines.push(RmaLine {
+            sku: line.sku,
+            qty: line.qty,
+            unit_price: order_line.unit_price,
+        });
+    }
+
     let from = order.status;
     order.status = match from.transition(OrderStatus::ReturnRequested) {
         Ok(next) => next,
@@ -256,7 +290,7 @@ async fn request_return(
         app.journal.clone(),
         app.coa.clone(),
     )
-    .request(id, lines);
+    .request(id, rma_lines);
     app.returns
         .lock()
         .expect("return store lock")
@@ -385,6 +419,45 @@ async fn advance_return(
         Some(transaction_id) => {
             Json(json!({ "rma": rma, "transaction_id": transaction_id })).into_response()
         }
+    }
+}
+
+/// `GET /oms/returns`: the return records, in the order they were requested. Staff only, as the
+/// return steps are. Answers `{"items": [...], "total": n}`, the shape the staff screens read.
+///
+/// Errors: 401, 403.
+async fn list_returns(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
+        return *refusal;
+    }
+    let returns = app.returns.lock().expect("return store lock");
+    let items: Vec<&RmaRow> = returns.iter().collect();
+    let total = items.len();
+    Json(json!({ "items": items, "total": total })).into_response()
+}
+
+/// `GET /oms/returns/{id}`: one return record. Staff only.
+///
+/// Errors: 401, 403; 404 unknown return.
+async fn get_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+) -> Response {
+    if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
+        return *refusal;
+    }
+    let id = match path_param(path) {
+        Ok(id) => id,
+        Err(refusal) => return *refusal,
+    };
+    let returns = app.returns.lock().expect("return store lock");
+    match returns.iter().find(|rma| rma.id == id) {
+        Some(rma) => Json(rma.clone()).into_response(),
+        None => json_error(StatusCode::NOT_FOUND, "return not found"),
     }
 }
 
@@ -525,11 +598,7 @@ mod tests {
     }
 
     fn return_lines(sku: Id<Sku>, qty: u32) -> Value {
-        json!([{
-            "sku": sku.as_str(),
-            "qty": qty,
-            "unit_price": { "amount": "10.00", "currency": "USD" },
-        }])
+        json!({ "lines": [{ "sku": sku.as_str(), "qty": qty }] })
     }
 
     #[tokio::test]
@@ -773,6 +842,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_return_is_priced_at_the_orders_unit_price() {
+        // The client sends no price: each returned line takes the order's unit price, so the
+        // refund is exact (3 units at 10.00 on the stored order; 2 returned is 20.00).
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(sku, 2)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["refund_total"]["amount"], "20", "{body}");
+        assert_eq!(body["lines"][0]["unit_price"]["amount"], "10", "{body}");
+    }
+
+    #[tokio::test]
     async fn a_return_moves_through_authorise_receive_and_refund() {
         let app = OmsApp::new(demo_tenant());
         let sku: Id<Sku> = Id::new();
@@ -851,6 +942,34 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_return_queue_is_staff_only_and_a_return_is_read_by_id() {
+        let app = OmsApp::new(demo_tenant());
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+
+        let (status, body) = send(&app, staff.clone(), "GET", "/returns", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"], json!([]));
+        assert_eq!(body["total"], 0);
+
+        let unknown = Id::<Rma>::new().as_str().to_string();
+        let (status, body) = send(
+            &app,
+            staff,
+            "GET",
+            &format!("/returns/{unknown}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+        let customer = Some(principal(Some("someone"), &[]));
+        let (status, _) = send(&app, customer, "GET", "/returns", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(&app, None, "GET", "/returns", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
