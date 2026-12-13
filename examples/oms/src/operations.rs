@@ -19,10 +19,12 @@ use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use tpt_erp_entity::{Principal, ReplaceOutcome, Repository, Version, Versioned};
+use tpt_erp_entity::{
+    Pagination, Principal, ReplaceOutcome, Repository, Version, Versioned,
+};
 use tpt_erp_primitives::Id;
 
-use crate::catalog::{Order, OrderRow, OrderStatus, STAFF_ROLES};
+use crate::catalog::{Order, OrderRow, OrderStatus, ProductRowFilter, STAFF_ROLES};
 use crate::checkout::{OmsApp, json_error, parse_body, path_param, require_principal};
 use crate::reservation::Sku;
 use crate::returns::{ReturnError, Rma, RmaLine, RmaProcessor, RmaRow, RmaStatus};
@@ -499,9 +501,25 @@ async fn refund_return(
     advance_return(&app, principal, path, ReturnStep::Refund).await
 }
 
-/// `POST /oms/backorders/fulfill` body: the backordered lines to fulfil now that stock has come in.
+/// `POST /oms/backorders/fulfill` body: `{"lines": [{"sku", "qty"}]}`, the backordered lines to
+/// fulfil now that stock has come in. The same `{sku, qty}` pairs checkout reports as backorders.
+#[derive(Deserialize)]
+struct FulfilBody {
+    lines: Vec<FulfilLineBody>,
+}
+
+/// One backordered line to fulfil.
+#[derive(Deserialize)]
+struct FulfilLineBody {
+    sku: Id<Sku>,
+    qty: u32,
+}
+
+/// `POST /oms/backorders/fulfill`: fulfil backordered lines. Each line is priced at the product's
+/// catalog price, so the server, not the client, sets the money (spec 16.1).
 ///
-/// Errors: 401, 403; 409 when the saga cannot fulfil the lines; 422 an empty list.
+/// Errors: 401, 403; 400 a malformed body; 409 when the saga cannot fulfil the lines; 422 an empty
+/// list, a zero quantity, or a SKU that is not in the catalog.
 async fn fulfill_backorders(
     State(app): State<OmsApp>,
     principal: Option<Extension<Principal>>,
@@ -510,15 +528,53 @@ async fn fulfill_backorders(
     if let Err(refusal) = require_principal(principal, STAFF_ROLES) {
         return *refusal;
     }
-    let lines: Vec<SagaLine> = match parse_body(&body) {
-        Ok(lines) => lines,
+    let requested: Vec<FulfilLineBody> = match parse_body::<FulfilBody>(&body) {
+        Ok(request) => request.lines,
         Err(refusal) => return *refusal,
     };
-    if lines.is_empty() {
+    if requested.is_empty() {
         return json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "no backordered lines given",
         );
+    }
+    if requested.iter().any(|line| line.qty == 0) {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "each backordered line needs a quantity of at least one",
+        );
+    }
+    let mut lines: Vec<SagaLine> = Vec::with_capacity(requested.len());
+    for line in &requested {
+        let filter = ProductRowFilter {
+            sku: Some(line.sku.as_str().to_string()),
+            ..Default::default()
+        };
+        let found = match app
+            .products
+            .list(
+                Pagination {
+                    page: 1,
+                    per_page: 1,
+                },
+                filter,
+            )
+            .await
+        {
+            Ok(page) => page,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        };
+        let Some(product) = found.items.first() else {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a backordered SKU is not in the catalog",
+            );
+        };
+        lines.push(SagaLine {
+            sku: line.sku,
+            qty: line.qty,
+            unit_price: product.price,
+        });
     }
     match app.fulfill_backorders(&lines).await {
         Ok(outcome) => Json(outcome).into_response(),
@@ -802,15 +858,56 @@ mod tests {
             Some(principal(Some("someone"), &[])),
             "POST",
             "/backorders/fulfill",
-            Some(json!([])),
+            Some(json!({ "lines": [] })),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
         let staff = Some(principal(Some("ops-1"), &["staff"]));
         let (status, body) =
-            send(&app, staff, "POST", "/backorders/fulfill", Some(json!([]))).await;
+            send(&app, staff, "POST", "/backorders/fulfill", Some(json!({ "lines": [] }))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    #[tokio::test]
+    async fn backorder_lines_are_priced_from_the_catalog_and_must_be_in_it() {
+        let app = OmsApp::new(demo_tenant());
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let known = Id::<Sku>::new();
+        app.products
+            .create(crate::catalog::new_product(
+                known.as_str(),
+                "Known",
+                Money::<Usd>::from_major(7),
+                0,
+                "test",
+            ))
+            .await
+            .expect("store product");
+
+        // A SKU the catalog does not have is refused before any stock is touched.
+        let unknown = Id::<Sku>::new();
+        let (status, body) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            "/backorders/fulfill",
+            Some(json!({ "lines": [{ "sku": unknown.as_str(), "qty": 1 }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"], "a backordered SKU is not in the catalog");
+
+        // A catalogued SKU passes the check: the body carries no price, so none can be refused.
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            "/backorders/fulfill",
+            Some(json!({ "lines": [{ "sku": known.as_str(), "qty": 1 }] })),
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
 
     #[tokio::test]
