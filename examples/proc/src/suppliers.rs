@@ -27,8 +27,10 @@ pub struct SupplierRow {
     pub terms_days: i64,
     pub active: bool,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,

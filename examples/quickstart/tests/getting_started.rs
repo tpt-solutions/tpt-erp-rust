@@ -22,8 +22,10 @@ struct Invoice {
     #[validate(required, len(min = 1, max = 64))]
     number: String,
     #[audit]
+    #[serde(default)]
     created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     updated_at: DateTime<Utc>,
     #[audit]
     created_by: Option<String>,

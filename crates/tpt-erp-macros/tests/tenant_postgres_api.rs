@@ -36,8 +36,10 @@ struct Widget {
     #[validate(required, len(min = 1, max = 120))]
     name: String,
     #[audit]
+    #[serde(default)]
     created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     updated_at: DateTime<Utc>,
     #[audit]
     created_by: Option<String>,

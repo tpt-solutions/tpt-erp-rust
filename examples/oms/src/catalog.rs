@@ -94,8 +94,10 @@ pub struct ProductRow {
     pub price: Money<Usd>,
     pub stock_on_hand: i64,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -115,8 +117,10 @@ pub struct OrderRow {
     pub lines: Vec<OrderLine>,
     pub total: Money<Usd>,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,

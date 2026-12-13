@@ -27,8 +27,10 @@ struct Product {
     name: String,
     price: i64,
     #[audit]
+    #[serde(default)]
     created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     updated_at: DateTime<Utc>,
     #[audit]
     created_by: Option<String>,
@@ -765,4 +767,23 @@ async fn conditional_delete_honours_if_match() {
     // Unconditional delete of a missing row is a 404, as before.
     let gone = delete_with_if_match(&app, &uri, None).await;
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn create_without_audit_fields_is_stamped_by_the_server() {
+    // The audit fields are server-set. A create body that omits them must still be read, and the
+    // server stamps them (a client that sends them does not choose them).
+    let repo = Arc::new(InMemoryRepository::<Product>::new());
+    let app = ProductApi::router::<_, AllowAll>(repo).layer(middleware::from_fn(|req, next| {
+        inject_principal(vec![], req, next)
+    }));
+    let id = Id::<Product>::new();
+    let body = json!({ "id": id.to_string(), "name": "Bare", "price": 1 });
+
+    let r = request(&app, "POST", "/products", Some(body)).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let created: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(created["created_at"].is_string(), "created_at is stamped: {created}");
+    assert!(created["updated_at"].is_string(), "updated_at is stamped: {created}");
 }

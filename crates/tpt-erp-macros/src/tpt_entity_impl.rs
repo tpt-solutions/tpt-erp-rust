@@ -14,8 +14,10 @@
 //!     #[validate(range(min = 0, max = 120))]
 //!     age: i32,
 //!     #[audit]
+//!     #[serde(default)]
 //!     created_at: DateTime<Utc>,
 //!     #[audit]
+//!     #[serde(default)]
 //!     updated_at: DateTime<Utc>,
 //!     #[audit]
 //!     created_by: Option<String>,

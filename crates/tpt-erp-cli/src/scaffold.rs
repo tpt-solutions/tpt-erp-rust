@@ -292,8 +292,10 @@ pub struct {name} {{
     #[id]
     pub id: Id<{name}>,
 {fields}    #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,

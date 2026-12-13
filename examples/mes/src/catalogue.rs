@@ -36,8 +36,10 @@ pub struct PartRow {
     pub description: String,
     pub lead_time_days: u32,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -52,8 +54,10 @@ pub struct BomRow {
     pub part: Id<Part>,
     pub root: BomNode,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
 }
 
@@ -70,8 +74,10 @@ pub struct WorkOrderRow {
     pub quantity: u32,
     pub due: Option<NaiveDate>,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
 }
 

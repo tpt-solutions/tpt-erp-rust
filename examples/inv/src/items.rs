@@ -58,8 +58,10 @@ pub struct ItemRow {
     pub standard_cost: Money<Usd>,
     pub active: bool,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -79,8 +81,10 @@ pub struct LocationRow {
     pub name: String,
     pub kind: LocationKind,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,

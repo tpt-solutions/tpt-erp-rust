@@ -29,8 +29,10 @@ pub struct VendorRow {
     pub tax_id: Option<String>,
     pub active: bool,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,

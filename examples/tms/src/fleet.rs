@@ -67,8 +67,10 @@ pub struct VehicleRow {
     pub plate: String,
     pub capacity_kg: i64,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -87,8 +89,10 @@ pub struct DriverRow {
     #[validate(required, len(min = 1, max = 32))]
     pub licence_no: String,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -107,8 +111,10 @@ pub struct StopRow {
     pub lat: f64,
     pub lng: f64,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -128,8 +134,10 @@ pub struct TripRow {
     pub vehicle: Option<Id<FleetVehicle>>,
     pub stop_ids: Vec<Id<FleetStop>>,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
@@ -147,8 +155,10 @@ pub struct GeofenceRow {
     pub name: String,
     pub fence: Geofence,
     #[audit]
+    #[serde(default)]
     pub created_at: DateTime<Utc>,
     #[audit]
+    #[serde(default)]
     pub updated_at: DateTime<Utc>,
     #[audit]
     pub created_by: Option<String>,
