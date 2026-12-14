@@ -1,6 +1,7 @@
 # Contributing to TPT ERP RUST
 
-Thanks for your interest in contributing! This document covers the basics.
+Thanks for your interest in contributing! Contributions are accepted **through GitHub
+issues only**; pull requests are not accepted. See [Contributing via issues](#contributing-via-issues).
 
 ## Code of Conduct
 
@@ -9,12 +10,16 @@ safety- and money-sensitive domains; rigor and kindness both matter.
 
 ## Getting started
 
+To reproduce a problem or check a proposal locally, set up the workspace:
+
 1. Install the pinned toolchain: `rustup show` (reads `rust-toolchain.toml`).
 2. Build: `cargo build --workspace`.
 3. Test: `cargo test --workspace`.
 4. Lint & format: `cargo fmt --all -- --check && cargo clippy --workspace -- -D warnings`.
 
 ## Conventions
+
+These apply to any code or text suggested in an issue.
 
 - **Edition 2024** across the workspace.
 - **Dual-licensed** `MIT OR Apache-2.0`; every crate's `Cargo.toml` must carry
