@@ -471,3 +471,78 @@ async fn a_batch_is_edited_only_while_stocked_and_roles_gate_every_route() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn the_batch_series_starts_at_stocking_and_has_a_point_for_each_day_with_an_event() {
+    let app = AquaApp::new(aqua::demo_tenant());
+    let router = app.router();
+    let pond = unit(&router, "Pond 9").await;
+    let batch = stocked(&router, &pond).await;
+    let today = chrono::Utc::now().date_naive().to_string();
+
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        &format!("/batches/{batch}/feed"),
+        technician(),
+        Some(json!({ "kilograms": "500", "feed_type": "pellet 4mm", "cost": usd("300.00") })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        &format!("/batches/{batch}/mortality"),
+        technician(),
+        Some(json!({ "count": 10, "cause": "oxygen" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        &format!("/batches/{batch}/sample"),
+        technician(),
+        Some(json!({ "count": 50, "mean_weight_g": "120" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, series) = send(
+        &router,
+        Method::GET,
+        &format!("/batches/{batch}/series"),
+        viewer(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    let points = series["points"].as_array().unwrap();
+    assert_eq!(
+        points.len(),
+        2,
+        "the stocking day and today, where the events were: {series}"
+    );
+    assert_eq!(points[0]["date"], "2026-01-10");
+    assert_eq!(number(&points[0]["mean_weight_g"]), 50.0, "stocked at 50 g");
+    assert_eq!(number(&points[0]["feed_kg"]), 0.0);
+    assert_eq!(points[0]["deaths"], 0);
+    assert_eq!(points[1]["date"], today.as_str());
+    assert_eq!(
+        number(&points[1]["mean_weight_g"]),
+        120.0,
+        "the sample's mean"
+    );
+    assert_eq!(number(&points[1]["feed_kg"]), 500.0);
+    assert_eq!(points[1]["deaths"], 10);
+
+    let (status, _) = send(
+        &router,
+        Method::GET,
+        &format!("/batches/{batch}/series"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a read needs a principal");
+}

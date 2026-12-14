@@ -12,6 +12,7 @@
 //! | POST | `/batches/{id}/move` | managers; split off a count to another unit, or move the whole batch |
 //! | POST | `/batches/{id}/harvest` | managers; a sales lot, closing the batch when it is empty |
 //! | GET | `/batches/{id}/performance` | read; survival, biomass, feed conversion and specific growth |
+//! | GET | `/batches/{id}/series` | read; mean weight, feed and deaths to date, one point per day with an event |
 //! | GET, POST | `/alarms` | read; managers create rules |
 //! | GET | `/alarm-events` | read |
 //! | GET | `/lots`, GET `/lots/{id}/trace` | read; a lot traced to its batch, feed totals and samples |
@@ -60,6 +61,7 @@ pub fn routes(app: AquaApp) -> Router {
         .route("/batches/{id}/move", post(move_batch))
         .route("/batches/{id}/harvest", post(harvest_batch))
         .route("/batches/{id}/performance", get(performance))
+        .route("/batches/{id}/series", get(batch_series))
         .route("/alarms", get(list_alarms).post(create_alarm))
         .route("/alarm-events", get(list_alarm_events))
         .route("/lots", get(list_lots))
@@ -657,6 +659,7 @@ async fn record_feed(
         kilograms,
         feed_type,
         cost,
+        recorded_on: Some(today()),
     };
     store.feeds.push(row.clone());
     (StatusCode::CREATED, Json(row)).into_response()
@@ -743,6 +746,7 @@ async fn record_mortality(
         count,
         cause,
         cost,
+        recorded_on: Some(today()),
     };
     store.mortalities.push(record.clone());
     (StatusCode::CREATED, Json(record)).into_response()
@@ -1109,4 +1113,71 @@ async fn trace_lot(
         "samples": samples,
     }))
     .into_response()
+}
+
+/// `GET /aqua/batches/{id}/series`: how a batch has grown and been fed, one point per day that had a sample, feed
+/// or death. The first point is the stocking day, with the stocked mean weight. Each point gives the mean weight
+/// from the latest sample on or before that day, and the feed and deaths to date. Feed and deaths recorded before
+/// their day was kept are not in the series. Any read role, as `performance`.
+async fn batch_series(
+    State(app): State<AquaApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Batch>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock().await;
+    let Some(batch) = store.batches.iter().find(|b| b.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "batch not found");
+    };
+    let mut days = std::collections::BTreeSet::new();
+    days.insert(batch.stocked_on);
+    days.extend(
+        store
+            .samples
+            .iter()
+            .filter(|s| s.batch == id)
+            .map(|s| s.taken_on),
+    );
+    days.extend(
+        store
+            .feeds
+            .iter()
+            .filter(|f| f.batch == id)
+            .filter_map(|f| f.recorded_on),
+    );
+    days.extend(
+        store
+            .mortalities
+            .iter()
+            .filter(|m| m.batch == id)
+            .filter_map(|m| m.recorded_on),
+    );
+    let points: Vec<serde_json::Value> = days
+        .into_iter()
+        .map(|day| {
+            let weight = store
+                .samples
+                .iter()
+                .filter(|s| s.batch == id && s.taken_on <= day)
+                .max_by_key(|s| s.taken_on)
+                .map(|s| s.mean_weight_g)
+                .or_else(|| (day == batch.stocked_on).then_some(batch.initial_weight_g));
+            let feed_kg: Decimal = store
+                .feeds
+                .iter()
+                .filter(|f| f.batch == id && f.recorded_on.is_some_and(|d| d <= day))
+                .map(|f| f.kilograms)
+                .sum();
+            let deaths: u32 = store
+                .mortalities
+                .iter()
+                .filter(|m| m.batch == id && m.recorded_on.is_some_and(|d| d <= day))
+                .map(|m| m.count)
+                .sum();
+            json!({ "date": day, "mean_weight_g": weight, "feed_kg": feed_kg, "deaths": deaths })
+        })
+        .collect();
+    Json(json!({ "batch": id, "points": points })).into_response()
 }

@@ -138,6 +138,10 @@ pub struct FeedRow {
     pub kilograms: Decimal,
     pub feed_type: String,
     pub cost: Money<Usd>,
+    /// The day the feed was recorded. Rows saved before days were kept have none, and the batch series leaves
+    /// them out.
+    #[serde(default)]
+    pub recorded_on: Option<NaiveDate>,
 }
 
 /// Deaths recorded against a batch.
@@ -147,6 +151,10 @@ pub struct MortalityRow {
     pub count: u32,
     pub cause: String,
     pub cost: Money<Usd>,
+    /// The day the deaths were recorded. Rows saved before days were kept have none, and the batch series leaves
+    /// them out.
+    #[serde(default)]
+    pub recorded_on: Option<NaiveDate>,
 }
 
 /// A sample: a count weighed and its mean weight, which becomes the batch's mean.
