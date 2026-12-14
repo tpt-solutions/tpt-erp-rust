@@ -40,6 +40,7 @@ pub(crate) fn routes(app: OmsApp) -> Router {
         .route("/returns/{id}", get(get_return))
         .route("/returns/{id}/authorize", post(authorize_return))
         .route("/returns/{id}/receive", post(receive_return))
+        .route("/returns/{id}/reject", post(reject_return))
         .route("/returns/{id}/refund", post(refund_return))
         .route("/backorders/fulfill", post(fulfill_backorders))
         .with_state(app)
@@ -301,9 +302,10 @@ async fn request_return(
 }
 
 /// One step of a return. Each moves the RMA and the order together.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ReturnStep {
     Authorize,
+    Reject,
     Receive,
     Refund,
 }
@@ -313,6 +315,7 @@ impl ReturnStep {
     fn order_status(self) -> OrderStatus {
         match self {
             Self::Authorize => OrderStatus::ReturnAuthorized,
+            Self::Reject => OrderStatus::ReturnRejected,
             Self::Receive => OrderStatus::ReturnReceived,
             Self::Refund => OrderStatus::Refunded,
         }
@@ -376,6 +379,14 @@ async fn advance_return(
         Ok(found) => found,
         Err(refusal) => return refusal,
     };
+    // Only a requested return can be rejected. Once it is authorised or received, stock or a refund
+    // has a next step that a reject would have to undo; that rule is not decided yet.
+    if step == ReturnStep::Reject && rma.status != RmaStatus::Requested {
+        return json_error(
+            StatusCode::CONFLICT,
+            "only a requested return can be rejected",
+        );
+    }
     let next = match order.status.transition(step.order_status()) {
         Ok(next) => next,
         Err(_) => {
@@ -396,6 +407,7 @@ async fn advance_return(
     );
     let posted = match step {
         ReturnStep::Authorize => processor.authorize(&mut rma).map(|()| None),
+        ReturnStep::Reject => processor.reject(&mut rma).map(|()| None),
         ReturnStep::Receive => processor.receive(&mut rma).await.map(|()| None),
         ReturnStep::Refund => processor.refund(&mut rma).await.map(Some),
     };
@@ -473,6 +485,21 @@ async fn authorize_return(
     path: Result<Path<Id<Rma>>, PathRejection>,
 ) -> Response {
     advance_return(&app, principal, path, ReturnStep::Authorize).await
+}
+
+/// `POST /oms/returns/{id}/reject`: staff refuse a requested return. The order moves to
+/// `ReturnRejected`. Only a requested return can be rejected: once it is authorised or received,
+/// the reject would have to undo stock or a refund, and that is not built. No stock moves and no
+/// refund is posted.
+///
+/// Errors: 401, 403; 404 unknown return or order; 409 a step the return or order does not allow, or
+/// a return that is no longer requested.
+async fn reject_return(
+    State(app): State<OmsApp>,
+    principal: Option<Extension<Principal>>,
+    path: Result<Path<Id<Rma>>, PathRejection>,
+) -> Response {
+    advance_return(&app, principal, path, ReturnStep::Reject).await
 }
 
 /// `POST /oms/returns/{id}/receive`: staff record the returned units. Stock goes back to the
@@ -790,6 +817,90 @@ mod tests {
         // The order is now in ReturnRequested, so a second return is a rule conflict.
         let (status, body) = send(&app, staff, "POST", &uri, Some(return_lines(sku, 1))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_requested_return_can_be_rejected_once_and_only_while_requested() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let (status, created) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(sku, 1)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let rma = created["id"].as_str().expect("the return id").to_string();
+        let reject = format!("/returns/{rma}/reject");
+
+        let (status, _) = send(&app, None, "POST", &reject, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let stranger = Some(principal(Some("someone-else"), &[]));
+        let (status, _) = send(&app, stranger, "POST", &reject, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body) = send(&app, staff.clone(), "POST", &reject, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "Rejected");
+        let stored = app.orders.get(id).await.expect("read").expect("order");
+        assert_eq!(stored.status, OrderStatus::ReturnRejected);
+
+        // Rejected is final: a second reject, and a later authorise, are both refused.
+        let (status, _) = send(&app, staff.clone(), "POST", &reject, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = send(
+            &app,
+            staff,
+            "POST",
+            &format!("/returns/{rma}/authorize"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn an_authorised_return_cannot_be_rejected() {
+        let app = OmsApp::new(demo_tenant());
+        let sku: Id<Sku> = Id::new();
+        let customer: Id<Customer> = Id::new();
+        let staff = Some(principal(Some("ops-1"), &["staff"]));
+        let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
+        let (_, created) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &format!("/orders/{}/returns", id.as_str()),
+            Some(return_lines(sku, 1)),
+        )
+        .await;
+        let rma = created["id"].as_str().expect("the return id").to_string();
+        let (status, _) = send(
+            &app,
+            staff.clone(),
+            "POST",
+            &format!("/returns/{rma}/authorize"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            &format!("/returns/{rma}/reject"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let stored = app.orders.get(id).await.expect("read").expect("order");
+        assert_eq!(stored.status, OrderStatus::ReturnAuthorized);
     }
 
     #[tokio::test]

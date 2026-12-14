@@ -141,6 +141,15 @@ impl RmaProcessor {
         Ok(())
     }
 
+    /// `Requested -> Rejected`. The return is refused; no stock moves and no refund is posted. The
+    /// HTTP route allows this only from `Requested`; the machine also allows `Received -> Rejected`,
+    /// which the route does not offer.
+    pub fn reject(&self, rma: &mut RmaRow) -> Result<(), ReturnError> {
+        rma.status = rma.status.transition(RmaStatus::Rejected)?;
+        self.publish(rma, "oms.rma.rejected");
+        Ok(())
+    }
+
     /// `Authorized -> Received`. The returned units are restored to the sellable pool,
     /// reversing the committed stock allocation (event-sourced via `Return`).
     pub async fn receive(&self, rma: &mut RmaRow) -> Result<(), ReturnError> {
