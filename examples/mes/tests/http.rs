@@ -261,3 +261,31 @@ async fn mrp_refuses_zero_demand_and_unknown_plans() {
             .any(|c| c["code"] == "DIM-001")
     );
 }
+
+#[tokio::test]
+async fn the_wip_list_shows_every_unit_in_id_order_and_none_without_a_principal() {
+    let app = app();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (status, unit) = send(&app, Method::POST, "/wip", who(&["operator"]), None).await;
+        assert_eq!(status, StatusCode::CREATED, "{unit}");
+        ids.push(unit["id"].as_str().unwrap().to_string());
+    }
+    let (status, list) = send(&app, Method::GET, "/wip", who(&["operator"]), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let units = list["units"].as_array().unwrap();
+    let listed: Vec<String> = units
+        .iter()
+        .map(|u| u["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    assert_eq!(listed, ids, "every unit is listed, in id order");
+    assert!(
+        units
+            .iter()
+            .all(|u| u["state"] == "Raw" && u["terminal"] == false)
+    );
+
+    let (status, _) = send(&app, Method::GET, "/wip", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a read needs a principal");
+}

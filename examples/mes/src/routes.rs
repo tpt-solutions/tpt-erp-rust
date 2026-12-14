@@ -4,6 +4,7 @@
 //! |--------|------|-------------|
 //! | POST | `/mrp/explode` | `MrpEngine::explode` (the plan is kept for `shortages`) |
 //! | GET | `/mrp/{plan}/shortages` | `MrpEngine::shortages` |
+//! | GET | `/wip` | read: every unit, in id order (`{"units": [...]}`) |
 //! | POST | `/wip` | `WipItem::new` (state `Raw`) |
 //! | GET | `/wip/{id}` | read |
 //! | POST | `/wip/{id}/advance` | `WipItem::advance` |
@@ -44,7 +45,7 @@ pub fn routes(app: MesApp) -> Router {
     Router::new()
         .route("/mrp/explode", post(explode))
         .route("/mrp/{plan}/shortages", get(shortages))
-        .route("/wip", post(create_wip))
+        .route("/wip", get(list_wip).post(create_wip))
         .route("/wip/{id}", get(get_wip))
         .route("/wip/{id}/advance", post(advance))
         .route("/wip/{id}/defects", post(record_defect))
@@ -126,6 +127,18 @@ async fn create_wip(
     let response = wip_json(&item);
     app.store.lock().wip.insert(item.id, item);
     (StatusCode::CREATED, Json(response)).into_response()
+}
+
+/// `GET /mes/wip`: every tracked unit in id order, each as `GET /mes/wip/{id}` shows it. Any plant role.
+async fn list_wip(State(app): State<MesApp>, principal: Option<Extension<Principal>>) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    let mut units: Vec<&WipItem> = store.wip.values().collect();
+    units.sort_by_key(|item| item.id.to_string());
+    let units: Vec<Value> = units.into_iter().map(wip_json).collect();
+    Json(json!({ "units": units })).into_response()
 }
 
 /// `GET /mes/wip/{id}`: a unit, its state, rework count and defects. Any plant role.
