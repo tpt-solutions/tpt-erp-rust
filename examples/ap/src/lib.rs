@@ -22,6 +22,7 @@
 //!   needs a second person to approve it.
 
 pub mod bills;
+pub mod match_view;
 pub mod payments;
 pub mod report;
 pub mod vendors;
@@ -50,7 +51,7 @@ use gl::coa::DemoAccounts;
 use gl::journal::{JournalEngine, JournalError, JournalSnapshot};
 
 use crate::bills::BillRow;
-use crate::payments::{BankChangeRow, PaymentRecord};
+use crate::payments::{BankChangeRow, BankDecisionRow, PaymentRecord};
 use crate::vendors::{Vendor, VendorApi, VendorAuth, VendorRow};
 
 /// Build a tenant for example/demo use.
@@ -82,6 +83,9 @@ pub(crate) struct Store {
     pub(crate) bank_accounts: Vec<(Id<Vendor>, String)>,
     /// Bank-account changes waiting for a second person.
     pub(crate) pending_bank: Vec<BankChangeRow>,
+    /// Approved bank-account changes, newest last, with the last four characters only. The audit view reads it.
+    #[serde(default)]
+    pub(crate) bank_history: Vec<BankDecisionRow>,
 }
 
 /// Why an ap snapshot could not be saved or restored.
@@ -117,6 +121,13 @@ struct ApSnapshotRef<'a> {
     coa: &'a DemoAccounts<Usd>,
 }
 
+/// The purchase order lines the payables vertical matches bills against. Procurement implements it and erp-server wires it
+/// in, so this crate does not depend on procurement. `None` means no such order.
+#[async_trait::async_trait]
+pub trait PurchasingSource: Send + Sync {
+    async fn order_lines(&self, order: &str) -> Option<Vec<match_view::PoLine>>;
+}
+
 /// The payables application: vendors, bills, payments and the vertical's own ledger.
 #[derive(Clone)]
 pub struct ApApp {
@@ -126,10 +137,18 @@ pub struct ApApp {
     pub(crate) store: Arc<Mutex<Store>>,
     pub(crate) journal: Arc<JournalEngine<Usd>>,
     pub(crate) coa: DemoAccounts<Usd>,
+    /// Where purchase orders and receipts are read for the three-way match. Not saved: erp-server sets it when it starts.
+    pub(crate) purchasing: Option<Arc<dyn PurchasingSource>>,
 }
 
 impl ApApp {
     /// An empty payables book for `tenant`, with the demo chart of accounts.
+    /// Set the purchase order source the three-way match reads. Without one the match says it cannot be made.
+    pub fn with_purchasing(mut self, source: Arc<dyn PurchasingSource>) -> Self {
+        self.purchasing = Some(source);
+        self
+    }
+
     pub fn new(tenant: TenantId) -> Self {
         let (journal, coa) = gl::journal::demo(tenant);
         Self {
@@ -138,6 +157,7 @@ impl ApApp {
             store: Arc::new(Mutex::new(Store::default())),
             journal: Arc::new(journal),
             coa,
+            purchasing: None,
         }
     }
 
@@ -179,6 +199,7 @@ impl ApApp {
             store: Arc::new(Mutex::new(snapshot.store)),
             journal: Arc::new(journal),
             coa: snapshot.coa,
+            purchasing: None,
         })
     }
 

@@ -186,6 +186,34 @@ pub(crate) async fn post_to_ledger(
         })
 }
 
+/// One line of a purchase order as the payables vertical reads it for a three-way match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PurchaseLine {
+    pub line: u32,
+    pub qty: rust_decimal::Decimal,
+    pub received: rust_decimal::Decimal,
+    pub unit_cost: rust_decimal::Decimal,
+}
+
+impl ProcApp {
+    /// The lines of the purchase order with this id, or `None` when there is no such order. Read only.
+    pub async fn order_lines(&self, order: &str) -> Option<Vec<PurchaseLine>> {
+        let store = self.store.lock().await;
+        let row = store.orders.iter().find(|o| o.id.to_string() == order)?;
+        Some(
+            row.lines
+                .iter()
+                .map(|line| PurchaseLine {
+                    line: line.line,
+                    qty: line.qty,
+                    received: line.received,
+                    unit_cost: line.unit_cost.amount(),
+                })
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

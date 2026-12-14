@@ -12,6 +12,8 @@ Fleet/TMS) and the Phase 5 platform-hardening review.
 ## [Unreleased]
 
 ### Added
+- AP three-way match (`examples/ap/src/match_view.rs`): a bill line names its PO line with `po_line` (or matches the line at its position). `GET /ap/bills/{id}/match` now compares price (within 1%, a recommended value to confirm), quantity billed against ordered and against receipted, and reports each variance. Approval of a bill that names a PO is refused with 409 while it has a variance or its PO cannot be read. Purchase order lines come from procurement through `ap::PurchasingSource`, which `erp-server` wires to `proc` (`ProcApp::order_lines`).
+- `GET /ap/bank-changes` (approvers and admins): the pending bank-account changes and the approved ones, for audit. Accounts show as their last four characters only.
 - `erp-server` snapshots (framework ask A9): set `TPT_DATA_DIR` and the verticals that keep their books in files (AP, AR, aquaculture, brew, CMMS, construction, CRM, FA, FSM, inventory, MES, marina, nursery, procurement, property, PSA, QMS, rates, rentals, scrap, subscriptions and WMS) are restored from `<dir>/<tenant>/<vertical>.json` on first use and saved every `TPT_SNAPSHOT_SECS` seconds (default 60) and at shutdown. Without `TPT_DATA_DIR`, everything stays in memory, as before.
 - Per-vertical snapshot tests across the example verticals, and persistence and tenant-feed tests for `erp-server`.
 - `TPT_TMS_DISPATCH_WASM` on `erp-server`: the built TMS dispatch plugin is loaded for every tenant and checked at startup (the server refuses to start if the file is unreadable or invalid). `POST /tms/dispatch/score` answers 503 when it is unset.

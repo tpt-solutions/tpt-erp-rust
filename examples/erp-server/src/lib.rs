@@ -184,6 +184,8 @@ pub(crate) fn assemble(
         |p| proc::ProcApp::restore(tenant, p),
         || proc::ProcApp::new(tenant),
     )?;
+    // Payables matches bills against the purchase orders procurement holds (three-way match).
+    let ap = ap.with_purchasing(Arc::new(ProcPurchasing(procurement.clone())));
     let inv = restore_or_fresh(
         "inv",
         file("inv"),
@@ -620,4 +622,24 @@ pub fn app_with_routers(
         Router::new().route("/health", get(health)).merge(protected),
         tenants,
     )
+}
+
+/// Lets the payables vertical read purchase order lines from the procurement vertical for the three-way match.
+struct ProcPurchasing(proc::ProcApp);
+
+#[async_trait::async_trait]
+impl ap::PurchasingSource for ProcPurchasing {
+    async fn order_lines(&self, order: &str) -> Option<Vec<ap::match_view::PoLine>> {
+        self.0.order_lines(order).await.map(|lines| {
+            lines
+                .into_iter()
+                .map(|line| ap::match_view::PoLine {
+                    line: line.line,
+                    qty: line.qty,
+                    received: line.received,
+                    unit_cost: line.unit_cost,
+                })
+                .collect()
+        })
+    }
 }

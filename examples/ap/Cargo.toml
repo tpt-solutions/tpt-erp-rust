@@ -12,6 +12,7 @@ keywords = ["erp", "payables", "accounts-payable", "approval"]
 categories = ["data-structures", "rust-patterns"]
 
 [dependencies]
+async-trait = { workspace = true }
 tpt-erp-entity = { workspace = true }
 tpt-erp-primitives = { workspace = true }
 tpt-erp-ledger = { workspace = true }

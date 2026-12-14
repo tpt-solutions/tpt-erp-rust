@@ -65,6 +65,18 @@ pub struct BankChangeRow {
     pub requested_at: DateTime<Utc>,
 }
 
+/// An approved bank-account change, kept for the audit view. Only the last four characters of the account are kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankDecisionRow {
+    pub id: Id<BankChange>,
+    pub vendor: Id<Vendor>,
+    pub bank_last4: String,
+    pub requested_by: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub approved_by: Option<String>,
+    pub approved_at: DateTime<Utc>,
+}
+
 /// JSON body for `POST /ap/payments`.
 #[derive(Debug, Deserialize)]
 pub struct PaymentBody {
@@ -83,6 +95,7 @@ pub struct BankChangeBody {
 pub fn routes(app: ApApp) -> Router {
     Router::new()
         .route("/payments", post(record_payment))
+        .route("/bank-changes", get(list_bank_changes))
         .route("/vendors/{id}/bank", get(get_bank))
         .route("/vendors/{id}/bank-change", post(request_bank_change))
         .route(
@@ -323,6 +336,15 @@ async fn approve_bank_change(
         );
     }
     let change = store.pending_bank.remove(position);
+    store.bank_history.push(BankDecisionRow {
+        id: change.id,
+        vendor: change.vendor,
+        bank_last4: last_four(&change.account),
+        requested_by: change.requested_by.clone(),
+        requested_at: change.requested_at,
+        approved_by: approver.subject.clone(),
+        approved_at: Utc::now(),
+    });
     match store
         .bank_accounts
         .iter_mut()
@@ -337,4 +359,30 @@ async fn approve_bank_change(
         "approved_by": approver.subject,
     }))
     .into_response()
+}
+
+/// `GET /ap/bank-changes`: the bank-account changes waiting for a second person, and the approved ones, for audit.
+/// Approvers and admins only. Accounts are shown as their last four characters.
+async fn list_bank_changes(
+    State(app): State<ApApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, APPROVER_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock().await;
+    let pending: Vec<serde_json::Value> = store
+        .pending_bank
+        .iter()
+        .map(|change| {
+            json!({
+                "id": change.id,
+                "vendor": change.vendor,
+                "bank_last4": last_four(&change.account),
+                "requested_by": change.requested_by,
+                "requested_at": change.requested_at,
+            })
+        })
+        .collect();
+    Json(json!({ "pending": pending, "history": store.bank_history })).into_response()
 }

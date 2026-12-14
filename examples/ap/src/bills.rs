@@ -24,6 +24,7 @@ use tpt_erp_entity::{Principal, Repository};
 use tpt_erp_ledger::{EntrySide, LedgerEntry};
 use tpt_erp_primitives::{Entity, Id, Money, StateMachine, Usd};
 
+use crate::match_view::{self, Variance};
 use crate::vendors::{Vendor, VendorRow};
 use crate::{
     APPROVER_ROLES, ApApp, CLERK_ROLES, READ_ROLES, json_error, leg, parse_body, period_of,
@@ -78,6 +79,10 @@ pub struct BillLine {
     pub qty: Decimal,
     pub unit_cost: Money<Usd>,
     pub tax_code: String,
+    /// The purchase order line this bill line bills, when it has one. Without it the bill line is matched to the order line at
+    /// its own position.
+    #[serde(default)]
+    pub po_line: Option<u32>,
 }
 
 /// A bill, with its totals and what has been paid against it.
@@ -467,6 +472,14 @@ async fn approve_bill(
             "the person who submitted a bill cannot approve it",
         );
     }
+    let answer = three_way_for(&app, id, current.po.as_deref(), &current.lines).await;
+    if answer.po.is_some() && !answer.matched {
+        let reason = answer.reason.unwrap_or_default();
+        return json_error(
+            StatusCode::CONFLICT,
+            format!("the bill does not match its purchase order: {reason}"),
+        );
+    }
     let entries = approval_entries(&app.coa, current);
     let period = period_of(current.date);
     if let Err(refusal) = post_to_ledger(&app, &period, "ap bill", entries).await {
@@ -528,11 +541,64 @@ async fn cancel_bill(
     Json(bill.clone()).into_response()
 }
 
-/// `GET /ap/bills/{id}/match`: the three-way match for a bill. Anyone in the payables roles.
-///
-/// The purchase order and receipt sides do not exist yet (proc, A14, and receipts from inv), so
-/// this reports the bill's recorded PO reference and says that no match was made. It never reports
-/// a clean match it did not check.
+/// What the three-way match found for one bill. `matched` is true only when the match was made and found no variance.
+#[derive(Debug, Serialize)]
+pub(crate) struct MatchAnswer {
+    pub bill: Id<Bill>,
+    pub po: Option<String>,
+    pub variances: Vec<Variance>,
+    pub matched: bool,
+    pub reason: Option<String>,
+}
+
+/// Match a bill's lines against its purchase order, as procurement reports it. Never reports a match it did not make:
+/// with no purchase order, no purchase order source, or no such order, the answer says so and is not matched.
+pub(crate) async fn three_way_for(
+    app: &ApApp,
+    bill: Id<Bill>,
+    po: Option<&str>,
+    lines: &[BillLine],
+) -> MatchAnswer {
+    let unmatched = |po: Option<String>, reason: String| MatchAnswer {
+        bill,
+        po,
+        variances: Vec::new(),
+        matched: false,
+        reason: Some(reason),
+    };
+    let Some(po) = po else {
+        return unmatched(
+            None,
+            "this bill names no purchase order to match against".into(),
+        );
+    };
+    let Some(source) = app.purchasing.as_ref() else {
+        return unmatched(
+            Some(po.to_string()),
+            "the purchase order side is not connected, so no match was made".into(),
+        );
+    };
+    let Some(order) = source.order_lines(po).await else {
+        return unmatched(
+            Some(po.to_string()),
+            format!("purchase order {po} was not found"),
+        );
+    };
+    let variances = match_view::three_way(lines, &order);
+    let matched = variances.is_empty();
+    MatchAnswer {
+        bill,
+        po: Some(po.to_string()),
+        reason: (!matched)
+            .then(|| format!("{} variance(s) against the purchase order", variances.len())),
+        matched,
+        variances,
+    }
+}
+
+/// `GET /ap/bills/{id}/match`: the three-way match for a bill against its purchase order and the goods receipted on it.
+/// Anyone in the payables roles. A bill with no purchase order, or whose order cannot be read, is reported as not
+/// matched, with the reason.
 ///
 /// Errors: 401; 403; 404.
 async fn match_bill(
@@ -543,19 +609,14 @@ async fn match_bill(
     if let Err(refusal) = require(principal, READ_ROLES) {
         return *refusal;
     }
-    let store = app.store.lock().await;
-    let Some(bill) = store.bills.iter().find(|bill| bill.id == id) else {
-        return json_error(StatusCode::NOT_FOUND, "bill not found");
+    let (po, lines) = {
+        let store = app.store.lock().await;
+        let Some(bill) = store.bills.iter().find(|bill| bill.id == id) else {
+            return json_error(StatusCode::NOT_FOUND, "bill not found");
+        };
+        (bill.po.clone(), bill.lines.clone())
     };
-    Json(json!({
-        "bill": bill.id,
-        "po": bill.po,
-        "receipt": null,
-        "variances": [],
-        "matched": false,
-        "reason": "no purchase order or receipt is available to match against yet",
-    }))
-    .into_response()
+    Json(three_way_for(&app, id, po.as_deref(), &lines).await).into_response()
 }
 
 /// Whether an amount is larger than what a bill still owes.
@@ -573,6 +634,7 @@ mod price_tests {
             qty,
             unit_cost: Money::new(unit_cost),
             tax_code: "S".to_string(),
+            po_line: None,
         }
     }
 
