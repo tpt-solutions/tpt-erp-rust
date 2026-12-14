@@ -784,6 +784,12 @@ async fn create_without_audit_fields_is_stamped_by_the_server() {
     assert_eq!(r.status(), StatusCode::CREATED);
     let created: Value =
         serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert!(created["created_at"].is_string(), "created_at is stamped: {created}");
-    assert!(created["updated_at"].is_string(), "updated_at is stamped: {created}");
+    assert!(
+        created["created_at"].is_string(),
+        "created_at is stamped: {created}"
+    );
+    assert!(
+        created["updated_at"].is_string(),
+        "updated_at is stamped: {created}"
+    );
 }

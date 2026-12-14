@@ -19,9 +19,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use tpt_erp_entity::{
-    Pagination, Principal, ReplaceOutcome, Repository, Version, Versioned,
-};
+use tpt_erp_entity::{Pagination, Principal, ReplaceOutcome, Repository, Version, Versioned};
 use tpt_erp_primitives::Id;
 
 use crate::catalog::{Order, OrderRow, OrderStatus, ProductRowFilter, STAFF_ROLES};
@@ -890,14 +888,8 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
 
-        let (status, body) = send(
-            &app,
-            staff,
-            "POST",
-            &format!("/returns/{rma}/reject"),
-            None,
-        )
-        .await;
+        let (status, body) =
+            send(&app, staff, "POST", &format!("/returns/{rma}/reject"), None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         let stored = app.orders.get(id).await.expect("read").expect("order");
         assert_eq!(stored.status, OrderStatus::ReturnAuthorized);
@@ -975,8 +967,14 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
 
         let staff = Some(principal(Some("ops-1"), &["staff"]));
-        let (status, body) =
-            send(&app, staff, "POST", "/backorders/fulfill", Some(json!({ "lines": [] }))).await;
+        let (status, body) = send(
+            &app,
+            staff,
+            "POST",
+            "/backorders/fulfill",
+            Some(json!({ "lines": [] })),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
 
@@ -1163,14 +1161,7 @@ mod tests {
         assert_eq!(body["total"], 0);
 
         let unknown = Id::<Rma>::new().as_str().to_string();
-        let (status, body) = send(
-            &app,
-            staff,
-            "GET",
-            &format!("/returns/{unknown}"),
-            None,
-        )
-        .await;
+        let (status, body) = send(&app, staff, "GET", &format!("/returns/{unknown}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
         let customer = Some(principal(Some("someone"), &[]));
