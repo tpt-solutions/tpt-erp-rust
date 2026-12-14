@@ -514,3 +514,105 @@ async fn a_rejected_week_is_reopened_by_its_consultant() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["hours"], "4");
 }
+
+#[tokio::test]
+async fn the_budget_series_is_cumulative_by_day_and_the_ready_list_is_what_the_bill_takes() {
+    let app = app();
+    let (project, task) = project_with_task(&app, "time_and_materials", "1000.00").await;
+    approved_time(&app, &task, 4.0).await; // 2027-03-02: 4 hours at 100.
+    let (status, expense) = send(
+        &app,
+        Method::POST,
+        "/expenses",
+        who("ann", &["consultant"]),
+        Some(json!({ "project": project, "date": "2027-03-05", "amount": usd("50.00"), "description": "train" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{expense}");
+
+    let (status, series) = send(
+        &app,
+        Method::GET,
+        &format!("/projects/{project}/budget/series"),
+        who("vee", &["viewer"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    assert_eq!(amount_of(&series["budget"]), 1000.0);
+    let points = series["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2, "one point per day that had cost: {series}");
+    assert_eq!(points[0]["date"], "2027-03-02");
+    assert_eq!(amount_of(&points[0]["actual"]), 400.0);
+    assert_eq!(points[1]["date"], "2027-03-05");
+    assert_eq!(
+        amount_of(&points[1]["actual"]),
+        450.0,
+        "the running total, not the day's cost"
+    );
+
+    let (status, ready) = send(
+        &app,
+        Method::GET,
+        "/billing/ready",
+        who("fin", &["finance"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+    let row = ready["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["project"] == project)
+        .expect("the project is ready to bill");
+    assert_eq!(amount_of(&row["amount"]), 450.0);
+    assert_eq!(row["entries"], 1);
+    assert_eq!(row["expenses"], 1);
+
+    let (status, bill) = send(
+        &app,
+        Method::POST,
+        &format!("/projects/{project}/bill"),
+        who("fin", &["finance"]),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    assert_eq!(
+        amount_of(&bill["amount"]),
+        amount_of(&row["amount"]),
+        "the bill takes what the list showed"
+    );
+
+    let (_, ready) = send(
+        &app,
+        Method::GET,
+        "/billing/ready",
+        who("fin", &["finance"]),
+        None,
+    )
+    .await;
+    assert!(
+        ready["ready"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["project"] != project),
+        "billed work is no longer listed: {ready}"
+    );
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/billing/ready",
+        who("ann", &["consultant"]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "only finance sees what is ready to bill"
+    );
+}

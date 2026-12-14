@@ -5,6 +5,7 @@
 //! | GET, POST | `/projects` | see the projects you are on; project managers create |
 //! | GET, PUT | `/projects/{id}` | owner or admin edits; billing type locks once billed |
 //! | GET | `/projects/{id}/budget` | budget, actual cost and remaining, as money |
+//! | GET | `/projects/{id}/budget/series` | the budget and the cumulative cost on each day that had cost |
 //! | POST | `/projects/{id}/bill` | finance; time and materials, fixed, or a milestone amount |
 //! | GET, POST | `/tasks` | owner or admin creates; delete refused while time is logged |
 //! | GET, PUT, DELETE | `/tasks/{id}` | owner or admin |
@@ -17,6 +18,7 @@
 //! | GET, POST | `/expenses` | consultants; billable expenses bill at cost |
 //! | GET, PUT, DELETE | `/expenses/{id}` | the consultant, until billed |
 //! | GET | `/bills` | finance |
+//! | GET | `/billing/ready` | finance; what each project could bill now, and the projects a missing rate blocks |
 //!
 //! Errors are `{"error": "..."}`: 401 with no principal, 403 for a wrong role or a self-approval, 404
 //! for an unknown or hidden record, 409 for an illegal move or an over-budget milestone, 412 for an
@@ -60,7 +62,9 @@ pub fn routes(app: PsaApp) -> Router {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(update_project))
         .route("/projects/{id}/budget", get(budget))
+        .route("/projects/{id}/budget/series", get(budget_series))
         .route("/projects/{id}/bill", post(bill_project))
+        .route("/billing/ready", get(billing_ready))
         .route("/tasks", get(list_tasks).post(create_task))
         .route(
             "/tasks/{id}",
@@ -263,28 +267,126 @@ async fn budget(
     else {
         return json_error(StatusCode::NOT_FOUND, "project not found");
     };
-    let statuses = timesheet_statuses(&store);
-    let mut actual = Money::<Usd>::zero();
-    for entry in store.entries.iter().filter(|e| {
-        task_project(&store, e.task) == Some(id)
-            && matches!(
-                statuses.get(&e.timesheet),
-                Some(TimesheetStatus::Approved | TimesheetStatus::Billed)
-            )
-    }) {
-        if let Some(rate) = rate_for(project, &entry.consultant) {
-            actual += rate * entry.hours;
-        }
-    }
-    for expense in store.expenses.iter().filter(|e| e.project == id) {
-        actual += expense.amount;
-    }
+    let actual = daily_costs(&store, project)
+        .values()
+        .fold(Money::<Usd>::zero(), |sum, cost| sum + *cost);
     Json(json!({
         "budget": project.budget,
         "actual": actual,
         "remaining": project.budget - actual,
     }))
     .into_response()
+}
+
+/// `GET /psa/projects/{id}/budget/series`: the budget and the cumulative cost on each day that had cost, so a
+/// burn chart can be drawn from it. The last point's `actual` is the budget's `actual`. Viewers as for the budget.
+async fn budget_series(
+    State(app): State<PsaApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Project>>,
+) -> Response {
+    let principal = match require(principal, VIEW_ROLES) {
+        Ok(principal) => principal,
+        Err(refusal) => return *refusal,
+    };
+    let store = app.store.lock();
+    let Some(project) = store
+        .projects
+        .iter()
+        .find(|p| p.id == id && sees_project(&principal, p))
+    else {
+        return json_error(StatusCode::NOT_FOUND, "project not found");
+    };
+    let mut running = Money::<Usd>::zero();
+    let points: Vec<_> = daily_costs(&store, project)
+        .into_iter()
+        .map(|(day, cost)| {
+            running += cost;
+            json!({ "date": day, "actual": running })
+        })
+        .collect();
+    Json(json!({ "budget": project.budget, "points": points })).into_response()
+}
+
+/// The cost of a project's time and expenses, by the day each was for. Time counts when its timesheet is approved
+/// or billed and its consultant has a rate on the project. An expense counts whatever its state.
+fn daily_costs(
+    store: &Store,
+    project: &ProjectRow,
+) -> std::collections::BTreeMap<NaiveDate, Money<Usd>> {
+    let statuses = timesheet_statuses(store);
+    let mut days: std::collections::BTreeMap<NaiveDate, Money<Usd>> =
+        std::collections::BTreeMap::new();
+    for entry in store.entries.iter().filter(|e| {
+        task_project(store, e.task) == Some(project.id)
+            && matches!(
+                statuses.get(&e.timesheet),
+                Some(TimesheetStatus::Approved | TimesheetStatus::Billed)
+            )
+    }) {
+        if let Some(rate) = rate_for(project, &entry.consultant) {
+            *days.entry(entry.date).or_insert_with(Money::<Usd>::zero) += rate * entry.hours;
+        }
+    }
+    for expense in store.expenses.iter().filter(|e| e.project == project.id) {
+        *days.entry(expense.date).or_insert_with(Money::<Usd>::zero) += expense.amount;
+    }
+    days
+}
+
+/// `GET /psa/billing/ready`: what each project could bill now, before anything is billed. Finance and admins.
+///
+/// A time-and-materials project lists the approved, billable, unbilled hours and expenses its bill would take. A
+/// fixed project that has not billed yet lists its budget. A milestone is not listed, since its amount is chosen
+/// when it is billed. A project whose member has no rate is listed under `blocked` with the reason.
+async fn billing_ready(
+    State(app): State<PsaApp>,
+    principal: Option<Extension<Principal>>,
+) -> Response {
+    if let Err(refusal) = require(principal, FINANCE_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    let mut ready = Vec::new();
+    let mut blocked = Vec::new();
+    for project in &store.projects {
+        match project.billing {
+            BillingType::TimeAndMaterials => match plan_time_and_materials(&store, project) {
+                Ok(plan) => ready.push(json!({
+                    "project": project.id,
+                    "name": project.name,
+                    "billing": project.billing,
+                    "amount": plan.bill.amount,
+                    "entries": plan.entries.len(),
+                    "expenses": plan.expenses.len(),
+                })),
+                Err(PlanError::NothingWaiting) => {}
+                Err(error) => blocked.push(json!({
+                    "project": project.id,
+                    "name": project.name,
+                    "reason": error.message(),
+                })),
+            },
+            BillingType::Fixed => {
+                let billed = store
+                    .bills
+                    .iter()
+                    .any(|b| b.project == project.id && b.billing == BillingType::Fixed);
+                if !billed && project.budget.amount() > Decimal::ZERO {
+                    ready.push(json!({
+                        "project": project.id,
+                        "name": project.name,
+                        "billing": project.billing,
+                        "amount": project.budget,
+                        "entries": 0,
+                        "expenses": 0,
+                    }));
+                }
+            }
+            BillingType::Milestone => {}
+        }
+    }
+    Json(json!({ "ready": ready, "blocked": blocked })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -321,7 +423,7 @@ async fn bill_project(
     let row = match project.billing {
         BillingType::TimeAndMaterials => match plan_time_and_materials(&store, &project) {
             Ok(plan) => plan,
-            Err(refusal) => return *refusal,
+            Err(error) => return json_error(StatusCode::UNPROCESSABLE_ENTITY, error.message()),
         },
         BillingType::Fixed => {
             if store
@@ -428,9 +530,26 @@ struct BillPlan {
     expenses: Vec<Id<Expense>>,
 }
 
+/// Why a time-and-materials bill cannot be planned.
+enum PlanError {
+    /// A member whose approved time is waiting has no rate for their role on the project.
+    NoRate(String),
+    /// Nothing approved or billable is waiting to be billed.
+    NothingWaiting,
+}
+
+impl PlanError {
+    fn message(&self) -> String {
+        match self {
+            Self::NoRate(consultant) => format!("{consultant} has no rate on this project"),
+            Self::NothingWaiting => "nothing approved is waiting to be billed".to_string(),
+        }
+    }
+}
+
 /// Work out a time-and-materials bill. A member without a rate for their role refuses the bill, and
 /// nothing is marked. An empty bill is refused too.
-fn plan_time_and_materials(store: &Store, project: &ProjectRow) -> Result<BillPlan, Box<Response>> {
+fn plan_time_and_materials(store: &Store, project: &ProjectRow) -> Result<BillPlan, PlanError> {
     let statuses = timesheet_statuses(store);
     let mut amount = Money::<Usd>::zero();
     let mut entries = Vec::new();
@@ -441,10 +560,7 @@ fn plan_time_and_materials(store: &Store, project: &ProjectRow) -> Result<BillPl
             && statuses.get(&e.timesheet) == Some(&TimesheetStatus::Approved)
     }) {
         let Some(rate) = rate_for(project, &entry.consultant) else {
-            return Err(Box::new(json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("{} has no rate on this project", entry.consultant),
-            )));
+            return Err(PlanError::NoRate(entry.consultant.clone()));
         };
         amount += rate * entry.hours;
         entries.push(entry.id);
@@ -459,10 +575,7 @@ fn plan_time_and_materials(store: &Store, project: &ProjectRow) -> Result<BillPl
         expenses.push(expense.id);
     }
     if entries.is_empty() && expenses.is_empty() {
-        return Err(Box::new(json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "nothing approved is waiting to be billed",
-        )));
+        return Err(PlanError::NothingWaiting);
     }
     Ok(BillPlan {
         bill: BillRow {
