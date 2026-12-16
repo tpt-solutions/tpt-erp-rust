@@ -155,6 +155,7 @@ pub fn compute_refund(
         .map(|(t, a)| Tender {
             kind: t.kind,
             amount: *a,
+            card: None,
         })
         .collect();
 
@@ -198,10 +199,12 @@ mod tests {
                 Tender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(10),
+                    card: None,
                 },
                 Tender {
                     kind: TenderKind::Card,
                     amount: Money::<Usd>::from_major(9),
+                    card: None,
                 },
             ],
             lines: vec![line(a, 2, 9, 1), line(b, 1, 5, 0)],

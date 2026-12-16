@@ -118,6 +118,7 @@ use gl::http::GlApp;
 use oms::catalog::new_product;
 use oms::checkout::OmsApp;
 use pos::PosApp;
+use pos::ledger::{LedgerAccounts, PostingLine, SalePosting, Side};
 use rust_decimal::Decimal;
 use tms::TmsApp;
 use tokio::sync::Mutex;
@@ -125,6 +126,7 @@ use tower::ServiceExt;
 use tpt_erp_bus::EventBus;
 use tpt_erp_bus::memory::InMemoryBus;
 use tpt_erp_entity::Principal;
+use tpt_erp_ledger::{EntrySide, LedgerEntry};
 use tpt_erp_primitives::{Money, Usd};
 use tpt_erp_tenant::TenantId;
 use tpt_erp_tenant::auth::{JwtConfig, auth_middleware};
@@ -139,6 +141,48 @@ pub const SEED_PRODUCTS: &[(&str, &str, i64, i64)] = &[
     ("SKU-200", "Ceramic mug", 900, 120),
     ("SKU-300", "Gift card", 5000, 1000),
 ];
+
+/// Posts a POS sale's lines to the tenant's journal. Each account code is resolved against the chart;
+/// a code the chart does not have refuses the sale, with the code named. The period is the current
+/// month, `YYYY-MM`. A closed period refuses the sale too.
+struct GlSalePoster {
+    journal: Arc<gl::journal::JournalEngine<Usd>>,
+}
+
+impl SalePosting for GlSalePoster {
+    fn post_sale(&self, lines: &[PostingLine], memo: &str) -> Result<(), String> {
+        let chart = self.journal.chart_of_accounts();
+        let entries = lines
+            .iter()
+            .map(|line| {
+                let account = chart
+                    .iter()
+                    .find(|a| a.code == line.account)
+                    .ok_or_else(|| format!("the ledger has no account {}", line.account))?;
+                let side = match line.side {
+                    Side::Debit => EntrySide::Debit,
+                    Side::Credit => EntrySide::Credit,
+                };
+                Ok(LedgerEntry {
+                    account: account.id,
+                    side,
+                    amount: line.amount,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let period = chrono::Utc::now().format("%Y-%m").to_string();
+        self.journal
+            .post_transaction_sync(entries, &period, memo)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Read a tenant's `pos-ledger.json`: the account codes its sales post to.
+fn read_pos_ledger(path: &Path) -> Result<LedgerAccounts, PersistenceError> {
+    let text = std::fs::read_to_string(path).map_err(|e| PersistenceError::new("pos-ledger", e))?;
+    serde_json::from_str(&text).map_err(|e| PersistenceError::new("pos-ledger", e))
+}
 
 /// Build the vertical routers for one tenant, mounted under `/oms`, `/pos`, `/tms` and `/gl`. The
 /// TMS app is passed in, so the caller can start its position feed on the store this router serves.
@@ -314,6 +358,19 @@ pub(crate) fn assemble(
         || PosApp::new(tenant),
     )?
     .with_rates(rates.clone());
+    // A tenant posts its sales to the ledger when its `pos-ledger.json` is present (decided 2026-12-16,
+    // `docs/domains/pos.md` 7). Without the file no sale is posted, and that is the whole behaviour.
+    let pos = match file("pos-ledger") {
+        Some(path) if path.exists() => {
+            let accounts = read_pos_ledger(&path)?;
+            let poster = GlSalePoster {
+                journal: gl.journal(),
+            };
+            pos.with_sale_posting(accounts, Arc::new(poster))
+                .map_err(|error| PersistenceError::new("pos-ledger", error))?
+        }
+        _ => pos,
+    };
     let tms = match file("tms") {
         Some(path) => tms
             .restore(&path)

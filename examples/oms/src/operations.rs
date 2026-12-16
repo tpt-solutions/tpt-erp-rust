@@ -4,8 +4,9 @@
 //! Roles (`docs/domains/oms.md` section 2): staff move orders and fulfil backorders. A return may
 //! be requested by the customer who placed the order, or by staff.
 //!
-//! The customer is matched by the token's `subject`, which must be the order's customer id. Until
-//! the identity provider issues that id, only staff can request a return.
+//! The customer is matched by the token's `customer` claim, which must be the order's customer id
+//! (decided 2026-12-16, `docs/domains/oms.md` section 11). The `subject` is not used for this: a
+//! token whose subject happens to equal the customer id, with no claim, is not that customer.
 
 use std::collections::HashMap;
 
@@ -19,7 +20,9 @@ use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
-use tpt_erp_entity::{Pagination, Principal, ReplaceOutcome, Repository, Version, Versioned};
+use tpt_erp_entity::{
+    CustomerClaim, Pagination, Principal, ReplaceOutcome, Repository, Version, Versioned,
+};
 use tpt_erp_primitives::Id;
 
 use crate::catalog::{Order, OrderRow, OrderStatus, ProductRowFilter, STAFF_ROLES};
@@ -184,6 +187,7 @@ struct ReturnLineBody {
 async fn request_return(
     State(app): State<OmsApp>,
     principal: Option<Extension<Principal>>,
+    customer_claim: Option<Extension<CustomerClaim>>,
     path: Result<Path<Id<Order>>, PathRejection>,
     body: Bytes,
 ) -> Response {
@@ -212,7 +216,7 @@ async fn request_return(
         Err(refusal) => return refusal,
     };
     let customer = order.customer.as_str().to_string();
-    let is_customer = principal.subject.as_deref() == Some(customer.as_str());
+    let is_customer = customer_claim.is_some_and(|Extension(claim)| claim.0 == customer);
     if !is_customer && !is_staff(&principal) {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -657,9 +661,44 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        send_with_claim(app, principal, None, method, uri, body).await
+    }
+
+    /// Send as the customer `customer`: a signed-in principal with the `customer` claim the identity
+    /// provider puts on the token. The subject is not the customer id; the claim is what counts.
+    async fn send_customer(
+        app: &OmsApp,
+        customer: &Id<Customer>,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let claim = CustomerClaim(customer.as_str().to_string());
+        send_with_claim(
+            app,
+            Some(principal(Some("customer"), &[])),
+            Some(claim),
+            method,
+            uri,
+            body,
+        )
+        .await
+    }
+
+    async fn send_with_claim(
+        app: &OmsApp,
+        principal: Option<Principal>,
+        claim: Option<CustomerClaim>,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut router = app.router();
         if let Some(principal) = principal {
             router = router.layer(Extension(principal));
+        }
+        if let Some(claim) = claim {
+            router = router.layer(Extension(claim));
         }
         let request = Request::builder()
             .method(method)
@@ -754,9 +793,15 @@ mod tests {
         let (status, body) = send(&app, stranger, "POST", &uri, Some(return_lines(sku, 1))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
+        // The subject alone is not the customer: a token that says so with no claim is refused.
         let subject = customer.as_str();
-        let owner = Some(principal(Some(&subject), &[]));
-        let (status, body) = send(&app, owner, "POST", &uri, Some(return_lines(sku, 1))).await;
+        let subject_only = Some(principal(Some(&subject), &[]));
+        let (status, body) =
+            send(&app, subject_only, "POST", &uri, Some(return_lines(sku, 1))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let (status, body) =
+            send_customer(&app, &customer, "POST", &uri, Some(return_lines(sku, 1))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["status"], "Requested");
     }
@@ -1075,11 +1120,9 @@ mod tests {
         let sku: Id<Sku> = Id::new();
         let customer: Id<Customer> = Id::new();
         let id = stored_order(&app, customer, OrderStatus::Shipped, sku).await;
-        let subject = customer.as_str();
-        let owner = Some(principal(Some(&subject), &[]));
-        let (status, body) = send(
+        let (status, body) = send_customer(
             &app,
-            owner,
+            &customer,
             "POST",
             &format!("/orders/{}/returns", id.as_str()),
             Some(return_lines(sku, 1)),

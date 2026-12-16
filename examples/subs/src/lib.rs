@@ -187,6 +187,18 @@ pub struct InvoiceRequestRow {
     pub period_end: NaiveDate,
 }
 
+/// A subscription's payment method, as the server holds it: the gateway's name and the gateway's token
+/// for the customer's card (decided 2026-12-16, `subs.md` 11). The gateway holds the card; the server
+/// never sees a card number or security code. The token is kept apart from [`SubRow`], and no route
+/// returns it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PaymentMethodRow {
+    pub(crate) subscription: Id<Subscription>,
+    pub(crate) gateway: String,
+    pub(crate) token: String,
+    pub(crate) set_by: String,
+}
+
 /// Every subscription record, behind one lock so that a billing run sees a consistent set.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
@@ -195,6 +207,9 @@ pub(crate) struct Store {
     pub(crate) usage: Vec<UsageRow>,
     pub(crate) runs: Vec<RunRow>,
     pub(crate) invoices: Vec<InvoiceRequestRow>,
+    /// One payment method per subscription. Absent in snapshots written before this existed.
+    #[serde(default)]
+    pub(crate) payment_methods: Vec<PaymentMethodRow>,
 }
 
 /// The subscriptions application.

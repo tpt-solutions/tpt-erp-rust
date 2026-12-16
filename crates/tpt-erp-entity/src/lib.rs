@@ -33,7 +33,7 @@ pub mod validation;
 pub mod postgres_repo;
 
 pub use audit::{AuditFields, Auditable};
-pub use auth::{AllowAll, AuthError, AuthPolicy, Operation, Principal};
+pub use auth::{AllowAll, AuthError, AuthPolicy, CustomerClaim, DriverClaim, Operation, Principal};
 pub use entity::{ApplyFilter, EntityTable, Filter, SqlCondition};
 pub use repository::{
     DeleteOutcome, InMemoryRepository, InvalidIfMatch, Page, Pagination, ReplaceOutcome,

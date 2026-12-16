@@ -9,8 +9,8 @@
 //!
 //! **Amounts.** Prices, tax, tenders and drawer counts are exact `Money` on the wire:
 //! `{"amount": "4.99", "currency": "USD"}`. A currency other than `USD`, or more than two decimal
-//! places, is a JSON 422. For one release a bare whole number is still read as major units, and
-//! the reply carries `Deprecation: true`. Remove the fallback in the next minor version.
+//! places, is a JSON 422. A bare whole number is also a JSON 422: the one-release fallback that
+//! read it as major units is removed.
 //!
 //! **Idempotency.** `POST /sale`, `/returns` and `/exchanges` accept an `Idempotency-Key` header.
 //! A repeat with the same key and body gets the first successful reply again. The same key with a
@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -68,23 +68,23 @@ pub(crate) fn routes(app: PosApp) -> Router {
 
 const AMOUNT_SHAPE: &str = "an amount is a whole number of major units or {\"amount\": \"<decimal>\", \"currency\": \"USD\"}";
 
-/// Rewrite every amount in a register body to a `Money` object and check it. A bare whole number
-/// is read as major units and sets `deprecated`. Fields that are not amounts are left alone.
-fn normalise_amounts(body: &mut Value, deprecated: &mut bool) -> Result<(), String> {
+/// Check every amount in a register body is a `Money` object. Fields that are not amounts are left
+/// alone. A bare number is refused: amounts are never read as major units.
+fn normalise_amounts(body: &Value) -> Result<(), String> {
     for key in ["expected_cash", "counted_cash"] {
-        if let Some(slot) = body.get_mut(key) {
-            normalise_amount(slot, deprecated)?;
+        if let Some(slot) = body.get(key) {
+            check_amount(slot)?;
         }
     }
     for (list, fields) in [
         ("lines", &["unit_price", "tax"][..]),
         ("tenders", &["amount"][..]),
     ] {
-        if let Some(items) = body.get_mut(list).and_then(Value::as_array_mut) {
+        if let Some(items) = body.get(list).and_then(Value::as_array) {
             for item in items {
                 for field in fields {
-                    if let Some(slot) = item.get_mut(*field) {
-                        normalise_amount(slot, deprecated)?;
+                    if let Some(slot) = item.get(*field) {
+                        check_amount(slot)?;
                     }
                 }
             }
@@ -93,14 +93,8 @@ fn normalise_amounts(body: &mut Value, deprecated: &mut bool) -> Result<(), Stri
     Ok(())
 }
 
-fn normalise_amount(slot: &mut Value, deprecated: &mut bool) -> Result<(), String> {
+fn check_amount(slot: &Value) -> Result<(), String> {
     match slot {
-        Value::Number(number) => {
-            let major = number.as_i64().ok_or_else(|| AMOUNT_SHAPE.to_string())?;
-            *deprecated = true;
-            *slot = json!({ "amount": major.to_string(), "currency": "USD" });
-            Ok(())
-        }
         Value::Object(object) => {
             let currency = object
                 .get("currency")
@@ -124,26 +118,17 @@ fn normalise_amount(slot: &mut Value, deprecated: &mut bool) -> Result<(), Strin
 }
 
 /// Parse a register body, normalising its amounts first. The error is the reply to send back.
-fn typed_body<T: DeserializeOwned>(body: &[u8], deprecated: &mut bool) -> Result<T, Box<Response>> {
+fn typed_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Box<Response>> {
     let malformed = |e: serde_json::Error| {
         Box::new(json_error(
             StatusCode::BAD_REQUEST,
             format!("malformed body: {e}"),
         ))
     };
-    let mut value: Value = serde_json::from_slice(body).map_err(malformed)?;
-    normalise_amounts(&mut value, deprecated)
+    let value: Value = serde_json::from_slice(body).map_err(malformed)?;
+    normalise_amounts(&value)
         .map_err(|message| Box::new(json_error(StatusCode::UNPROCESSABLE_ENTITY, message)))?;
     serde_json::from_value(value).map_err(malformed)
-}
-
-fn mark_deprecated(mut response: Response, deprecated: bool) -> Response {
-    if deprecated {
-        response
-            .headers_mut()
-            .insert("deprecation", HeaderValue::from_static("true"));
-    }
-    response
 }
 
 // --- idempotency -----------------------------------------------------------
@@ -312,6 +297,19 @@ fn engine_error(error: PosError) -> (StatusCode, Value) {
             "not enough loyalty points for this redemption",
         ),
         PosError::Txn(_) => (StatusCode::UNPROCESSABLE_ENTITY, "a line is invalid"),
+        PosError::InvalidTender(detail) => {
+            return (StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": detail }));
+        }
+        PosError::Ledger(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the sale does not balance, so it cannot be posted",
+        ),
+        PosError::Posting(detail) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": format!("ledger refused the sale: {detail}") }),
+            );
+        }
         // The detail is a rule's own text from the rate service (no server internals), so it is shown.
         PosError::Promotion(detail) => {
             return (
@@ -404,8 +402,7 @@ async fn sale(
     if let Err(refusal) = require_principal(principal, REGISTER) {
         return *refusal;
     }
-    let mut deprecated = false;
-    let req: PosSaleRequest = match typed_body(&body, &mut deprecated) {
+    let req: PosSaleRequest = match typed_body(&body) {
         Ok(req) => req,
         Err(refusal) => return *refusal,
     };
@@ -421,7 +418,7 @@ async fn sale(
         }
     })
     .await;
-    mark_deprecated(response, deprecated)
+    response
 }
 
 /// JSON body for `POST /returns`.
@@ -486,8 +483,7 @@ async fn exchange(
     if let Err(refusal) = require_principal(principal, SUPERVISOR) {
         return *refusal;
     }
-    let mut deprecated = false;
-    let req: ExchangeBody = match typed_body(&body, &mut deprecated) {
+    let req: ExchangeBody = match typed_body(&body) {
         Ok(req) => req,
         Err(refusal) => return *refusal,
     };
@@ -515,7 +511,7 @@ async fn exchange(
         }
     })
     .await;
-    mark_deprecated(response, deprecated)
+    response
 }
 
 /// Query for `GET /pos/sales`. The limit is text so that a bad value is a JSON 422.
@@ -626,22 +622,18 @@ async fn reconcile_drawer(principal: Option<Extension<Principal>>, body: Bytes) 
     if let Err(refusal) = require_principal(principal, SUPERVISOR) {
         return *refusal;
     }
-    let mut deprecated = false;
-    let req: DrawerBody = match typed_body(&body, &mut deprecated) {
+    let req: DrawerBody = match typed_body(&body) {
         Ok(req) => req,
         Err(refusal) => return *refusal,
     };
     let drawer = Drawer::new(req.expected_cash, req.counted_cash);
-    mark_deprecated(
-        Json(json!({
-            "expected_cash": req.expected_cash,
-            "counted_cash": req.counted_cash,
-            "variance": drawer.variance(),
-            "balanced": drawer.is_balanced(),
-        }))
-        .into_response(),
-        deprecated,
-    )
+    Json(json!({
+        "expected_cash": req.expected_cash,
+        "counted_cash": req.counted_cash,
+        "variance": drawer.variance(),
+        "balanced": drawer.is_balanced(),
+    }))
+    .into_response()
 }
 
 /// `GET /pos/loyalty/{customer}`: points and store credit. A customer with no activity has none.
@@ -697,7 +689,7 @@ mod tests {
                 "unit_price": usd("4.99"),
                 "tax": usd("0.80"),
             }],
-            "tenders": [{ "kind": "Card", "amount": tender }],
+            "tenders": [{ "kind": "Card", "amount": tender, "card": {"approval_code": "A12345", "last_four": "4242", "gateway_reference": "ch_123"} }],
         })
     }
 
@@ -760,7 +752,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bare_integers_still_work_for_one_release_with_a_deprecation_header() {
+    async fn a_bare_number_is_refused_not_read_as_major_units() {
+        // The one-release fallback is gone: a bare whole number is a 422, never a sale of that many
+        // major units and never a `Deprecation` header.
         let app = PosApp::new(demo_tenant());
         let cashier = principal("cashier-1", &["cashier"]);
         let body = json!({
@@ -769,12 +763,40 @@ mod tests {
         });
         let (status, headers, out) =
             send(&app, Some(cashier), "POST", "/sale", &[], Some(body)).await;
-        assert_eq!(status, StatusCode::OK, "{out}");
-        assert_eq!(out["total"]["amount"], "5", "{out}");
-        assert_eq!(
-            headers.get("deprecation").map(|v| v.to_str().unwrap()),
-            Some("true")
-        );
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+        assert!(headers.get("deprecation").is_none(), "{out}");
+    }
+
+    #[tokio::test]
+    async fn a_card_tender_needs_its_terminal_record_and_never_a_card_number() {
+        let app = PosApp::new(demo_tenant());
+        let cashier = || Some(principal("cashier-1", &["cashier"]));
+        let record = json!({
+            "approval_code": "A12345",
+            "last_four": "4242",
+            "gateway_reference": "ch_123",
+        });
+
+        // No record on a card tender: refused.
+        let mut bare = mugs(usd("10.78"));
+        bare["tenders"][0].as_object_mut().unwrap().remove("card");
+        let (status, _, body) = send(&app, cashier(), "POST", "/sale", &[], Some(bare)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+        // A card number in the record is refused, not dropped.
+        let mut with_number = mugs(usd("10.78"));
+        with_number["tenders"][0]["card"] = json!({ "card_number": "4242424242424242", "approval_code": "A12345",
+                    "last_four": "4242", "gateway_reference": "ch_123" });
+        let (status, _, body) =
+            send(&app, cashier(), "POST", "/sale", &[], Some(with_number)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.to_string().contains("card_number"), "{body}");
+
+        // A complete record: the sale is taken.
+        let mut complete = mugs(usd("10.78"));
+        complete["tenders"][0]["card"] = record;
+        let (status, _, body) = send(&app, cashier(), "POST", "/sale", &[], Some(complete)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     #[tokio::test]

@@ -108,7 +108,9 @@ pub struct StopRow {
     pub id: Id<FleetStop>,
     #[validate(required, len(min = 1, max = 64))]
     pub code: String,
+    #[serde(with = "crate::geo::latitude")]
     pub lat: f64,
+    #[serde(with = "crate::geo::longitude")]
     pub lng: f64,
     #[audit]
     #[serde(default)]

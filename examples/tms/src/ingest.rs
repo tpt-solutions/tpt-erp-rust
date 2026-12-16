@@ -35,7 +35,16 @@ pub struct GpsEvent {
 #[derive(Debug, Deserialize)]
 struct WireGps {
     vehicle: Option<String>,
+    // A device may send a decimal string or a number; both are read, and checked against the axis range.
+    #[serde(
+        default,
+        deserialize_with = "crate::geo::latitude::optional::deserialize"
+    )]
     lat: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::geo::longitude::optional::deserialize"
+    )]
     lng: Option<f64>,
     speed: Option<f64>,
     ts: Option<i64>,

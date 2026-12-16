@@ -7,6 +7,7 @@
 //! | GET, POST | `/subscriptions` | view; support creates |
 //! | GET, PUT | `/subscriptions/{id}` | view; support edits the customer |
 //! | POST | `/subscriptions/{id}/pause`, `/resume`, `/cancel` | support |
+//! | GET, PUT | `/subscriptions/{id}/payment-method` | view sees the gateway's name only; support sets the gateway token |
 //! | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
 //! | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
 //! | GET, POST | `/usage` | view; support, billing and the metering system record |
@@ -55,6 +56,10 @@ pub fn routes(app: SubsApp) -> Router {
             get(get_subscription)
                 .put(update_subscription)
                 .delete(refuse_delete),
+        )
+        .route(
+            "/subscriptions/{id}/payment-method",
+            get(get_payment_method).put(set_payment_method),
         )
         .route("/subscriptions/{id}/pause", post(pause))
         .route("/subscriptions/{id}/resume", post(resume))
@@ -247,6 +252,11 @@ async fn create_subscription(
 ) -> Response {
     if let Err(refusal) = require(principal, SUPPORT_ROLES) {
         return *refusal;
+    }
+    if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&body)
+        && carries_card_data(&raw)
+    {
+        return card_data_refused();
     }
     let req: SubscriptionBody = match parse_body(&body) {
         Ok(req) => req,
@@ -786,6 +796,140 @@ fn check_money(price: Money<Usd>, usage: Option<Money<Usd>>) -> Result<(), Box<R
         )));
     }
     Ok(())
+}
+
+/// Keys that would carry card details. The gateway holds the card, so a body with any of these is
+/// refused, whatever else it says (decided 2026-12-16, `subs.md` 11).
+const CARD_KEYS: &[&str] = &[
+    "card",
+    "card_number",
+    "cardnumber",
+    "pan",
+    "cvv",
+    "cvc",
+    "cvv2",
+    "security_code",
+    "expiry",
+    "expiry_month",
+    "expiry_year",
+];
+
+/// Whether a body carries card details anywhere in it.
+fn carries_card_data(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().any(|(key, inner)| {
+            CARD_KEYS.contains(&key.to_ascii_lowercase().as_str()) || carries_card_data(inner)
+        }),
+        serde_json::Value::Array(items) => items.iter().any(carries_card_data),
+        _ => false,
+    }
+}
+
+fn card_data_refused() -> Response {
+    json_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "card details are never stored here: the gateway holds the card; send its token",
+    )
+}
+
+/// `GET /subs/subscriptions/{id}/payment-method`: which gateway holds the card, and whether a token is
+/// set. The token itself is never returned.
+async fn get_payment_method(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+) -> Response {
+    if let Err(refusal) = require(principal, VIEW_ROLES) {
+        return *refusal;
+    }
+    let store = app.store.lock();
+    if !store.subscriptions.iter().any(|s| s.id == id) {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    }
+    match store.payment_methods.iter().find(|m| m.subscription == id) {
+        Some(method) => {
+            Json(json!({ "subscription": id, "gateway": method.gateway, "token_set": true }))
+                .into_response()
+        }
+        None => {
+            Json(json!({ "subscription": id, "gateway": null, "token_set": false })).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PaymentMethodBody {
+    gateway: Option<String>,
+    token: Option<String>,
+}
+
+/// `PUT /subs/subscriptions/{id}/payment-method`: set the gateway and its token for the customer's card,
+/// replacing any token already set. The body is `{"gateway": "...", "token": "..."}`.
+///
+/// Errors: 401; 403; 404 unknown subscription; 412 a cancelled subscription; 422 a missing field, a
+/// token that looks like a card number, or any card detail in the body.
+async fn set_payment_method(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    body: Bytes,
+) -> Response {
+    let principal = match require(principal, SUPPORT_ROLES) {
+        Ok(principal) => principal,
+        Err(refusal) => return *refusal,
+    };
+    let raw: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(raw) => raw,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, format!("malformed body: {e}")),
+    };
+    if carries_card_data(&raw) {
+        return card_data_refused();
+    }
+    let req: PaymentMethodBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let (Some(gateway), Some(token)) = (non_empty(req.gateway), non_empty(req.token)) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a payment method needs a gateway and its token",
+        );
+    };
+    if gateway.len() > 32 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the gateway name is at most 32 characters",
+        );
+    }
+    if token.len() > 128 || !token.chars().all(|c| c.is_ascii_graphic()) {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a gateway token is 1 to 128 printable characters",
+        );
+    }
+    // A run of 13 to 19 digits is the shape of a card number, whatever the field is called.
+    if (13..=19).contains(&token.len()) && token.chars().all(|c| c.is_ascii_digit()) {
+        return card_data_refused();
+    }
+
+    let mut store = app.store.lock();
+    let Some(subscription) = store.subscriptions.iter().find(|s| s.id == id) else {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    };
+    if subscription.status == SubStatus::Cancelled {
+        return json_error(
+            StatusCode::PRECONDITION_FAILED,
+            "a cancelled subscription cannot change its payment method",
+        );
+    }
+    store.payment_methods.retain(|m| m.subscription != id);
+    store.payment_methods.push(crate::PaymentMethodRow {
+        subscription: id,
+        gateway: gateway.clone(),
+        token,
+        set_by: principal.subject.unwrap_or_default(),
+    });
+    Json(json!({ "subscription": id, "gateway": gateway, "token_set": true })).into_response()
 }
 
 /// The trimmed text, or nothing when it is blank.

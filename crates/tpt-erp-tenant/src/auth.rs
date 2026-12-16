@@ -151,6 +151,18 @@ impl JwtConfig {
         if let Some(aud) = &claims.aud {
             payload.insert("aud".into(), serde_json::Value::String(aud.clone()));
         }
+        if let Some(customer) = &claims.customer {
+            payload.insert(
+                "customer".into(),
+                serde_json::Value::String(customer.clone()),
+            );
+        }
+        if let Some(driver_id) = &claims.driver_id {
+            payload.insert(
+                "driver_id".into(),
+                serde_json::Value::String(driver_id.clone()),
+            );
+        }
         let payload_b64 = b64url_encode(
             &serde_json::to_vec(&serde_json::Value::Object(payload))
                 .map_err(|e| JwtAuthError::Malformed(e.to_string()))?,
@@ -262,10 +274,26 @@ impl JwtConfig {
             Some(_) => return Err(JwtAuthError::Malformed("roles must be an array".into())),
         };
 
+        // An id claim, when present, must be a non-empty string: a malformed one is refused, never
+        // dropped, so a token cannot quietly lose the customer or driver it was issued for.
+        let optional_id = |name: &str| -> Result<Option<String>, JwtAuthError> {
+            match payload.get(name) {
+                None => Ok(None),
+                Some(serde_json::Value::String(id)) if !id.is_empty() => Ok(Some(id.clone())),
+                Some(_) => Err(JwtAuthError::Malformed(format!(
+                    "{name} must be a non-empty string"
+                ))),
+            }
+        };
+        let customer = optional_id("customer")?;
+        let driver_id = optional_id("driver_id")?;
+
         Ok(VerifiedClaims {
             subject,
             tenant: slug,
             roles,
+            customer,
+            driver_id,
         })
     }
 }
@@ -285,6 +313,10 @@ pub struct Claims {
     pub iss: Option<String>,
     /// Optional audience; validated against [`JwtConfig::audience`] on verify.
     pub aud: Option<String>,
+    /// Optional customer id (`customer` claim), for order policies.
+    pub customer: Option<String>,
+    /// Optional driver id (`driver_id` claim), for a driver's own hours.
+    pub driver_id: Option<String>,
 }
 
 impl Claims {
@@ -297,6 +329,8 @@ impl Claims {
             exp: None,
             iss: None,
             aud: None,
+            customer: None,
+            driver_id: None,
         }
     }
 
@@ -313,6 +347,10 @@ pub struct VerifiedClaims {
     pub subject: String,
     pub tenant: TenantSlug,
     pub roles: Vec<String>,
+    /// The `customer` claim, when the token carries one.
+    pub customer: Option<String>,
+    /// The `driver_id` claim, when the token carries one.
+    pub driver_id: Option<String>,
 }
 
 impl VerifiedClaims {
@@ -434,6 +472,14 @@ pub(crate) mod middleware {
                 .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
             req.extensions_mut().insert(claims.to_principal());
             req.extensions_mut().insert(claims.to_tenant_context());
+            if let Some(customer) = &claims.customer {
+                req.extensions_mut()
+                    .insert(tpt_erp_entity::CustomerClaim(customer.clone()));
+            }
+            if let Some(driver_id) = &claims.driver_id {
+                req.extensions_mut()
+                    .insert(tpt_erp_entity::DriverClaim(driver_id.clone()));
+            }
             Ok::<(), (StatusCode, String)>(())
         })();
 

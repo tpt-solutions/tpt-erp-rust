@@ -167,6 +167,11 @@ impl JournalIdempotency {
 }
 
 impl GlApp {
+    /// The tenant's journal engine, for another vertical that posts to it (the POS posts each sale).
+    pub fn journal(&self) -> Arc<JournalEngine<Usd>> {
+        self.engine.clone()
+    }
+
     /// A fresh journal for `tenant`, with the demo chart of accounts.
     pub fn new(tenant: TenantId) -> Self {
         Self::with_engine(Arc::new(crate::journal::demo(tenant).0))

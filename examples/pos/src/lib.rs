@@ -17,6 +17,7 @@
 //!   at runtime.
 
 pub mod http;
+pub mod ledger;
 pub mod loyalty;
 pub mod pricing;
 pub mod returns;
@@ -66,11 +67,15 @@ pub struct SaleLine {
     pub tax: Money<Usd>,
 }
 
-/// A tender in a sale request (exact `Money` on the wire).
+/// A tender in a sale request (exact `Money` on the wire). A card tender carries its
+/// [`tender::CardRecord`]; any other field, such as a card number, is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaleTender {
     pub kind: TenderKind,
     pub amount: Money<Usd>,
+    #[serde(default)]
+    pub card: Option<tender::CardRecord>,
 }
 
 /// The result of ringing a sale at the register.
@@ -147,6 +152,39 @@ pub enum PosError {
     /// The sale's quantities and prices add up to more than a money amount can hold.
     #[error("amount too large: {0}")]
     Overflow(#[from] MoneyError),
+    /// A tender's shape is wrong: a card tender without its record, a bad record, or a record on
+    /// a tender that is not a card.
+    #[error("invalid tender: {0}")]
+    InvalidTender(String),
+    /// The sale's lines do not balance, so they cannot be posted.
+    #[error("ledger: {0}")]
+    Ledger(#[from] ledger::LedgerError),
+    /// The ledger refused the sale's posting. The sale is not kept.
+    #[error("ledger refused the sale: {0}")]
+    Posting(String),
+}
+
+/// Check every tender's shape before the sale is priced: a card tender must carry a valid card
+/// record, and no other tender may carry one.
+fn check_tender_shapes(tenders: &[SaleTender]) -> Result<(), PosError> {
+    for tender in tenders {
+        match (tender.kind, &tender.card) {
+            (TenderKind::Card, Some(card)) => card.validate().map_err(PosError::InvalidTender)?,
+            (TenderKind::Card, None) => {
+                return Err(PosError::InvalidTender(
+                    "a card tender needs its card record: approval code, last four digits and gateway reference"
+                        .into(),
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(PosError::InvalidTender(
+                    "only a card tender carries a card record".into(),
+                ));
+            }
+            (_, None) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Credits applied to one sale as `StoreCredit`, never diluted by a cash tender.
@@ -182,6 +220,8 @@ pub struct PosApp {
     pub idempotency: Arc<http::IdempotencyStore>,
     /// The tenant's rate cards, for promotions named on a sale (ask A34, slice 3b).
     pub rates: Option<RatesApp>,
+    /// Where each sale is posted to the ledger. `None` keeps sales without posting them.
+    pub posting: Option<ledger::PostingConfig>,
 }
 
 impl PosApp {
@@ -200,7 +240,20 @@ impl PosApp {
             loyalty: Arc::new(LoyaltyEngine::new()),
             idempotency: Arc::new(http::IdempotencyStore::default()),
             rates: None,
+            posting: None,
         }
+    }
+
+    /// Post every sale to the ledger with `accounts`, through `poster`. A sale whose posting fails is
+    /// refused, and the sale is not kept. The accounts are checked for blanks here.
+    pub fn with_sale_posting(
+        mut self,
+        accounts: ledger::LedgerAccounts,
+        poster: Arc<dyn ledger::SalePosting>,
+    ) -> Result<Self, ledger::LedgerError> {
+        accounts.validate()?;
+        self.posting = Some(ledger::PostingConfig { accounts, poster });
+        Ok(self)
     }
 
     /// Price promotions through this tenant's rate cards. Without it, a sale that names a
@@ -357,6 +410,7 @@ impl PosApp {
         cashier: Option<String>,
         promotion: Option<Id<CardEntity>>,
     ) -> Result<RingOutcome, PosError> {
+        check_tender_shapes(&tenders)?;
         let Credits {
             loyalty_redeem,
             exchange_credit,
@@ -450,6 +504,7 @@ impl PosApp {
             .map(|t| Tender {
                 kind: t.kind,
                 amount: t.amount,
+                card: t.card.clone(),
             })
             .collect();
         let applied_remaining = if remaining > Money::zero() {
@@ -472,6 +527,7 @@ impl PosApp {
             applied_tenders.push(Tender {
                 kind: TenderKind::StoreCredit,
                 amount: applied_credit,
+                card: None,
             });
         }
         applied_tenders.extend(
@@ -481,8 +537,22 @@ impl PosApp {
                 .map(|(t, a)| Tender {
                     kind: t.kind,
                     amount: *a,
+                    card: t.card.clone(),
                 }),
         );
+
+        // Post the sale to the ledger before anything is kept. A sale the ledger refuses leaves no
+        // trace: no sale record, no loyalty change, no offline event.
+        if let Some(posting) = &self.posting {
+            let lines =
+                ledger::sale_postings(&posting.accounts, subtotal, discount, tax, &applied_tenders)
+                    .map_err(PosError::Ledger)?;
+            let memo = format!("POS sale {}", txn.id.as_str());
+            posting
+                .poster
+                .post_sale(&lines, &memo)
+                .map_err(PosError::Posting)?;
+        }
 
         // Advance the sale lifecycle to a captured (settled) state.
         txn.advance(TxnStatus::Tendering)?;
@@ -746,6 +816,15 @@ mod tests {
     use super::*;
     use crate::txn::PosItem;
 
+    /// A valid card record, for the card tenders in these tests.
+    fn card_record() -> tender::CardRecord {
+        tender::CardRecord {
+            approval_code: "A12345".into(),
+            last_four: "4242".into(),
+            gateway_reference: "ch_123".into(),
+        }
+    }
+
     fn line(item: Id<PosItem>, qty: u32, price: i64, tax: i64) -> SaleLine {
         SaleLine {
             item,
@@ -766,6 +845,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(20),
+                    card: None,
                 }],
             )
             .await
@@ -797,6 +877,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(1),
+                    card: None,
                 }],
             )
             .await;
@@ -813,6 +894,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(10),
+                    card: None,
                 }],
             )
             .await;
@@ -832,10 +914,12 @@ mod tests {
                     SaleTender {
                         kind: TenderKind::Cash,
                         amount: Money::<Usd>::from_major(10),
+                        card: None,
                     },
                     SaleTender {
                         kind: TenderKind::Card,
                         amount: Money::<Usd>::from_major(9),
+                        card: Some(card_record()),
                     },
                 ],
             )
@@ -879,10 +963,12 @@ mod tests {
                     SaleTender {
                         kind: TenderKind::Cash,
                         amount: Money::<Usd>::from_major(10),
+                        card: None,
                     },
                     SaleTender {
                         kind: TenderKind::Card,
                         amount: Money::<Usd>::from_major(10),
+                        card: Some(card_record()),
                     },
                 ],
             )
@@ -929,10 +1015,12 @@ mod tests {
                     SaleTender {
                         kind: TenderKind::Cash,
                         amount: Money::<Usd>::from_major(10),
+                        card: None,
                     },
                     SaleTender {
                         kind: TenderKind::Card,
                         amount: Money::<Usd>::from_major(9),
+                        card: Some(card_record()),
                     },
                 ],
             )
@@ -949,6 +1037,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(11),
+                    card: None,
                 }],
                 None,
             )
@@ -1002,6 +1091,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(20),
+                    card: None,
                 }],
             )
             .await
@@ -1019,6 +1109,7 @@ mod tests {
                 vec![SaleTender {
                     kind: TenderKind::Cash,
                     amount: Money::<Usd>::from_major(20),
+                    card: None,
                 }],
             )
             .await

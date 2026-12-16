@@ -8,16 +8,119 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A geographic coordinate (decimal degrees).
+/// A geographic coordinate (decimal degrees). On the wire each axis is a decimal string with six
+/// places (see [`latitude`] and [`longitude`]).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LatLng {
+    #[serde(with = "latitude")]
     pub lat: f64,
+    #[serde(with = "longitude")]
     pub lng: f64,
 }
 
 impl LatLng {
     pub fn new(lat: f64, lng: f64) -> Self {
         Self { lat, lng }
+    }
+}
+
+/// Coordinates as decimal strings with six places (decided 2026-12-16, `docs/domains/tms.md`). A string
+/// is exact on the wire, where a binary float is not. The server writes six places. It reads a string
+/// or a number, and refuses a value that is not finite or is outside the axis's range.
+pub mod latitude {
+    use super::degree_serde;
+    pub fn serialize<S: serde::Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
+        degree_serde::write(*value, s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        degree_serde::read(d, 90.0)
+    }
+    /// The same, for an optional field: absent or `null` is `None`.
+    pub mod optional {
+        use super::super::degree_serde;
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<f64>, D::Error> {
+            degree_serde::read_optional(d, 90.0)
+        }
+    }
+}
+
+/// The longitude counterpart of [`latitude`]: range -180 to 180.
+pub mod longitude {
+    use super::degree_serde;
+    pub fn serialize<S: serde::Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
+        degree_serde::write(*value, s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        degree_serde::read(d, 180.0)
+    }
+    /// The same, for an optional field: absent or `null` is `None`.
+    pub mod optional {
+        use super::super::degree_serde;
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<f64>, D::Error> {
+            degree_serde::read_optional(d, 180.0)
+        }
+    }
+}
+
+mod degree_serde {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn write<S: Serializer>(value: f64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("{value:.6}"))
+    }
+
+    pub(super) fn read<'de, D: Deserializer<'de>>(d: D, limit: f64) -> Result<f64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Number(f64),
+        }
+        let value = match Raw::deserialize(d)? {
+            Raw::Text(text) => text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| D::Error::custom("a coordinate must be a decimal number"))?,
+            Raw::Number(number) => number,
+        };
+        if !value.is_finite() || value.abs() > limit {
+            return Err(D::Error::custom(format!(
+                "a coordinate must be a finite number between -{limit} and {limit}"
+            )));
+        }
+        Ok(value)
+    }
+
+    pub(super) fn read_optional<'de, D: Deserializer<'de>>(
+        d: D,
+        limit: f64,
+    ) -> Result<Option<f64>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Number(f64),
+        }
+        let raw = Option::<Raw>::deserialize(d)?;
+        let Some(raw) = raw else { return Ok(None) };
+        let value = match raw {
+            Raw::Text(text) => text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| D::Error::custom("a coordinate must be a decimal number"))?,
+            Raw::Number(number) => number,
+        };
+        if !value.is_finite() || value.abs() > limit {
+            return Err(D::Error::custom(format!(
+                "a coordinate must be a finite number between -{limit} and {limit}"
+            )));
+        }
+        Ok(Some(value))
     }
 }
 
@@ -110,6 +213,39 @@ fn point_in_polygon(p: LatLng, poly: &[LatLng]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinates_travel_as_six_place_strings_and_are_range_checked() {
+        let json = serde_json::to_value(LatLng::new(40.7, -74.0)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "lat": "40.700000", "lng": "-74.000000" })
+        );
+        let back: LatLng = serde_json::from_value(json).unwrap();
+        assert_eq!(back, LatLng::new(40.7, -74.0));
+
+        // A number is still read, for a device that sends one.
+        let number: LatLng =
+            serde_json::from_value(serde_json::json!({ "lat": 40.7, "lng": -74 })).unwrap();
+        assert_eq!(number.lng, -74.0);
+
+        assert!(
+            serde_json::from_value::<LatLng>(serde_json::json!({ "lat": "91", "lng": "0" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<LatLng>(serde_json::json!({ "lat": "0", "lng": "181" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<LatLng>(serde_json::json!({ "lat": "abc", "lng": "0" }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<LatLng>(serde_json::json!({ "lat": "NaN", "lng": "0" }))
+                .is_err()
+        );
+    }
 
     #[test]
     fn haversine_known_distance() {

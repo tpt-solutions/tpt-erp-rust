@@ -107,6 +107,7 @@ fn cash(amount: i64) -> Vec<SaleTender> {
     vec![SaleTender {
         kind: pos::tender::TenderKind::Cash,
         amount: Money::<Usd>::from_major(amount),
+        card: None,
     }]
 }
 

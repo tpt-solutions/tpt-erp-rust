@@ -112,6 +112,7 @@ impl PosApp {
             loyalty: Arc::new(loyalty),
             idempotency: Arc::new(idempotency),
             rates: None,
+            posting: None,
         })
     }
 }

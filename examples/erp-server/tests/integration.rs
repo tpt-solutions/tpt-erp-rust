@@ -192,10 +192,10 @@ async fn unified_server_end_to_end() {
             "item": Id::<pos::txn::PosItem>::new(),
             "name": "Latte",
             "qty": 1,
-            "unit_price": 5,
-            "tax": 0
+            "unit_price": { "amount": "5.00", "currency": "USD" },
+            "tax": { "amount": "0.00", "currency": "USD" }
         }],
-        "tenders": [{ "kind": "Cash", "amount": 5 }]
+        "tenders": [{ "kind": "Cash", "amount": { "amount": "5.00", "currency": "USD" } }]
     });
     let (status, body) = send(&server, Method::POST, "/pos/sale", Some(&staff), Some(sale)).await;
     assert_eq!(status, StatusCode::OK, "POS sale failed: {body}");

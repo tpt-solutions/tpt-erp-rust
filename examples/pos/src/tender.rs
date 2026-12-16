@@ -31,11 +31,59 @@ impl TenderKind {
     }
 }
 
-/// A single applied tender: an instrument kind and the amount tendered.
+/// The record of a card payment taken on an external terminal (decided 2026-12-16, `pos.md` 11).
+///
+/// The server keeps the terminal's approval code, the last four digits of the card, the gateway's
+/// reference and (on the tender) the amount. It never sees or stores the card number or the security
+/// code: PCI scope stays with the terminal and the gateway. `deny_unknown_fields` makes a body that
+/// carries a card number or security code a refused request, not a silently dropped field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardRecord {
+    /// The terminal's approval code: 1 to 12 letters or digits.
+    pub approval_code: String,
+    /// The last four digits of the card: exactly four digits.
+    pub last_four: String,
+    /// The gateway's reference for the charge: 1 to 64 printable characters.
+    pub gateway_reference: String,
+}
+
+impl CardRecord {
+    /// Check the record's shape. The error is the message to send back.
+    pub fn validate(&self) -> Result<(), String> {
+        let approval = &self.approval_code;
+        if approval.is_empty()
+            || approval.len() > 12
+            || !approval.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err("a card tender needs an approval code of 1 to 12 letters or digits".into());
+        }
+        if self.last_four.len() != 4 || !self.last_four.chars().all(|c| c.is_ascii_digit()) {
+            return Err(
+                "a card tender needs the last four digits of the card, and only those".into(),
+            );
+        }
+        let reference = &self.gateway_reference;
+        if reference.is_empty()
+            || reference.chars().count() > 64
+            || !reference.chars().all(|c| c.is_ascii_graphic())
+        {
+            return Err(
+                "a card tender needs a gateway reference of 1 to 64 printable characters".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A single applied tender: an instrument kind and the amount tendered. A card tender also carries
+/// its [`CardRecord`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tender {
     pub kind: TenderKind,
     pub amount: Money<Usd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardRecord>,
 }
 
 /// Errors raised by split-tender math.
@@ -140,12 +188,48 @@ pub(crate) fn weight(m: Money<Usd>) -> Result<u64, TenderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_record_checks_its_shape_and_takes_no_card_number() {
+        let good = CardRecord {
+            approval_code: "A12345".into(),
+            last_four: "4242".into(),
+            gateway_reference: "ch_123".into(),
+        };
+        assert!(good.validate().is_ok());
+
+        let mut bad_digits = good.clone();
+        bad_digits.last_four = "42424".into();
+        assert!(
+            bad_digits.validate().is_err(),
+            "five digits is not last four"
+        );
+
+        let mut letters = good.clone();
+        letters.last_four = "42a2".into();
+        assert!(letters.validate().is_err(), "last four must be digits");
+
+        let mut no_approval = good.clone();
+        no_approval.approval_code = String::new();
+        assert!(
+            no_approval.validate().is_err(),
+            "an approval code is required"
+        );
+
+        let mut long_reference = good;
+        long_reference.gateway_reference = "x".repeat(65);
+        assert!(
+            long_reference.validate().is_err(),
+            "the reference is at most 64 characters"
+        );
+    }
     use rust_decimal::Decimal;
 
     fn tender(kind: TenderKind, major: i64) -> Tender {
         Tender {
             kind,
             amount: Money::<Usd>::from_major(major),
+            card: None,
         }
     }
 
@@ -226,14 +310,17 @@ mod tests {
             Tender {
                 kind: TenderKind::Cash,
                 amount: big,
+                card: None,
             },
             Tender {
                 kind: TenderKind::Cash,
                 amount: big,
+                card: None,
             },
             Tender {
                 kind: TenderKind::Cash,
                 amount: big,
+                card: None,
             },
         ];
         let result = split_total(Money::from_major(1), &tenders);

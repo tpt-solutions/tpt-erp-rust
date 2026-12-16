@@ -37,6 +37,19 @@ pub struct Principal {
     pub roles: Vec<String>,
 }
 
+/// The customer id the identity provider put on the token (its `customer` claim). Order policies
+/// check it against an order's customer. A token without the claim is not a customer (decided
+/// 2026-12-16, `oms.md` section 11). The middleware adds it to the request as its own extension, so
+/// [`Principal`] is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomerClaim(pub String);
+
+/// The driver id on a driver's token (its `driver_id` claim, with the `driver` role). The hours screen
+/// shows only this driver's hours (decided 2026-12-16, `tms.md`). Added to the request as its own
+/// extension, like [`CustomerClaim`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverClaim(pub String);
+
 /// Error returned when an [`AuthPolicy`] denies an operation.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("not authorized to {0:?}")]

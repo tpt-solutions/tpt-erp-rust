@@ -7,8 +7,8 @@
 //!
 //! Roles (`docs/domains/tms.md` section 2): the driver may record their own duty and read their
 //! own hours; `admin` may record any duty; `dispatcher` and `admin` may read any driver's hours.
-//! Drivers sign in through the subject, which must be the driver's fleet id. Until the identity
-//! provider issues that id, only `admin` can record duty.
+//! A driver is the caller who has the `driver` role and a `driver_id` claim equal to the driver's
+//! fleet id (decided 2026-12-16, `docs/domains/tms.md`). The subject alone does not make a driver.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::json;
-use tpt_erp_entity::{Principal, Repository};
+use tpt_erp_entity::{DriverClaim, Principal, Repository};
 use tpt_erp_primitives::Id;
 
 use crate::fleet::FleetDriver;
@@ -44,6 +44,12 @@ pub fn router(state: TmsState) -> Router {
 
 fn holds(principal: &Principal, roles: &[&str]) -> bool {
     principal.roles.iter().any(|r| roles.contains(&r.as_str()))
+}
+
+/// Whether the caller is the driver `key` themselves: the `driver` role, and a `driver_id` claim equal
+/// to `key`. The subject alone never makes a driver.
+fn is_own_driver(principal: &Principal, claim: &Option<Extension<DriverClaim>>, key: &str) -> bool {
+    holds(principal, &["driver"]) && claim.as_ref().is_some_and(|Extension(c)| c.0 == key)
 }
 
 /// The HOS engine's id for a fleet driver. `None` if the id is not a valid driver id.
@@ -81,6 +87,7 @@ fn duty_state(key: &str, log: &HosLog) -> serde_json::Value {
 async fn record_duty(
     State(st): State<TmsState>,
     principal: Option<Extension<Principal>>,
+    driver_claim: Option<Extension<DriverClaim>>,
     path: Result<Path<Id<FleetDriver>>, PathRejection>,
     body: Bytes,
 ) -> Response {
@@ -92,7 +99,7 @@ async fn record_duty(
         Err(refusal) => return *refusal,
     };
     let key = driver.as_str();
-    let own = principal.subject.as_deref() == Some(key.as_str());
+    let own = is_own_driver(&principal, &driver_claim, key.as_str());
     if !own && !holds(&principal, &["admin"]) {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -131,6 +138,7 @@ async fn record_duty(
 async fn hours(
     State(st): State<TmsState>,
     principal: Option<Extension<Principal>>,
+    driver_claim: Option<Extension<DriverClaim>>,
     path: Result<Path<Id<FleetDriver>>, PathRejection>,
 ) -> Response {
     let Some(Extension(principal)) = principal else {
@@ -141,7 +149,7 @@ async fn hours(
         Err(refusal) => return *refusal,
     };
     let key = driver.as_str();
-    let own = principal.subject.as_deref() == Some(key.as_str());
+    let own = is_own_driver(&principal, &driver_claim, key.as_str());
     if !own && !holds(&principal, &["dispatcher", "admin"]) {
         return json_error(StatusCode::FORBIDDEN, "forbidden");
     }
@@ -201,9 +209,44 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        send_with_claim(app, principal, None, method, uri, body).await
+    }
+
+    /// Send as the driver `driver`: the `driver` role and the `driver_id` claim the identity provider
+    /// puts on a driver's token.
+    async fn send_driver(
+        app: &TmsApp,
+        driver: &Id<FleetDriver>,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let claim = DriverClaim(driver.as_str().to_string());
+        send_with_claim(
+            app,
+            Some(principal(Some("driver-app"), &["driver"])),
+            Some(claim),
+            method,
+            uri,
+            body,
+        )
+        .await
+    }
+
+    async fn send_with_claim(
+        app: &TmsApp,
+        principal: Option<Principal>,
+        claim: Option<DriverClaim>,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut router = app.router();
         if let Some(principal) = principal {
             router = router.layer(Extension(principal));
+        }
+        if let Some(claim) = claim {
+            router = router.layer(Extension(claim));
         }
         let request = Request::builder()
             .method(method)
@@ -290,9 +333,13 @@ mod tests {
         let (status, _) = send(&app, stranger, "POST", &uri, Some(body.clone())).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
+        // The subject alone is not the driver: with no `driver` role and claim, the request is refused.
         let subject = driver.as_str();
-        let own = Some(principal(Some(&subject), &[]));
-        let (status, body_out) = send(&app, own, "POST", &uri, Some(body)).await;
+        let subject_only = Some(principal(Some(&subject), &[]));
+        let (status, _) = send(&app, subject_only, "POST", &uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body_out) = send_driver(&app, &driver, "POST", &uri, Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{body_out}");
     }
 
@@ -314,6 +361,21 @@ mod tests {
         let unknown = format!("/drivers/{}/hours", Id::<FleetDriver>::new().as_str());
         let (status, body) = send(&app, dispatcher, "GET", &unknown, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_driver_reads_only_their_own_hours() {
+        let app = TmsApp::new(demo_tenant());
+        let mine = stored_driver(&app).await;
+        let theirs = stored_driver(&app).await;
+
+        let own_uri = format!("/drivers/{}/hours", mine.as_str());
+        let (status, body) = send_driver(&app, &mine, "GET", &own_uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let other_uri = format!("/drivers/{}/hours", theirs.as_str());
+        let (status, body) = send_driver(&app, &mine, "GET", &other_uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     }
 
     #[tokio::test]

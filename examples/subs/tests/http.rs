@@ -397,3 +397,73 @@ async fn past_due_moves_through_billing_and_metrics_are_for_viewers_and_up() {
     let (status, _) = send(&app, Method::GET, "/metrics", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn the_gateway_holds_the_card_and_the_server_keeps_only_its_token() {
+    let app = app();
+    let basic = plan(&app, "Basic", "30.00", "month", 0, None).await;
+    let sub = subscribe(&app, "Acme", &basic, "2027-01-01").await;
+    let uri = format!("/subscriptions/{sub}/payment-method");
+
+    // Card details anywhere in the body are refused, whatever the token is.
+    let (status, body) = send(
+        &app,
+        Method::PUT,
+        &uri,
+        who("sam", &["support"]),
+        Some(json!({ "gateway": "stripe", "token": "tok_1", "card_number": "4242424242424242" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // A token that is a card number is refused too.
+    let (status, body) = send(
+        &app,
+        Method::PUT,
+        &uri,
+        who("sam", &["support"]),
+        Some(json!({ "gateway": "stripe", "token": "4242424242424242" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // The gateway's token is stored, and no response shows it.
+    let (status, body) = send(
+        &app,
+        Method::PUT,
+        &uri,
+        who("sam", &["support"]),
+        Some(json!({ "gateway": "stripe", "token": "tok_1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("tok_1"), "{body}");
+
+    let (status, got) = send(&app, Method::GET, &uri, who("vee", &["viewer"]), None).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["gateway"], "stripe");
+    assert_eq!(got["token_set"], true);
+    assert!(!got.to_string().contains("tok_1"), "{got}");
+
+    // Only support and up may set it.
+    let (status, _) = send(
+        &app,
+        Method::PUT,
+        &uri,
+        who("vee", &["viewer"]),
+        Some(json!({ "gateway": "stripe", "token": "tok_2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A card body on subscription create is refused too.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/subscriptions",
+        who("sam", &["support"]),
+        Some(json!({ "customer": "Globex", "plan": basic, "start": "2027-01-01", "cvv": "123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}
