@@ -164,3 +164,66 @@ async fn without_a_ledger_file_sales_are_kept_and_not_posted() {
     let (_, journal) = send(&router, Method::GET, "/gl/journal", &["accountant"], None).await;
     assert!(!journal.to_string().contains("POS sale"), "{journal}");
 }
+
+#[tokio::test]
+async fn a_return_and_an_exchange_post_their_reversals_to_the_journal() {
+    let dir = scratch("reversals", Some(accounts("1000")));
+    let registry = TenantRouters::new(bus()).with_data_dir(dir);
+    let router = registry.router_for(tenant()).await.unwrap();
+
+    let (status, sale) = send(
+        &router,
+        Method::POST,
+        "/pos/sale",
+        &["cashier"],
+        Some(cash_sale()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sale}");
+    let txn = sale["txn_id"].as_str().expect("the sale has a txn id");
+
+    // A full return of the sale: the refund is paid back in cash.
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/pos/returns",
+        &["shift_lead"],
+        Some(json!({ "txn_id": txn, "returns": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, journal) = send(&router, Method::GET, "/gl/journal", &["accountant"], None).await;
+    assert!(
+        journal.to_string().contains("POS return"),
+        "the return is in the journal: {journal}"
+    );
+
+    // An exchange of the same sale for an 11.00 item. The 11.00 return credit covers the new sale, so no
+    // cash is taken and the return credits the store credit liability.
+    let item = Id::<PosItem>::new();
+    let (status, body) = send(
+        &router,
+        Method::POST,
+        "/pos/exchanges",
+        &["shift_lead"],
+        Some(json!({
+            "original_txn_id": txn,
+            "returns": [],
+            "lines": [{
+                "item": item,
+                "name": "Plate",
+                "qty": 1,
+                "unit_price": { "amount": "11.00", "currency": "USD" },
+                "tax": { "amount": "0.00", "currency": "USD" }
+            }],
+            "tenders": [{ "kind": "Cash", "amount": { "amount": "0.00", "currency": "USD" } }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, journal) = send(&router, Method::GET, "/gl/journal", &["accountant"], None).await;
+    assert!(
+        journal.to_string().contains("POS exchange"),
+        "the exchange is in the journal: {journal}"
+    );
+}

@@ -15,10 +15,10 @@ use tpt_erp_primitives::{Money, Usd};
 
 use crate::tender::{Tender, TenderKind};
 
-/// Where a sale's lines are posted. An error refuses the sale: a sale the ledger did not take is not
-/// kept.
+/// Where a sale's, return's or exchange's lines are posted. An error refuses the operation: one the
+/// ledger did not take is not kept.
 pub trait SalePosting: Send + Sync {
-    /// Post one sale's lines as one balanced transaction, with `memo`.
+    /// Post one balanced transaction of lines, with `memo`.
     fn post_sale(&self, lines: &[PostingLine], memo: &str) -> Result<(), String>;
 }
 
@@ -101,6 +101,9 @@ pub enum LedgerError {
         debits: Money<Usd>,
         credits: Money<Usd>,
     },
+    /// A return's refund cannot be divided between revenue and tax.
+    #[error("the refund cannot be split between revenue and tax: {0}")]
+    Split(String),
 }
 
 /// The posting lines for one sale. Zero-amount lines are left out.
@@ -139,6 +142,63 @@ pub fn sale_postings(
                 amount,
             });
         }
+    }
+
+    if debits != credits {
+        return Err(LedgerError::Unbalanced { debits, credits });
+    }
+    Ok(lines)
+}
+
+/// The posting lines for a return, which reverses part of a sale.
+///
+/// The refund is divided between the sale's revenue and tax in the same proportion as they make up
+/// the sale's total. Those parts are debited (reversing the sale), and each refund tender is credited
+/// to its account: a cash refund takes cash back out, a card refund the card clearing account, and an
+/// exchange's store credit the store credit liability. A refund of nothing posts nothing.
+pub fn return_postings(
+    accounts: &LedgerAccounts,
+    revenue: Money<Usd>,
+    tax: Money<Usd>,
+    refund: Money<Usd>,
+    refund_tenders: &[Tender],
+) -> Result<Vec<PostingLine>, LedgerError> {
+    accounts.validate()?;
+    if refund <= Money::zero() {
+        return Ok(Vec::new());
+    }
+    let weight = |amount: Money<Usd>| {
+        crate::tender::weight(amount).map_err(|e| LedgerError::Split(e.to_string()))
+    };
+    let parts = refund
+        .allocate(&[weight(revenue)?, weight(tax)?])
+        .map_err(|e| LedgerError::Split(e.to_string()))?;
+    let (revenue_part, tax_part) = (parts[0], parts[1]);
+
+    let mut lines = Vec::with_capacity(refund_tenders.len() + 2);
+    let mut debits = Money::<Usd>::zero();
+    for (account, amount) in [
+        (&accounts.revenue, revenue_part),
+        (&accounts.tax_payable, tax_part),
+    ] {
+        if amount > Money::zero() {
+            debits += amount;
+            lines.push(PostingLine {
+                account: account.clone(),
+                side: Side::Debit,
+                amount,
+            });
+        }
+    }
+
+    let mut credits = Money::<Usd>::zero();
+    for tender in refund_tenders.iter().filter(|t| t.amount > Money::zero()) {
+        credits += tender.amount;
+        lines.push(PostingLine {
+            account: accounts.account_for(tender.kind).to_string(),
+            side: Side::Credit,
+            amount: tender.amount,
+        });
     }
 
     if debits != credits {
@@ -226,5 +286,65 @@ mod tests {
             blank.validate(),
             Err(LedgerError::BlankAccount("tax_payable"))
         );
+    }
+
+    #[test]
+    fn a_return_reverses_revenue_and_tax_and_credits_the_refund_accounts() {
+        // Sale: revenue 9, tax 1 (total 10), paid cash. Return the whole sale: refund 10 back to cash.
+        let lines = return_postings(
+            &accounts(),
+            Money::from_major(9),
+            Money::from_major(1),
+            Money::from_major(10),
+            &[tender(TenderKind::Cash, 10)],
+        )
+        .expect("a balanced return posts");
+
+        assert_eq!(lines.len(), 3);
+        assert!(lines.contains(&PostingLine {
+            account: "4000".into(),
+            side: Side::Debit,
+            amount: Money::from_major(9),
+        }));
+        assert!(lines.contains(&PostingLine {
+            account: "2200".into(),
+            side: Side::Debit,
+            amount: Money::from_major(1),
+        }));
+        assert!(lines.contains(&PostingLine {
+            account: "1000".into(),
+            side: Side::Credit,
+            amount: Money::from_major(10),
+        }));
+    }
+
+    #[test]
+    fn an_exchange_credit_lands_in_the_store_credit_liability() {
+        let lines = return_postings(
+            &accounts(),
+            Money::from_major(9),
+            Money::from_major(1),
+            Money::from_major(10),
+            &[tender(TenderKind::StoreCredit, 10)],
+        )
+        .expect("a balanced exchange return posts");
+        assert!(lines.contains(&PostingLine {
+            account: "2310".into(),
+            side: Side::Credit,
+            amount: Money::from_major(10),
+        }));
+    }
+
+    #[test]
+    fn a_refund_of_nothing_posts_nothing() {
+        let lines = return_postings(
+            &accounts(),
+            Money::from_major(9),
+            Money::from_major(1),
+            Money::zero(),
+            &[],
+        )
+        .expect("a zero refund is not an error");
+        assert!(lines.is_empty());
     }
 }

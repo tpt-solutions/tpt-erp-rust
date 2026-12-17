@@ -193,6 +193,9 @@ struct Credits {
     loyalty_redeem: Money<Usd>,
     /// A return value applied toward an exchange purchase.
     exchange_credit: Money<Usd>,
+    /// The ledger lines of the return an exchange makes. They are posted with the new sale in one
+    /// entry, so the ledger never holds half of an exchange.
+    return_lines: Vec<ledger::PostingLine>,
 }
 
 impl Credits {
@@ -200,6 +203,7 @@ impl Credits {
         Self {
             loyalty_redeem: Money::zero(),
             exchange_credit: Money::zero(),
+            return_lines: Vec::new(),
         }
     }
 }
@@ -384,6 +388,7 @@ impl PosApp {
             Credits {
                 loyalty_redeem: redeem,
                 exchange_credit: Money::zero(),
+                return_lines: Vec::new(),
             },
             None,
             None,
@@ -414,6 +419,7 @@ impl PosApp {
         let Credits {
             loyalty_redeem,
             exchange_credit,
+            return_lines,
         } = credits;
         let mut txn = Transaction::new();
         for l in &lines {
@@ -544,10 +550,16 @@ impl PosApp {
         // Post the sale to the ledger before anything is kept. A sale the ledger refuses leaves no
         // trace: no sale record, no loyalty change, no offline event.
         if let Some(posting) = &self.posting {
-            let lines =
+            let mut lines =
                 ledger::sale_postings(&posting.accounts, subtotal, discount, tax, &applied_tenders)
                     .map_err(PosError::Ledger)?;
-            let memo = format!("POS sale {}", txn.id.as_str());
+            let memo = if return_lines.is_empty() {
+                format!("POS sale {}", txn.id.as_str())
+            } else {
+                format!("POS exchange {}", txn.id.as_str())
+            };
+            // The return's lines join the sale's: both are balanced, so the entry is too.
+            lines.extend(return_lines);
             posting
                 .poster
                 .post_sale(&lines, &memo)
@@ -639,9 +651,27 @@ impl PosApp {
 
         let returned = returned_merchandise(&record, &returns)?;
         let split = compute_refund(&record, returned)?;
+        let return_id = format!("ret-{}", Id::<crate::txn::PosTxn>::new().as_str());
+
+        // Reverse the sale in the ledger before the return is kept, so a refused posting leaves no
+        // return behind.
+        if let Some(posting) = &self.posting {
+            let lines = ledger::return_postings(
+                &posting.accounts,
+                record.subtotal - record.discount,
+                record.tax,
+                split.refund_amount,
+                &split.tenders,
+            )
+            .map_err(PosError::Ledger)?;
+            posting
+                .poster
+                .post_sale(&lines, &format!("POS return {return_id}"))
+                .map_err(PosError::Posting)?;
+        }
 
         self.sync.record_offline(SaleEvent {
-            txn_id: format!("ret-{}", Id::<crate::txn::PosTxn>::new().as_str()),
+            txn_id: return_id,
             terminal: self.terminal.as_str(),
             kind: SaleKind::Return,
             total: split.refund_amount,
@@ -680,20 +710,26 @@ impl PosApp {
 
         let returned = returned_merchandise(&record, &returns)?;
         let refund = compute_refund(&record, returned)?;
+        let return_id = format!("ret-{}", Id::<crate::txn::PosTxn>::new().as_str());
 
-        // Emit the return event (offline-first, like a normal sale).
-        self.sync.record_offline(SaleEvent {
-            txn_id: format!("ret-{}", Id::<crate::txn::PosTxn>::new().as_str()),
-            terminal: self.terminal.as_str(),
-            kind: SaleKind::Return,
-            total: refund.refund_amount,
-            tenders: refund
-                .tenders
-                .iter()
-                .map(|tt| (tt.kind, tt.amount))
-                .collect(),
-            at: chrono::Utc::now(),
-        })?;
+        // The return's ledger lines. The refund is not paid out: it becomes store credit on the new
+        // sale, so the credit liability is what the return credits. The lines are posted with the new
+        // sale, in one entry.
+        let return_lines = match &self.posting {
+            Some(posting) => ledger::return_postings(
+                &posting.accounts,
+                record.subtotal - record.discount,
+                record.tax,
+                refund.refund_amount,
+                &[Tender {
+                    kind: TenderKind::StoreCredit,
+                    amount: refund.refund_amount,
+                    card: None,
+                }],
+            )
+            .map_err(PosError::Ledger)?,
+            None => Vec::new(),
+        };
 
         // Apply the return value toward the new purchase as `StoreCredit`.
         let sale = self
@@ -704,11 +740,27 @@ impl PosApp {
                 Credits {
                     loyalty_redeem: Money::zero(),
                     exchange_credit: refund.refund_amount,
+                    return_lines,
                 },
                 None,
                 None,
             )
             .await?;
+
+        // Emit the return event only once the new sale is kept, so the offline log never holds a
+        // return with no exchange behind it.
+        self.sync.record_offline(SaleEvent {
+            txn_id: return_id,
+            terminal: self.terminal.as_str(),
+            kind: SaleKind::Return,
+            total: refund.refund_amount,
+            tenders: refund
+                .tenders
+                .iter()
+                .map(|tt| (tt.kind, tt.amount))
+                .collect(),
+            at: chrono::Utc::now(),
+        })?;
         Ok(ExchangeOutcome {
             refund: refund.refund_amount,
             sale,
@@ -1122,5 +1174,116 @@ mod tests {
             .find(|t| t.kind == TenderKind::StoreCredit)
             .unwrap();
         assert_eq!(credit.amount, Money::<Usd>::from_major(5));
+    }
+
+    /// Keeps every posting, so a test can see what reached the ledger and under which memo.
+    #[derive(Default)]
+    struct RecordingPoster {
+        posted: std::sync::Mutex<Vec<(String, Vec<ledger::PostingLine>)>>,
+    }
+
+    impl ledger::SalePosting for RecordingPoster {
+        fn post_sale(&self, lines: &[ledger::PostingLine], memo: &str) -> Result<(), String> {
+            self.posted
+                .lock()
+                .unwrap()
+                .push((memo.to_string(), lines.to_vec()));
+            Ok(())
+        }
+    }
+
+    fn ledger_accounts() -> ledger::LedgerAccounts {
+        ledger::LedgerAccounts {
+            cash: "1000".into(),
+            card_clearing: "1100".into(),
+            gift_card_liability: "2300".into(),
+            store_credit_liability: "2310".into(),
+            revenue: "4000".into(),
+            tax_payable: "2200".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_and_exchanges_reach_the_ledger_balanced() {
+        let poster = Arc::new(RecordingPoster::default());
+        let app = PosApp::new(demo_tenant())
+            .with_sale_posting(ledger_accounts(), poster.clone())
+            .expect("accounts are complete");
+        let a = Id::new();
+        // Subtotal $18, tax $1, total $19: $10 cash and $9 card.
+        let original = app
+            .sale(
+                vec![line(a, 2, 9, 1)],
+                vec![
+                    SaleTender {
+                        kind: TenderKind::Cash,
+                        amount: Money::<Usd>::from_major(10),
+                        card: None,
+                    },
+                    SaleTender {
+                        kind: TenderKind::Card,
+                        amount: Money::<Usd>::from_major(9),
+                        card: Some(card_record()),
+                    },
+                ],
+            )
+            .await
+            .expect("sale ok");
+
+        app.return_sale(&original.txn_id, vec![])
+            .await
+            .expect("return ok");
+
+        // Exchange the $19 sale for a $30 item, paying $11 cash on top of the $19 credit.
+        let c = Id::new();
+        app.exchange(
+            &original.txn_id,
+            vec![],
+            vec![line(c, 1, 30, 0)],
+            vec![SaleTender {
+                kind: TenderKind::Cash,
+                amount: Money::<Usd>::from_major(11),
+                card: None,
+            }],
+            None,
+        )
+        .await
+        .expect("exchange ok");
+
+        let posted = poster.posted.lock().unwrap();
+        let memos: Vec<&str> = posted.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(posted.len(), 3, "{memos:?}");
+        assert!(memos[0].starts_with("POS sale "), "{memos:?}");
+        assert!(memos[1].starts_with("POS return "), "{memos:?}");
+        assert!(memos[2].starts_with("POS exchange "), "{memos:?}");
+
+        // The return reverses the sale's revenue and tax, and credits the refund to the account it
+        // was paid from: cash and card for the return, store credit for the exchange.
+        let return_lines = &posted[1].1;
+        assert!(return_lines.contains(&ledger::PostingLine {
+            account: "1000".into(),
+            side: ledger::Side::Credit,
+            amount: Money::from_major(10),
+        }));
+        assert!(return_lines.contains(&ledger::PostingLine {
+            account: "1100".into(),
+            side: ledger::Side::Credit,
+            amount: Money::from_major(9),
+        }));
+
+        // The exchange's entry carries both the new sale and the return, and balances as one.
+        let exchange_lines = &posted[2].1;
+        assert!(exchange_lines.contains(&ledger::PostingLine {
+            account: "2310".into(),
+            side: ledger::Side::Credit,
+            amount: Money::from_major(19),
+        }));
+        let sum = |side: ledger::Side| -> Money<Usd> {
+            exchange_lines
+                .iter()
+                .filter(|l| l.side == side)
+                .fold(Money::zero(), |acc, l| acc + l.amount)
+        };
+        assert_eq!(sum(ledger::Side::Debit), sum(ledger::Side::Credit));
     }
 }

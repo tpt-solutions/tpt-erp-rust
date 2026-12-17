@@ -237,8 +237,9 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "Gain/Loss on Disposal",
         AccountType::Expense,
     ));
+    // 2100 is Goods Received Not Invoiced. Deposits take their own code, so a lookup by code is unambiguous.
     let deposits = coa.add(Account::new(
-        "2100",
+        "2400",
         "Tenant Deposits Held",
         AccountType::Liability,
     ));
@@ -246,6 +247,19 @@ pub fn demo_coa<C: Currency>() -> (ChartOfAccounts<C>, DemoAccounts<C>) {
         "1600",
         "Biological Assets",
         AccountType::Asset,
+    ));
+    // The accounts a POS tenant's sales post to (see `pos-ledger.json`): card settlements in
+    // transit, and the gift card and store credit the customer holds.
+    coa.add(Account::new("1100", "Card Clearing", AccountType::Asset));
+    coa.add(Account::new(
+        "2300",
+        "Gift Card Liability",
+        AccountType::Liability,
+    ));
+    coa.add(Account::new(
+        "2310",
+        "Store Credit Liability",
+        AccountType::Liability,
     ));
 
     let demo = DemoAccounts {

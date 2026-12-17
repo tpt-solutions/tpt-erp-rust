@@ -408,7 +408,7 @@ async fn sale(
     };
     let engine = app.clone();
     let scope = format!("sale:{}", subject.clone().unwrap_or_default());
-    let response = idempotent(&app, &headers, &scope, &body, async move {
+    idempotent(&app, &headers, &scope, &body, async move {
         match engine
             .sale_promoted(subject, req.lines, req.tenders, req.promotion_card)
             .await
@@ -417,8 +417,7 @@ async fn sale(
             Err(error) => engine_error(error),
         }
     })
-    .await;
-    response
+    .await
 }
 
 /// JSON body for `POST /returns`.
@@ -489,7 +488,7 @@ async fn exchange(
     };
     let engine = app.clone();
     let scope = format!("exchange:{}", subject.unwrap_or_default());
-    let response = idempotent(&app, &headers, &scope, &body, async move {
+    idempotent(&app, &headers, &scope, &body, async move {
         match engine
             .exchange(
                 &req.original_txn_id,
@@ -510,8 +509,7 @@ async fn exchange(
             Err(error) => engine_error(error),
         }
     })
-    .await;
-    response
+    .await
 }
 
 /// Query for `GET /pos/sales`. The limit is text so that a bad value is a JSON 422.
