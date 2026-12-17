@@ -1,10 +1,10 @@
-//! # subs — reference subscriptions and recurring billing on TPT ERP (framework ask A18).
+//! # subs — reference subscriptions and recurring invoicing on TPT ERP (framework ask A18).
 //!
 //! - Plans set a price, an interval (month or year), a trial length, and an optional per-unit usage
 //!   price. An archived plan takes no new subscriptions and cannot be billed.
 //! - A subscription is `Trial => Active`, `Active <=> Paused`, `Active|PastDue|Trial => Cancelled`,
 //!   and `Active <=> PastDue`. Changing plan is computed with proration on the server.
-//! - A billing run raises one invoice request per due subscription: the plan price, plus pending usage
+//! - An invoicing run (`POST /invoicing-runs`) raises one invoice request per due subscription: the plan price, plus pending usage
 //!   at the plan's unit price, plus any proration adjustment. Requests are recorded here; the `ar`
 //!   vertical is not called (its invoice creation is an HTTP route only). A run that finds a plan
 //!   archived records a failure and leaves the subscription as it is.
@@ -20,9 +20,10 @@
 //!   design lists no such move.
 //! - `Active <=> PastDue` moves go through `/transition` (billing roles). Without a route, no subscription
 //!   could ever reach `PastDue`.
-//! - Billing runs complete before the request returns, under one lock, so a second run cannot start
+//! - Invoicing runs complete before the request returns, under one lock, so a second run cannot start
 //!   while one is running. The design's "run in progress" 409 is therefore unreachable here.
 
+pub mod gateway;
 pub mod routes;
 pub mod snapshot;
 
@@ -47,13 +48,13 @@ pub fn demo_tenant() -> TenantId {
 }
 
 /// Roles that may read plans, subscriptions, usage and metrics.
-pub const VIEW_ROLES: &[&str] = &["viewer", "support", "billing_admin", "admin"];
+pub const VIEW_ROLES: &[&str] = &["viewer", "support", "invoicing_admin", "admin"];
 /// Roles that manage subscriptions: create them, pause, resume, cancel and change plan.
-pub const SUPPORT_ROLES: &[&str] = &["support", "billing_admin", "admin"];
-/// Roles that define plans and run billing.
-pub const BILLING_ROLES: &[&str] = &["billing_admin", "admin"];
+pub const SUPPORT_ROLES: &[&str] = &["support", "invoicing_admin", "admin"];
+/// Roles that define plans and run invoicing.
+pub const INVOICING_ROLES: &[&str] = &["invoicing_admin", "admin"];
 /// Roles that record usage: support, billing, and the metering system.
-pub const USAGE_ROLES: &[&str] = &["support", "billing_admin", "admin", "system"];
+pub const USAGE_ROLES: &[&str] = &["support", "invoicing_admin", "admin", "system"];
 
 /// Whether `principal` holds any of `roles`.
 pub fn holds(principal: &Principal, roles: &[&str]) -> bool {
@@ -73,8 +74,8 @@ pub struct Usage;
 impl Entity for Usage {}
 
 #[derive(Debug)]
-pub struct BillingRun;
-impl Entity for BillingRun {}
+pub struct InvoicingRun;
+impl Entity for InvoicingRun {}
 
 #[derive(Debug)]
 pub struct InvoiceRequest;
@@ -159,10 +160,10 @@ pub struct UsageRow {
     pub recorded_by: String,
 }
 
-/// A billing run's outcome.
+/// An invoicing run's outcome.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRow {
-    pub id: Id<BillingRun>,
+    pub id: Id<InvoicingRun>,
     pub as_of: NaiveDate,
     pub invoices_created: u32,
     pub failures: Vec<RunFailure>,
@@ -176,12 +177,12 @@ pub struct RunFailure {
     pub reason: String,
 }
 
-/// An invoice raised by a billing run, for the `ar` vertical to turn into an invoice.
+/// An invoice raised by an invoicing run, for the `ar` vertical to turn into an invoice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvoiceRequestRow {
     pub id: Id<InvoiceRequest>,
     pub subscription: Id<Subscription>,
-    pub run: Id<BillingRun>,
+    pub run: Id<InvoicingRun>,
     pub amount: Money<Usd>,
     pub period_start: NaiveDate,
     pub period_end: NaiveDate,
@@ -196,10 +197,28 @@ pub(crate) struct PaymentMethodRow {
     pub(crate) subscription: Id<Subscription>,
     pub(crate) gateway: String,
     pub(crate) token: String,
+    /// The gateway's customer for the payment method, when the gateway needs one to charge it.
+    #[serde(default)]
+    pub(crate) customer: Option<String>,
     pub(crate) set_by: String,
 }
 
-/// Every subscription record, behind one lock so that a billing run sees a consistent set.
+/// One charge the server made through a gateway. A declined charge is kept too: a retry with the same
+/// idempotency key gets this answer back rather than a second attempt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ChargeRow {
+    pub(crate) subscription: Id<Subscription>,
+    pub(crate) gateway: String,
+    pub(crate) idempotency_key: String,
+    pub(crate) amount: Money<Usd>,
+    /// `succeeded`, `pending`, `requires_action` or `declined`.
+    pub(crate) status: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) charged_by: String,
+}
+
+/// Every subscription record, behind one lock so that an invoicing run sees a consistent set.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     pub(crate) plans: Vec<PlanRow>,
@@ -210,6 +229,9 @@ pub(crate) struct Store {
     /// One payment method per subscription. Absent in snapshots written before this existed.
     #[serde(default)]
     pub(crate) payment_methods: Vec<PaymentMethodRow>,
+    /// Charges made through a gateway. Absent in snapshots written before charging existed.
+    #[serde(default)]
+    pub(crate) charges: Vec<ChargeRow>,
 }
 
 /// The subscriptions application.
@@ -218,15 +240,25 @@ pub struct SubsApp {
     #[allow(dead_code)]
     tenant: TenantId,
     pub(crate) store: Arc<Mutex<Store>>,
+    /// The gateways a charge can go through. Not part of a snapshot: the host registers them at start.
+    pub(crate) gateways: gateway::Gateways,
 }
 
 impl SubsApp {
-    /// An empty subscriptions book for `tenant`.
+    /// An empty subscriptions book for `tenant`, with no gateway: charges are refused until one is set.
     pub fn new(tenant: TenantId) -> Self {
         Self {
             tenant,
             store: Arc::new(Mutex::new(Store::default())),
+            gateways: gateway::Gateways::new(),
         }
+    }
+
+    /// Charge through `gateways` (see [`gateway`]). A payment method whose gateway is not registered
+    /// cannot be charged.
+    pub fn with_gateways(mut self, gateways: gateway::Gateways) -> Self {
+        self.gateways = gateways;
+        self
     }
 
     /// The router, to be nested under `/subs`.

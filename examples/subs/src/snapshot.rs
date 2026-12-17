@@ -59,6 +59,7 @@ impl SubsApp {
         Ok(Self {
             tenant,
             store: Arc::new(Mutex::new(snapshot.store)),
+            gateways: crate::gateway::Gateways::new(),
         })
     }
 }

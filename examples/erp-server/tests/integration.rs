@@ -1128,7 +1128,7 @@ async fn crm_is_mounted_and_role_gated_under_crm() {
 async fn subscriptions_are_mounted_and_role_gated_under_subs() {
     let server = app(SECRET.as_bytes().to_vec());
     let support = token("acme", &["support"]);
-    let billing = token("acme", &["billing_admin"]);
+    let billing = token("acme", &["invoicing_admin"]);
     let viewer = token("acme", &["viewer"]);
 
     let (status, body) = send(&server, Method::GET, "/subs/metrics", Some(&viewer), None).await;
@@ -1168,7 +1168,7 @@ async fn subscriptions_are_mounted_and_role_gated_under_subs() {
     let (status, body) = send(
         &server,
         Method::POST,
-        "/subs/billing-runs",
+        "/subs/invoicing-runs",
         Some(&support),
         Some(json!({ "as_of": "2027-01-01" })),
     )

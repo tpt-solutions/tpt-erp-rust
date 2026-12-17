@@ -8,11 +8,12 @@
 //! | GET, PUT | `/subscriptions/{id}` | view; support edits the customer |
 //! | POST | `/subscriptions/{id}/pause`, `/resume`, `/cancel` | support |
 //! | GET, PUT | `/subscriptions/{id}/payment-method` | view sees the gateway's name only; support sets the gateway token |
+//! | POST | `/subscriptions/{id}/charge` | billing roles; charges the customer's stored card, with an `Idempotency-Key` header (`docs/payment-gateways.md`) |
 //! | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
 //! | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
 //! | GET, POST | `/usage` | view; support, billing and the metering system record |
-//! | POST | `/billing-runs` | billing; 202 with the run id |
-//! | GET | `/billing-runs/{id}` | billing |
+//! | POST | `/invoicing-runs` | billing; 202 with the run id |
+//! | GET | `/invoicing-runs/{id}` | billing |
 //! | GET | `/invoice-requests` | billing |
 //! | GET | `/metrics` | view |
 //!
@@ -21,7 +22,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -33,8 +34,10 @@ use serde_json::json;
 use tpt_erp_entity::Principal;
 use tpt_erp_primitives::{Id, Money, Usd};
 
+use crate::gateway;
+
 use crate::{
-    BILLING_ROLES, BillingRun, Interval, InvoiceRequest, InvoiceRequestRow, Plan, PlanRow,
+    INVOICING_ROLES, Interval, InvoiceRequest, InvoiceRequestRow, InvoicingRun, Plan, PlanRow,
     RunFailure, RunRow, SUPPORT_ROLES, Store, SubRow, SubStatus, SubsApp, Subscription,
     USAGE_ROLES, Usage, UsageRow, VIEW_ROLES, json_error, require,
 };
@@ -61,14 +64,15 @@ pub fn routes(app: SubsApp) -> Router {
             "/subscriptions/{id}/payment-method",
             get(get_payment_method).put(set_payment_method),
         )
+        .route("/subscriptions/{id}/charge", post(charge_subscription))
         .route("/subscriptions/{id}/pause", post(pause))
         .route("/subscriptions/{id}/resume", post(resume))
         .route("/subscriptions/{id}/cancel", post(cancel))
         .route("/subscriptions/{id}/change-plan", post(change_plan))
         .route("/subscriptions/{id}/transition", post(transition))
         .route("/usage", get(list_usage).post(record_usage))
-        .route("/billing-runs", post(start_run))
-        .route("/billing-runs/{id}", get(get_run))
+        .route("/invoicing-runs", post(start_run))
+        .route("/invoicing-runs/{id}", get(get_run))
         .route("/invoice-requests", get(list_invoice_requests))
         .route("/metrics", get(metrics))
         .with_state(app)
@@ -102,7 +106,7 @@ async fn create_plan(
     principal: Option<Extension<Principal>>,
     body: Bytes,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let req: PlanBody = match parse_body(&body) {
@@ -153,7 +157,7 @@ async fn update_plan(
     Path(id): Path<Id<Plan>>,
     body: Bytes,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let req: PlanBody = match parse_body(&body) {
@@ -203,7 +207,7 @@ async fn archive_plan(
     principal: Option<Extension<Principal>>,
     Path(id): Path<Id<Plan>>,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let mut store = app.store.lock();
@@ -420,7 +424,7 @@ async fn transition(
     Path(id): Path<Id<Subscription>>,
     body: Bytes,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let req: TransitionBody = match parse_body(&body) {
@@ -567,21 +571,21 @@ async fn record_usage(
     (StatusCode::CREATED, Json(record)).into_response()
 }
 
-// ---- billing --------------------------------------------------------------------------------
+// ---- invoicing runs --------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct RunBody {
     as_of: Option<NaiveDate>,
 }
 
-/// `POST /subs/billing-runs`: bill every trial or active subscription due on `as_of` (default today).
-/// The run completes before the response: 202 with its id; `GET /billing-runs/{id}` has the result.
+/// `POST /subs/invoicing-runs`: invoice every trial or active subscription due on `as_of` (default today).
+/// The invoicing run completes before the response: 202 with its id; `GET /invoicing-runs/{id}` has the result.
 async fn start_run(
     State(app): State<SubsApp>,
     principal: Option<Extension<Principal>>,
     body: Bytes,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let req: RunBody = if body.is_empty() {
@@ -593,7 +597,7 @@ async fn start_run(
         }
     };
     let as_of = req.as_of.unwrap_or_else(|| Utc::now().date_naive());
-    let run_id = Id::<BillingRun>::new();
+    let run_id = Id::<InvoicingRun>::new();
     let mut store = app.store.lock();
     let (created, failures) = bill(&mut store, as_of, run_id);
     store.runs.push(RunRow {
@@ -610,18 +614,18 @@ async fn start_run(
         .into_response()
 }
 
-/// `GET /subs/billing-runs/{id}`: the run's outcome, with the invoice requests it raised.
+/// `GET /subs/invoicing-runs/{id}`: the run's outcome, with the invoice requests it raised.
 async fn get_run(
     State(app): State<SubsApp>,
     principal: Option<Extension<Principal>>,
-    Path(id): Path<Id<BillingRun>>,
+    Path(id): Path<Id<InvoicingRun>>,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let store = app.store.lock();
     let Some(run) = store.runs.iter().find(|r| r.id == id) else {
-        return json_error(StatusCode::NOT_FOUND, "billing run not found");
+        return json_error(StatusCode::NOT_FOUND, "invoicing run not found");
     };
     let invoices: Vec<&InvoiceRequestRow> = store.invoices.iter().filter(|i| i.run == id).collect();
     Json(json!({
@@ -640,7 +644,7 @@ async fn list_invoice_requests(
     State(app): State<SubsApp>,
     principal: Option<Extension<Principal>>,
 ) -> Response {
-    if let Err(refusal) = require(principal, BILLING_ROLES) {
+    if let Err(refusal) = require(principal, INVOICING_ROLES) {
         return *refusal;
     }
     let store = app.store.lock();
@@ -650,7 +654,7 @@ async fn list_invoice_requests(
 /// Bill every trial or active subscription due on `as_of`. A subscription whose plan is archived is a
 /// failure and keeps its place. Trials become active when they bill. Returns the invoice count and
 /// the failures.
-fn bill(store: &mut Store, as_of: NaiveDate, run: Id<BillingRun>) -> (u32, Vec<RunFailure>) {
+fn bill(store: &mut Store, as_of: NaiveDate, run: Id<InvoicingRun>) -> (u32, Vec<RunFailure>) {
     let mut created = 0;
     let mut failures = Vec::new();
     let plans = store.plans.clone();
@@ -861,6 +865,9 @@ async fn get_payment_method(
 struct PaymentMethodBody {
     gateway: Option<String>,
     token: Option<String>,
+    /// The gateway's customer id for the payment method. Optional; Stripe needs it to charge a saved
+    /// method without the customer present.
+    customer: Option<String>,
 }
 
 /// `PUT /subs/subscriptions/{id}/payment-method`: set the gateway and its token for the customer's card,
@@ -911,6 +918,18 @@ async fn set_payment_method(
     if (13..=19).contains(&token.len()) && token.chars().all(|c| c.is_ascii_digit()) {
         return card_data_refused();
     }
+    let customer = non_empty(req.customer);
+    if let Some(customer) = &customer
+        && (customer.len() > 64
+            || !customer
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a gateway customer id is 1 to 64 letters, digits or underscores",
+        );
+    }
 
     let mut store = app.store.lock();
     let Some(subscription) = store.subscriptions.iter().find(|s| s.id == id) else {
@@ -927,9 +946,184 @@ async fn set_payment_method(
         subscription: id,
         gateway: gateway.clone(),
         token,
+        customer,
         set_by: principal.subject.unwrap_or_default(),
     });
     Json(json!({ "subscription": id, "gateway": gateway, "token_set": true })).into_response()
+}
+
+/// The body of `POST /subscriptions/{id}/charge`.
+#[derive(Deserialize)]
+struct ChargeBody {
+    amount: Money<Usd>,
+    description: Option<String>,
+}
+
+/// `POST /subs/subscriptions/{id}/charge`: charge the subscription's stored payment method for `amount`,
+/// through the gateway it names. The `Idempotency-Key` header is required. A retry with the same key gets
+/// the first answer back, and no second charge is made.
+///
+/// Errors: 400 no key or a malformed body; 401; 403; 404 unknown subscription; 409 no payment method; 412 a
+/// cancelled subscription; 422 a bad amount, or a key reused for a different amount; 502 the gateway gave
+/// no usable answer (retry with the same key); 503 the stored gateway is not configured.
+/// Answers: 200 succeeded; 202 pending or needs customer action; 402 declined.
+async fn charge_subscription(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal = match require(principal, crate::INVOICING_ROLES) {
+        Ok(principal) => principal,
+        Err(refusal) => return *refusal,
+    };
+    let Some(key) = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 255 && k.chars().all(|c| c.is_ascii_graphic()))
+        .map(str::to_string)
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "an Idempotency-Key header of 1 to 255 printable characters is required",
+        );
+    };
+    let req: ChargeBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    let amount = req.amount;
+    if amount.amount() <= Decimal::ZERO {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the charge must be more than zero",
+        );
+    }
+    let description =
+        non_empty(req.description).unwrap_or_else(|| "subscription charge".to_string());
+    if description.len() > 255 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the charge description is at most 255 characters",
+        );
+    }
+
+    // Read what the charge needs, then release the lock before calling the gateway.
+    let (method, earlier) = {
+        let store = app.store.lock();
+        let Some(subscription) = store.subscriptions.iter().find(|s| s.id == id) else {
+            return json_error(StatusCode::NOT_FOUND, "subscription not found");
+        };
+        if subscription.status == SubStatus::Cancelled {
+            return json_error(
+                StatusCode::PRECONDITION_FAILED,
+                "a cancelled subscription is not charged",
+            );
+        }
+        let Some(method) = store
+            .payment_methods
+            .iter()
+            .find(|m| m.subscription == id)
+            .cloned()
+        else {
+            return json_error(
+                StatusCode::CONFLICT,
+                "no payment method is on file for this subscription",
+            );
+        };
+        let earlier = store
+            .charges
+            .iter()
+            .find(|c| c.subscription == id && c.idempotency_key == key)
+            .cloned();
+        (method, earlier)
+    };
+
+    if let Some(earlier) = earlier {
+        if earlier.amount != amount {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "this Idempotency-Key was used for a charge of a different amount",
+            );
+        }
+        return charge_response(
+            id,
+            &earlier.status,
+            earlier.reference.as_deref(),
+            earlier.reason.as_deref(),
+            true,
+        );
+    }
+
+    let Some(gateway) = app.gateways.get(&method.gateway) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("no gateway is configured for {}", method.gateway),
+        );
+    };
+    let request = gateway::ChargeRequest {
+        token: method.token.clone(),
+        customer: method.customer.clone(),
+        amount,
+        description,
+        idempotency_key: key.clone(),
+    };
+    let outcome = match gateway.charge(&request).await {
+        Ok(outcome) => outcome,
+        Err(gateway::GatewayError::Amount(detail) | gateway::GatewayError::Invalid(detail)) => {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, detail);
+        }
+        Err(error) => return json_error(StatusCode::BAD_GATEWAY, error.to_string()),
+    };
+
+    let (status, reference, reason) = match outcome {
+        gateway::ChargeOutcome::Succeeded { reference } => ("succeeded", Some(reference), None),
+        gateway::ChargeOutcome::Pending { reference } => ("pending", Some(reference), None),
+        gateway::ChargeOutcome::NeedsAction { reference } => {
+            ("requires_action", Some(reference), None)
+        }
+        gateway::ChargeOutcome::Declined { reason } => ("declined", None, Some(reason)),
+    };
+    app.store.lock().charges.push(crate::ChargeRow {
+        subscription: id,
+        gateway: method.gateway,
+        idempotency_key: key,
+        amount,
+        status: status.to_string(),
+        reference: reference.clone(),
+        reason: reason.clone(),
+        charged_by: principal.subject.unwrap_or_default(),
+    });
+    charge_response(id, status, reference.as_deref(), reason.as_deref(), false)
+}
+
+/// The answer to a charge: 200 when it succeeded, 202 while the gateway is still working on it or the
+/// customer must act, and 402 when the card was declined.
+fn charge_response(
+    id: Id<Subscription>,
+    status: &str,
+    reference: Option<&str>,
+    reason: Option<&str>,
+    replayed: bool,
+) -> Response {
+    let code = match status {
+        "succeeded" => StatusCode::OK,
+        "pending" | "requires_action" => StatusCode::ACCEPTED,
+        _ => StatusCode::PAYMENT_REQUIRED,
+    };
+    (
+        code,
+        Json(json!({
+            "subscription": id,
+            "status": status,
+            "reference": reference,
+            "reason": reason,
+            "replayed": replayed,
+        })),
+    )
+        .into_response()
 }
 
 /// The trimmed text, or nothing when it is blank.

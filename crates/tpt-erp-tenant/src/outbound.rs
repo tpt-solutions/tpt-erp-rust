@@ -97,6 +97,58 @@ async fn fetch_jwks_with(client: &reqwest::Client, url: &str) -> Result<JwkSet, 
     JwkSet::from_json(&body).map_err(|e| OutboundError::Jwks(e.to_string()))
 }
 
+/// POST a form-encoded body to an HTTPS endpoint, with `headers`, and return the status and the body
+/// text. The caller decides what the status means: a payment gateway answers its errors with a JSON
+/// body and a non-success status, which the caller needs to see.
+pub async fn post_form(
+    url: &str,
+    headers: &[(&str, String)],
+    form: &[(&str, String)],
+) -> Result<(u16, String), OutboundError> {
+    // The form is encoded the way a query string is: `Url` does the escaping, so no encoder is needed.
+    let mut encoded = reqwest::Url::parse("https://form.invalid/").expect("a constant URL parses");
+    encoded
+        .query_pairs_mut()
+        .extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str())));
+    let body = encoded.query().unwrap_or_default().to_string();
+    post_body(url, headers, "application/x-www-form-urlencoded", body).await
+}
+
+/// POST a JSON body to an HTTPS endpoint, with `headers`, and return the status and the body text. As with
+/// [`post_form`], the caller reads the status: a gateway's refusal is a JSON body with an error status.
+pub async fn post_json(
+    url: &str,
+    headers: &[(&str, String)],
+    body: &serde_json::Value,
+) -> Result<(u16, String), OutboundError> {
+    // A `Value` always serialises: its map keys are strings and its numbers are finite.
+    let text = serde_json::to_string(body).expect("a JSON value always serialises");
+    post_body(url, headers, "application/json", text).await
+}
+
+/// The shared path for [`post_form`] and [`post_json`]: HTTPS only, the request timeout, and the caller's
+/// headers on top of the content type.
+async fn post_body(
+    url: &str,
+    headers: &[(&str, String)],
+    content_type: &str,
+    body: String,
+) -> Result<(u16, String), OutboundError> {
+    let url = check_url(url)?;
+    let mut request = client()?
+        .post(url)
+        .header(CONTENT_TYPE, content_type)
+        .header(ACCEPT, "application/json")
+        .body(body);
+    for (name, value) in headers {
+        request = request.header(*name, value.as_str());
+    }
+    let response = request.send().await?;
+    let status = response.status().as_u16();
+    let text = response.text().await?;
+    Ok((status, text))
+}
+
 /// What an issuer's discovery document says a client needs (ask A5). The endpoints are optional: a
 /// provider may omit them, and a client then needs them from configuration. A present endpoint must
 /// pass the same HTTPS rule as any outbound URL, so a bad one fails discovery rather than being dropped.

@@ -102,6 +102,7 @@
 
 pub mod auth_config;
 pub mod cors;
+pub mod payments;
 pub mod persistence;
 
 use std::collections::HashMap;
@@ -188,7 +189,7 @@ fn read_pos_ledger(path: &Path) -> Result<LedgerAccounts, PersistenceError> {
 /// TMS app is passed in, so the caller can start its position feed on the store this router serves.
 /// The verticals start fresh; `assemble` (crate-private) restores them from a data directory.
 pub fn build_tenant_router(tenant: TenantId, tms: TmsApp) -> Router {
-    assemble(tenant, tms, None)
+    assemble(tenant, tms, None, subs::gateway::Gateways::new())
         .expect("fresh verticals restore nothing, so they cannot fail")
         .0
 }
@@ -199,6 +200,7 @@ pub(crate) fn assemble(
     tenant: TenantId,
     tms: TmsApp,
     data_dir: Option<&Path>,
+    payment_gateways: subs::gateway::Gateways,
 ) -> Result<(Router, Option<TenantSnapshots>), PersistenceError> {
     let dir = data_dir.map(|root| root.join(tenant.as_str()));
     let file = |name: &str| dir.as_ref().map(|d| d.join(format!("{name}.json")));
@@ -313,7 +315,8 @@ pub(crate) fn assemble(
         file("subs"),
         |p| subs::SubsApp::restore(tenant, p),
         || subs::SubsApp::new(tenant),
-    )?;
+    )?
+    .with_gateways(payment_gateways);
     let psa = restore_or_fresh(
         "psa",
         file("psa"),
@@ -478,6 +481,8 @@ pub struct TenantRouters {
     data_dir: Option<PathBuf>,
     /// The `dispatch` Wasm component given to each tenant's TMS app (`TPT_TMS_DISPATCH_WASM`).
     dispatch_wasm: Option<Arc<[u8]>>,
+    /// The payment gateways each tenant's subscriptions charge through (`STRIPE_SECRET_KEY`).
+    payment_gateways: subs::gateway::Gateways,
 }
 
 /// One tenant's router, and its snapshot handles when persistence is on.
@@ -494,7 +499,15 @@ impl TenantRouters {
             bus,
             data_dir: None,
             dispatch_wasm: None,
+            payment_gateways: subs::gateway::Gateways::new(),
         }
+    }
+
+    /// Charge subscriptions through `gateways`. Without a gateway a stored payment method cannot be
+    /// charged, and charges answer 503.
+    pub fn with_payment_gateways(mut self, gateways: subs::gateway::Gateways) -> Self {
+        self.payment_gateways = gateways;
+        self
     }
 
     /// Persist the snapshot-capable verticals under `dir`: each tenant restores from `dir/<tenant>`
@@ -537,7 +550,12 @@ impl TenantRouters {
             .data_dir
             .as_ref()
             .is_none_or(|dir| !dir.join(tenant.as_str()).join("oms.json").exists());
-        let (router, snapshots) = assemble(tenant, tms, self.data_dir.as_deref())?;
+        let (router, snapshots) = assemble(
+            tenant,
+            tms,
+            self.data_dir.as_deref(),
+            self.payment_gateways.clone(),
+        )?;
         if seed {
             seed_tenant(&router).await;
         }
@@ -660,9 +678,18 @@ pub fn app_with_routers(
     keys: Option<JwksSource>,
     routers: TenantRouters,
 ) -> (Router, Arc<TenantRouters>) {
+    app_with_config(JwtConfig::new(secret), keys, routers)
+}
+
+/// Build the server with a full token configuration: issuer, audience and claim names included. The
+/// keyed middleware checks these on every token, asymmetric or not.
+pub fn app_with_config(
+    config: JwtConfig,
+    keys: Option<JwksSource>,
+    routers: TenantRouters,
+) -> (Router, Arc<TenantRouters>) {
     let bus = routers.bus.clone();
     let tenants = Arc::new(routers);
-    let config = JwtConfig::new(secret);
     let admin_events = bus_visualizer::router(bus).layer(from_fn(require_admin));
     let protected = Router::<Arc<TenantRouters>>::new()
         .nest_service("/admin/events", admin_events)

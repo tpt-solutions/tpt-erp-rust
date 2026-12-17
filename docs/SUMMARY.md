@@ -32,6 +32,8 @@
 # Operations and security
 
 - [Operations and deployment](ops.md)
+- [Identity providers](identity-providers.md)
+- [Payment gateways](payment-gateways.md)
 - [Threat model](threat-model.md)
 - [Migration guide](migration.md)
 

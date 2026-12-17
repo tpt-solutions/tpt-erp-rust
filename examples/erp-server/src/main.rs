@@ -100,7 +100,32 @@ async fn main() {
     if let Some(dir) = data_dir.clone() {
         routers = routers.with_data_dir(dir);
     }
-    let (app, tenants) = erp_server::app_with_routers(secret.into_bytes(), keys, routers);
+    // Payment gateways: each is enabled by its own variables (erp_server::payments). The keys are read here,
+    // once, and never printed; the startup line names the gateways only.
+    let (gateways, enabled) =
+        erp_server::payments::gateways_from_env(|var| std::env::var(var).ok());
+    if !enabled.is_empty() {
+        routers = routers.with_payment_gateways(gateways);
+        println!("payment gateways enabled: {}", enabled.join(", "));
+    }
+
+    // The token rules: with OIDC on, the discovered issuer and TPT_OIDC_AUDIENCE are checked on every token.
+    // Claim names come from TPT_CLAIM_* (see docs/identity-providers.md).
+    let names = erp_server::auth_config::claim_names_from(|var| std::env::var(var).ok());
+    let audience = std::env::var("TPT_OIDC_AUDIENCE").ok();
+    let config = match erp_server::auth_config::token_config(
+        secret.as_bytes(),
+        provider.as_ref().map(|p| p.issuer.as_str()),
+        audience.as_deref(),
+        names,
+    ) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("refusing to start: {error}");
+            std::process::exit(1);
+        }
+    };
+    let (app, tenants) = erp_server::app_with_config(config, keys, routers);
     let router = erp_server::cors::with_cors(
         erp_server::auth_config::with_auth_config(app, provider),
         origins,

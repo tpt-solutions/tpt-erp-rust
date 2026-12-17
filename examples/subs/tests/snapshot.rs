@@ -9,11 +9,11 @@ use subs::SubsApp;
 use tower::ServiceExt;
 use tpt_erp_entity::Principal;
 
-fn billing_admin() -> Option<Principal> {
+fn invoicing_admin() -> Option<Principal> {
     Some(Principal {
         subject: Some("ops".to_string()),
         tenant: Some("subs-demo".to_string()),
-        roles: vec!["billing_admin".to_string(), "support".to_string()],
+        roles: vec!["invoicing_admin".to_string(), "support".to_string()],
     })
 }
 
@@ -24,7 +24,7 @@ async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (
         .header("content-type", "application/json")
         .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
         .unwrap();
-    req.extensions_mut().insert(billing_admin().unwrap());
+    req.extensions_mut().insert(invoicing_admin().unwrap());
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();

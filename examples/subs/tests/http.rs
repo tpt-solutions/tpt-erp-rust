@@ -70,7 +70,7 @@ async fn plan(
         app,
         Method::POST,
         "/plans",
-        who("ops", &["billing_admin"]),
+        who("ops", &["invoicing_admin"]),
         Some(body),
     )
     .await;
@@ -95,8 +95,8 @@ async fn run(app: &Router, as_of: &str) -> Value {
     let (status, accepted) = send(
         app,
         Method::POST,
-        "/billing-runs",
-        who("ops", &["billing_admin"]),
+        "/invoicing-runs",
+        who("ops", &["invoicing_admin"]),
         Some(json!({ "as_of": as_of })),
     )
     .await;
@@ -104,8 +104,8 @@ async fn run(app: &Router, as_of: &str) -> Value {
     let (status, outcome) = send(
         app,
         Method::GET,
-        &format!("/billing-runs/{}", accepted["id"].as_str().unwrap()),
-        who("ops", &["billing_admin"]),
+        &format!("/invoicing-runs/{}", accepted["id"].as_str().unwrap()),
+        who("ops", &["invoicing_admin"]),
         None,
     )
     .await;
@@ -169,7 +169,7 @@ async fn an_archived_plan_fails_the_run_and_keeps_its_place() {
         &app,
         Method::DELETE,
         &format!("/plans/{basic}"),
-        who("ops", &["billing_admin"]),
+        who("ops", &["invoicing_admin"]),
         None,
     )
     .await;
@@ -377,7 +377,7 @@ async fn past_due_moves_through_billing_and_metrics_are_for_viewers_and_up() {
         &app,
         Method::POST,
         &format!("/subscriptions/{s}/transition"),
-        who("ops", &["billing_admin"]),
+        who("ops", &["invoicing_admin"]),
         Some(json!({ "to": "PastDue" })),
     )
     .await;

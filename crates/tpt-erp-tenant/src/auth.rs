@@ -75,18 +75,46 @@ pub struct JwtConfig {
     pub tenant_claim: String,
     /// Claim key that carries the role list (default `"roles"`).
     pub roles_claim: String,
+    /// Claim key that carries a customer id (default `"customer"`).
+    pub customer_claim: String,
+    /// Claim key that carries a driver id (default `"driver_id"`).
+    pub driver_claim: String,
     /// Public keys for RS256 / ES256 tokens. `None` means only HS256 tokens are accepted.
     pub jwks: Option<crate::jwks::JwkSet>,
 }
 
+/// The claim names a provider uses for the tenant, roles, customer and driver. Providers name custom
+/// claims differently (Auth0 requires a namespace), so the server reads them from configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimNames {
+    pub tenant: String,
+    pub roles: String,
+    pub customer: String,
+    pub driver_id: String,
+}
+
+impl Default for ClaimNames {
+    fn default() -> Self {
+        Self {
+            tenant: "tenant".into(),
+            roles: "roles".into(),
+            customer: "customer".into(),
+            driver_id: "driver_id".into(),
+        }
+    }
+}
+
 impl Default for JwtConfig {
     fn default() -> Self {
+        let names = ClaimNames::default();
         Self {
             secret: Vec::new(),
             issuer: None,
             audience: None,
-            tenant_claim: "tenant".into(),
-            roles_claim: "roles".into(),
+            tenant_claim: names.tenant,
+            roles_claim: names.roles,
+            customer_claim: names.customer,
+            driver_claim: names.driver_id,
             jwks: None,
         }
     }
@@ -110,6 +138,15 @@ impl JwtConfig {
     /// Set the expected audience and return `self` (builder style).
     pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(audience.into());
+        self
+    }
+
+    /// Read the tenant, roles, customer and driver from the claim names in `names` (builder style).
+    pub fn with_claim_names(mut self, names: ClaimNames) -> Self {
+        self.tenant_claim = names.tenant;
+        self.roles_claim = names.roles;
+        self.customer_claim = names.customer;
+        self.driver_claim = names.driver_id;
         self
     }
 
@@ -153,13 +190,13 @@ impl JwtConfig {
         }
         if let Some(customer) = &claims.customer {
             payload.insert(
-                "customer".into(),
+                self.customer_claim.clone(),
                 serde_json::Value::String(customer.clone()),
             );
         }
         if let Some(driver_id) = &claims.driver_id {
             payload.insert(
-                "driver_id".into(),
+                self.driver_claim.clone(),
                 serde_json::Value::String(driver_id.clone()),
             );
         }
@@ -285,8 +322,8 @@ impl JwtConfig {
                 ))),
             }
         };
-        let customer = optional_id("customer")?;
-        let driver_id = optional_id("driver_id")?;
+        let customer = optional_id(&self.customer_claim)?;
+        let driver_id = optional_id(&self.driver_claim)?;
 
         Ok(VerifiedClaims {
             subject,
@@ -517,6 +554,50 @@ mod tests {
         assert_eq!(verified.subject, "user-1");
         assert_eq!(verified.tenant, TenantSlug("acme".into()));
         assert_eq!(verified.roles, vec!["admin".to_string()]);
+    }
+
+    #[test]
+    fn custom_claim_names_are_read_and_the_defaults_are_not() {
+        // A provider that namespaces its custom claims: the server reads them under the configured names.
+        let names = ClaimNames {
+            tenant: "https://example.com/tenant".into(),
+            roles: "https://example.com/roles".into(),
+            customer: "https://example.com/customer".into(),
+            driver_id: "https://example.com/driver_id".into(),
+        };
+        let cfg = config().with_claim_names(names);
+        let claims = Claims {
+            iss: Some("tpt".into()),
+            aud: Some("api".into()),
+            customer: Some("cust-9".into()),
+            driver_id: Some("drv-3".into()),
+            ..Claims::new("user-1", "acme", vec!["driver".into()]).with_ttl_secs(3600)
+        };
+        let token = cfg.issue(&claims).unwrap();
+        let verified = cfg.verify(&token).unwrap();
+        assert_eq!(verified.tenant, TenantSlug("acme".into()));
+        assert_eq!(verified.roles, vec!["driver".to_string()]);
+        assert_eq!(verified.customer.as_deref(), Some("cust-9"));
+        assert_eq!(verified.driver_id.as_deref(), Some("drv-3"));
+
+        // The same token read with the default names finds no tenant, so it is refused.
+        assert_eq!(
+            config().verify(&token),
+            Err(JwtAuthError::MissingTenant),
+            "the default names do not match the provider's"
+        );
+    }
+
+    #[test]
+    fn a_token_for_another_audience_is_refused() {
+        let cfg = config();
+        let claims = Claims {
+            iss: Some("tpt".into()),
+            aud: Some("some-other-api".into()),
+            ..Claims::new("user-1", "acme", vec![]).with_ttl_secs(3600)
+        };
+        let token = cfg.issue(&claims).unwrap();
+        assert_eq!(cfg.verify(&token), Err(JwtAuthError::AudienceMismatch));
     }
 
     #[test]

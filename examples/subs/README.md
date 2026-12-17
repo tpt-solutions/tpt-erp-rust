@@ -1,15 +1,15 @@
 # subs
 
-> Reference subscriptions and recurring billing vertical on TPT ERP (framework ask A18).
+> Reference subscriptions and recurring invoicing vertical on TPT ERP (framework ask A18).
 
 `subs` manages recurring revenue: plans, subscriptions through trial, pause, resume and cancel, changes of plan,
-metered usage, billing runs, and the recurring-revenue metrics.
+metered usage, invoicing runs, and the recurring-revenue metrics.
 
-- **Plans** are archived rather than deleted. An archived plan takes no new subscriptions and fails billing.
+- **Plans** are archived rather than deleted. An archived plan takes no new subscriptions and fails an invoicing run.
 - **Subscriptions** have a trial, pause, resume, cancel and a move to past due by a billing role.
 - **Change of plan** is prorated for the rest of the paid period.
 - **Usage** is priced at the plan's unit price.
-- **Billing runs** raise invoice requests. The `ar` vertical is not called by a run.
+- **Invoicing runs** raise invoice requests. The `ar` vertical is not called by a run.
 - **Metrics**: MRR, churn and active count.
 
 ## HTTP API
@@ -26,8 +26,8 @@ Mounted under `/subs` by `erp-server`. Roles come from the token.
 | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
 | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
 | GET, POST | `/usage` | view; support, billing and the metering system record |
-| POST | `/billing-runs` | billing; 202 with the run id |
-| GET | `/billing-runs/{id}` | billing |
+| POST | `/invoicing-runs` | billing; 202 with the run id |
+| GET | `/invoicing-runs/{id}` | billing |
 | GET | `/invoice-requests` | billing |
 | GET | `/metrics` | view |
 
