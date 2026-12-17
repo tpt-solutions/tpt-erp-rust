@@ -343,3 +343,36 @@ fn braintree_refund_answers_map_to_settled_settling_declined_and_errors() {
         Err(GatewayError::Invalid(_))
     ));
 }
+
+#[test]
+fn a_finished_stripe_refund_settles_a_refund_and_a_pending_one_is_skipped() {
+    use subs::gateway::Target;
+    let gateway = Stripe::new("sk_test_x").with_webhook_secret("whsec_test");
+    let succeeded = stripe_event(
+        "refund.updated",
+        json!({ "id": "re_9", "status": "succeeded" }),
+    );
+    let events = gateway
+        .verify_webhook(
+            &stripe_header("whsec_test", NOW, &succeeded),
+            &succeeded,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].target, Target::Refund);
+    assert_eq!(events[0].reference, "re_9");
+    assert_eq!(events[0].settlement, Settlement::Succeeded);
+
+    let pending = stripe_event(
+        "refund.updated",
+        json!({ "id": "re_10", "status": "pending" }),
+    );
+    let events = gateway
+        .verify_webhook(&stripe_header("whsec_test", NOW, &pending), &pending, NOW)
+        .unwrap();
+    assert!(
+        events.is_empty(),
+        "a refund that is still pending settles nothing"
+    );
+}

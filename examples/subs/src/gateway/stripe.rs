@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::{
     CaptureSession, ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, RefundRequest,
-    Settlement, WebhookError, WebhookEvent, hex_decode, hmac_sha256_matches, minor_units,
+    Settlement, Target, WebhookError, WebhookEvent, hex_decode, hmac_sha256_matches, minor_units,
 };
 
 /// The Stripe API's address.
@@ -243,21 +243,39 @@ fn settlements(event: &Value) -> Vec<WebhookEvent> {
         .and_then(|o| o.get("id"))
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
-    match (kind, reference) {
-        ("payment_intent.succeeded", Some(reference)) => vec![WebhookEvent {
-            reference: reference.to_string(),
-            settlement: Settlement::Succeeded,
-        }],
-        ("payment_intent.payment_failed", Some(reference)) => vec![WebhookEvent {
-            reference: reference.to_string(),
-            settlement: Settlement::Failed {
-                reason: event
-                    .pointer("/data/object/last_payment_error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("the payment failed")
-                    .to_string(),
-            },
-        }],
+    let Some(reference) = reference else {
+        return Vec::new();
+    };
+    let event_of = |target: Target, settlement: Settlement| WebhookEvent {
+        target,
+        reference: reference.to_string(),
+        settlement,
+    };
+    // The failure reason, from the object: a refund's `failure_reason`, or a payment's last error message.
+    let failure = |fallback: &str| Settlement::Failed {
+        reason: object
+            .and_then(|o| {
+                o.get("failure_reason")
+                    .or_else(|| o.pointer("/last_payment_error/message"))
+            })
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .to_string(),
+    };
+    match kind {
+        "payment_intent.succeeded" => vec![event_of(Target::Charge, Settlement::Succeeded)],
+        "payment_intent.payment_failed" => {
+            vec![event_of(Target::Charge, failure("the payment failed"))]
+        }
+        // A refund settles only at a final status. A pending refund is not a settlement, so it is skipped.
+        "refund.updated" => match object.and_then(|o| o.get("status")).and_then(Value::as_str) {
+            Some("succeeded") => vec![event_of(Target::Refund, Settlement::Succeeded)],
+            Some("failed" | "canceled") => {
+                vec![event_of(Target::Refund, failure("the refund failed"))]
+            }
+            _ => Vec::new(),
+        },
+        "refund.failed" => vec![event_of(Target::Refund, failure("the refund failed"))],
         _ => Vec::new(),
     }
 }

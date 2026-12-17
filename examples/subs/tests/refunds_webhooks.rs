@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use serde_json::{Value, json};
 use subs::SubsApp;
 use subs::gateway::{
-    ChargeOutcome, ChargeRequest, GatewayError, Gateways, PaymentGateway, RefundRequest,
+    self, ChargeOutcome, ChargeRequest, GatewayError, Gateways, PaymentGateway, RefundRequest,
     Settlement, WebhookError, WebhookEvent,
 };
 use tower::ServiceExt;
@@ -62,6 +62,11 @@ impl PaymentGateway for Fake {
             .unwrap_or_default()
             .iter()
             .map(|e| WebhookEvent {
+                target: if e["target"] == "refund" {
+                    gateway::Target::Refund
+                } else {
+                    gateway::Target::Charge
+                },
                 reference: e["reference"].as_str().unwrap_or_default().to_string(),
                 settlement: match e["status"].as_str() {
                     Some("succeeded") => Settlement::Succeeded,
@@ -484,4 +489,72 @@ async fn a_webhook_for_an_unknown_gateway_is_not_found() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_webhook_that_fails_a_pending_refund_gives_its_amount_back() {
+    let h = harness(
+        succeeded("pi_r1"),
+        Ok(ChargeOutcome::Pending {
+            reference: "re_r1".into(),
+        }),
+    );
+    let id = subscribed_with_card(&h.app).await;
+    charge(&h.app, &id, "cr-1", "19.00").await;
+    let (status, body) = refund(&h.app, &id, Some("rr-1"), "pi_r1", Some("19.00")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    // While the refund is pending, the whole charge is spoken for.
+    let (status, _) = refund(&h.app, &id, Some("rr-2"), "pi_r1", Some("1.00")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, answer) = send(
+        &h.app,
+        Method::POST,
+        "/webhooks/stripe",
+        None,
+        &[("x-test-signature", "good")],
+        Some(
+            json!({ "events": [{ "target": "refund", "reference": "re_r1", "status": "failed" }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["settled"], 1);
+
+    // The failed refund no longer counts, so the charge can be refunded again.
+    let (status, body) = refund(&h.app, &id, Some("rr-3"), "pi_r1", Some("19.00")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+#[tokio::test]
+async fn a_refund_webhook_never_settles_a_charge_and_a_charge_webhook_never_settles_a_refund() {
+    let h = harness(
+        ChargeOutcome::Pending {
+            reference: "pi_r2".into(),
+        },
+        Ok(ChargeOutcome::Pending {
+            reference: "re_r2".into(),
+        }),
+    );
+    let id = subscribed_with_card(&h.app).await;
+    charge(&h.app, &id, "cr-2", "19.00").await;
+
+    // A refund event for the charge's reference settles nothing: the charge is still pending.
+    let (status, answer) = send(
+        &h.app,
+        Method::POST,
+        "/webhooks/stripe",
+        None,
+        &[("x-test-signature", "good")],
+        Some(json!({ "events": [{ "target": "refund", "reference": "pi_r2", "status": "succeeded" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["settled"], 0);
+    assert_eq!(
+        refund(&h.app, &id, Some("rr-4"), "pi_r2", None).await.0,
+        StatusCode::CONFLICT,
+        "still pending"
+    );
 }

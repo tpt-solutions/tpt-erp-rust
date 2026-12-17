@@ -279,13 +279,44 @@ impl SubsApp {
         self
     }
 
-    /// Apply the settlements a gateway reported by webhook. Only a charge still pending or waiting for the
+    /// Apply the refund settlements a gateway reported. Only a refund still pending changes. Returns how many
+    /// refunds changed.
+    pub fn settle_refunds(&self, gateway: &str, events: &[gateway::WebhookEvent]) -> usize {
+        let mut store = self.store.lock();
+        let mut changed = 0;
+        for event in events
+            .iter()
+            .filter(|e| e.target == gateway::Target::Refund)
+        {
+            let Some(refund) = store.refunds.iter_mut().find(|r| {
+                r.gateway == gateway
+                    && r.reference.as_deref() == Some(event.reference.as_str())
+                    && r.status == "pending"
+            }) else {
+                continue;
+            };
+            match &event.settlement {
+                gateway::Settlement::Succeeded => refund.status = "succeeded".into(),
+                gateway::Settlement::Failed { reason } => {
+                    refund.status = "declined".into();
+                    refund.reason = Some(reason.clone());
+                }
+            }
+            changed += 1;
+        }
+        changed
+    }
+
+    /// Apply the charge settlements a gateway reported by webhook. Only a charge still pending or waiting for the
     /// customer changes; a charge already settled, or one the server does not know, is left alone. Returns how
     /// many charges changed.
     pub fn settle_charges(&self, gateway: &str, events: &[gateway::WebhookEvent]) -> usize {
         let mut store = self.store.lock();
         let mut changed = 0;
-        for event in events {
+        for event in events
+            .iter()
+            .filter(|e| e.target == gateway::Target::Charge)
+        {
             let Some(charge) = store.charges.iter_mut().find(|c| {
                 c.gateway == gateway
                     && c.reference.as_deref() == Some(event.reference.as_str())

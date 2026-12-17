@@ -133,9 +133,17 @@ pub enum Settlement {
     Failed { reason: String },
 }
 
-/// One settlement from a webhook: the charge it is about (the gateway's reference) and how it ended.
+/// What a webhook is about: a charge that was pending, or a refund that was pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Charge,
+    Refund,
+}
+
+/// One settlement from a webhook: what it is about, the gateway's reference for it, and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookEvent {
+    pub target: Target,
     pub reference: String,
     pub settlement: Settlement,
 }

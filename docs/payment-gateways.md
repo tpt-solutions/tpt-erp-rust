@@ -153,15 +153,16 @@ Stripe refunds the PaymentIntent (`POST /v1/refunds`); Adyen refunds by PSP refe
 /payments/{ref}/refunds`, answered `received`, so it is pending); Braintree runs `refundTransaction`, whose
 field names are written from the public schema and not yet checked against a sandbox.
 
-**Webhooks.** A pending or customer-action charge is settled by the gateway's webhook. Erp-server takes it
+**Webhooks.** A pending or customer-action charge, and a pending refund, is settled by the gateway's webhook. Erp-server takes it
 at `POST /webhooks/subs/{tenant}/{gateway}`, outside sign-in, and the tenant's subscriptions app checks the
 gateway's signature before anything changes. A tenant that does not exist is `404`; nothing is created.
 
 - Stripe: `Stripe-Signature` (HMAC-SHA256 over `{timestamp}.{body}`, five-minute tolerance), with
   `STRIPE_WEBHOOK_SECRET` (the endpoint's `whsec_` secret). Settles `payment_intent.succeeded` and
-  `payment_intent.payment_failed`; other events are ignored.
+  `payment_intent.payment_failed` for charges, and `refund.updated` (at succeeded, failed or canceled) and
+  `refund.failed` for refunds. A refund still pending is not a settlement.
 - Adyen: the `hmacSignature` of each notification item (HMAC-SHA256 over the escaped, colon-joined fields,
-  base64), with `ADYEN_HMAC_KEY` (the hex key shown for the endpoint). Settles `AUTHORISATION` results.
+  base64), with `ADYEN_HMAC_KEY` (the hex key shown for the endpoint). Settles `AUTHORISATION` results for charges and `REFUND` results for refunds.
 - Braintree: **no webhook is built.** A pending Braintree charge stays pending until it is checked at the
   gateway. This is the open gap for Braintree.
 
@@ -193,5 +194,4 @@ has no idempotency key, document the gap the way the Braintree section does.
 
 - Adyen and Braintree card capture (a session in each gateway's own shape, and how each stores the card).
 - Braintree webhooks, and sandbox checks of every event and field name listed above.
-- Refunds that stay pending: a refund accepted for processing is not settled by a webhook yet.
 - The browser card form in the app, and the Content Security Policy change it needs.

@@ -13,7 +13,7 @@ use axum::http::HeaderMap;
 use base64::Engine;
 
 use super::{
-    ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, RefundRequest, Settlement,
+    ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, RefundRequest, Settlement, Target,
     WebhookError, WebhookEvent, hex_decode, hmac_sha256_matches, minor_units,
 };
 
@@ -74,9 +74,12 @@ fn escape_signed(field: &str) -> String {
 /// authorisation result settles a charge; other event codes are skipped.
 fn settlement_of(item: &Value) -> Option<WebhookEvent> {
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
-    if text("eventCode") != "AUTHORISATION" {
-        return None;
-    }
+    // AUTHORISATION settles a charge; REFUND settles a refund, by the refund's own PSP reference.
+    let target = match text("eventCode") {
+        "AUTHORISATION" => Target::Charge,
+        "REFUND" => Target::Refund,
+        _ => return None,
+    };
     let reference = text("pspReference");
     if reference.is_empty() {
         return None;
@@ -93,6 +96,7 @@ fn settlement_of(item: &Value) -> Option<WebhookEvent> {
         }
     };
     Some(WebhookEvent {
+        target,
         reference: reference.to_string(),
         settlement,
     })

@@ -1389,10 +1389,18 @@ async fn payment_method_session(
 /// webhooks are not configured for the gateway. Answers 200 with the number of events read and charges settled.
 async fn receive_webhook(
     State(app): State<SubsApp>,
-    Path(gateway_name): Path<String>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // The gateway is the last path segment. A path extractor would also see the outer route's parameters
+    // when erp-server forwards the request, so it is read from the URI instead.
+    let gateway_name = uri
+        .path()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
     let Some(gateway) = app.gateways.get(&gateway_name) else {
         return json_error(
             StatusCode::NOT_FOUND,
@@ -1405,7 +1413,8 @@ async fn receive_webhook(
         .unwrap_or(0);
     match gateway.verify_webhook(&headers, &body, now) {
         Ok(events) => {
-            let settled = app.settle_charges(&gateway_name, &events);
+            let settled = app.settle_charges(&gateway_name, &events)
+                + app.settle_refunds(&gateway_name, &events);
             (
                 StatusCode::OK,
                 Json(json!({ "events": events.len(), "settled": settled })),
