@@ -116,3 +116,50 @@ async fn an_unreachable_gateway_is_an_error_the_caller_can_retry() {
         Err(GatewayError::Unreachable(_))
     ));
 }
+
+#[tokio::test]
+async fn a_card_session_creates_a_customer_then_a_setup_intent_and_returns_its_client_secret() {
+    let (base, captured) = support::serve_sequence(vec![
+        (200, r#"{"id":"cus_new_1","object":"customer"}"#),
+        (
+            200,
+            r#"{"id":"seti_1","object":"setup_intent","client_secret":"seti_1_secret_abc"}"#,
+        ),
+    ])
+    .await;
+    let stripe = Stripe::new("sk_test_secret_value").with_base_url(base);
+
+    let session = stripe.capture_session().await.expect("the gateway answers");
+    assert_eq!(session.client_secret, "seti_1_secret_abc");
+    assert_eq!(session.customer.as_deref(), Some("cus_new_1"));
+
+    let sent = captured.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].starts_with("POST /v1/customers"), "{}", sent[0]);
+    assert!(sent[1].starts_with("POST /v1/setup_intents"), "{}", sent[1]);
+    let body = support::body_of(&sent[1]);
+    assert!(body.contains("customer=cus_new_1"), "{body}");
+    assert!(body.contains("usage=off_session"), "{body}");
+    assert!(body.contains("payment_method_types%5B%5D=card"), "{body}");
+    assert!(!sent[1].contains("pm_"), "no card or token is sent");
+}
+
+#[tokio::test]
+async fn a_refused_card_session_is_an_error_and_no_secret_is_returned() {
+    let (base, captured) = support::serve_sequence(vec![(
+        400,
+        r#"{"error":{"type":"invalid_request_error","message":"No such customer"}}"#,
+    )])
+    .await;
+    let stripe = Stripe::new("sk_test_secret_value").with_base_url(base);
+    let error = stripe.capture_session().await.unwrap_err();
+    assert_eq!(
+        error,
+        subs::gateway::GatewayError::Invalid("No such customer".into())
+    );
+    assert_eq!(
+        captured.lock().unwrap().len(),
+        1,
+        "the setup intent is not sent"
+    );
+}

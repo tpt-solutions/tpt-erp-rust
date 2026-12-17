@@ -103,7 +103,12 @@ async fn main() {
     // Payment gateways: each is enabled by its own variables (erp_server::payments). The keys are read here,
     // once, and never printed; the startup line names the gateways only.
     let (gateways, enabled) =
-        erp_server::payments::gateways_from_env(|var| std::env::var(var).ok());
+        erp_server::payments::gateways_from_env(|var| std::env::var(var).ok()).unwrap_or_else(
+            |error| {
+                eprintln!("payment gateways not started: {error}");
+                std::process::exit(1);
+            },
+        );
     if !enabled.is_empty() {
         routers = routers.with_payment_gateways(gateways);
         println!("payment gateways enabled: {}", enabled.join(", "));

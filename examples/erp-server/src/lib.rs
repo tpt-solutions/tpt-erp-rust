@@ -113,7 +113,7 @@ use axum::body::Body;
 use axum::http::{Method, Request as HttpRequest, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Router, extract::Request};
 use gl::http::GlApp;
 use oms::catalog::new_product;
@@ -131,7 +131,7 @@ use tpt_erp_ledger::{EntrySide, LedgerEntry};
 use tpt_erp_primitives::{Money, Usd};
 use tpt_erp_tenant::TenantId;
 use tpt_erp_tenant::auth::{JwtConfig, auth_middleware};
-use tpt_erp_tenant::identification::TenantContext;
+use tpt_erp_tenant::identification::{TenantContext, TenantSlug};
 use tpt_erp_tenant::outbound::{JwksSource, KeyedAuth, refreshed_auth_middleware};
 
 use crate::persistence::{PersistenceError, TenantSnapshots, restore_or_fresh};
@@ -524,6 +524,23 @@ impl TenantRouters {
         self
     }
 
+    /// The router of a tenant that already exists: running in memory, or with a snapshot on disk to restore.
+    /// Unlike [`Self::router_for`], this never creates a tenant, so a request without sign-in cannot.
+    pub async fn router_if_present(
+        &self,
+        tenant: TenantId,
+    ) -> Result<Option<Router>, PersistenceError> {
+        let running = self.by_tenant.lock().await.contains_key(&tenant);
+        let on_disk = self
+            .data_dir
+            .as_ref()
+            .is_some_and(|dir| dir.join(tenant.as_str()).join("subs.json").exists());
+        if !running && !on_disk {
+            return Ok(None);
+        }
+        self.router_for(tenant).await.map(Some)
+    }
+
     /// The router for `tenant`. The lock is held while a new tenant is restored and seeded, so two
     /// first requests for the same tenant cannot both seed it. Fails when a saved snapshot cannot be
     /// read.
@@ -702,10 +719,54 @@ pub fn app_with_config(
         )),
         None => protected.layer(from_fn_with_state(Arc::new(config), auth_middleware)),
     };
+    // Webhooks are signed by the gateway, not by a user, so they are outside the sign-in layer. Each one is
+    // checked by the tenant's subscriptions app before anything changes.
+    let public = Router::<Arc<TenantRouters>>::new()
+        .route("/webhooks/subs/{tenant}/{gateway}", post(subs_webhook))
+        .with_state(tenants.clone());
     (
-        Router::new().route("/health", get(health)).merge(protected),
+        Router::new()
+            .route("/health", get(health))
+            .merge(public)
+            .merge(protected),
         tenants,
     )
+}
+
+/// `POST /webhooks/subs/{tenant}/{gateway}`: a payment gateway's webhook for one tenant's subscriptions. The
+/// request is handed to that tenant's router at `/subs/webhooks/{gateway}`, which checks the gateway's
+/// signature. Only a tenant that already exists is used: an unauthenticated request never creates one.
+async fn subs_webhook(
+    axum::extract::State(tenants): axum::extract::State<Arc<TenantRouters>>,
+    axum::extract::Path((tenant, gateway)): axum::extract::Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let slug = TenantSlug(tenant);
+    if slug.validate().is_err() {
+        return (StatusCode::NOT_FOUND, "no such tenant").into_response();
+    }
+    let router = match tenants.router_if_present(slug.to_id()).await {
+        Ok(Some(router)) => router,
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such tenant").into_response(),
+        Err(error) => {
+            eprintln!("tenant state could not be restored: {error}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tenant state could not be restored",
+            )
+                .into_response();
+        }
+    };
+    let uri = match format!("/subs/webhooks/{gateway}").parse::<axum::http::Uri>() {
+        Ok(uri) => uri,
+        Err(_) => return (StatusCode::BAD_REQUEST, "malformed gateway name").into_response(),
+    };
+    let (mut parts, body) = req.into_parts();
+    parts.uri = uri;
+    router
+        .oneshot(Request::from_parts(parts, body))
+        .await
+        .unwrap_or_else(|never| match never {})
 }
 
 /// Lets the payables vertical read purchase order lines from the procurement vertical for the three-way match.

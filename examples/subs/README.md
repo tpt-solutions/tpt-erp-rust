@@ -25,6 +25,10 @@ Mounted under `/subs` by `erp-server`. Roles come from the token.
 | POST | `/subscriptions/{id}/pause`, `/resume`, `/cancel` | support |
 | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
 | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
+| POST | `/subscriptions/{id}/charge` | billing; charges the stored card; `Idempotency-Key` required |
+| POST | `/subscriptions/{id}/refunds` | billing; refunds part or all of a succeeded charge; `Idempotency-Key` required |
+| POST | `/subscriptions/{id}/payment-method/session` | support; the gateway's client secret for card capture |
+| POST | `/webhooks/{gateway}` | no sign-in; the gateway's signature is checked (erp-server: `/webhooks/subs/{tenant}/{gateway}`) |
 | GET, POST | `/usage` | view; support, billing and the metering system record |
 | POST | `/invoicing-runs` | billing; 202 with the run id |
 | GET | `/invoicing-runs/{id}` | billing |

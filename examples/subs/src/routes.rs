@@ -9,6 +9,9 @@
 //! | POST | `/subscriptions/{id}/pause`, `/resume`, `/cancel` | support |
 //! | GET, PUT | `/subscriptions/{id}/payment-method` | view sees the gateway's name only; support sets the gateway token |
 //! | POST | `/subscriptions/{id}/charge` | billing roles; charges the customer's stored card, with an `Idempotency-Key` header (`docs/payment-gateways.md`) |
+//! | POST | `/subscriptions/{id}/refunds` | billing roles; refunds part or all of a succeeded charge, with an `Idempotency-Key` header |
+//! | POST | `/subscriptions/{id}/payment-method/session` | support; the gateway's client secret for card capture |
+//! | POST | `/webhooks/{gateway}` | no sign-in; a gateway webhook, checked against the gateway's signature |
 //! | POST | `/subscriptions/{id}/change-plan` | support; returns the proration |
 //! | POST | `/subscriptions/{id}/transition` | billing; moves past due and back |
 //! | GET, POST | `/usage` | view; support, billing and the metering system record |
@@ -65,6 +68,12 @@ pub fn routes(app: SubsApp) -> Router {
             get(get_payment_method).put(set_payment_method),
         )
         .route("/subscriptions/{id}/charge", post(charge_subscription))
+        .route("/subscriptions/{id}/refunds", post(refund_subscription))
+        .route(
+            "/subscriptions/{id}/payment-method/session",
+            post(payment_method_session),
+        )
+        .route("/webhooks/{gateway}", post(receive_webhook))
         .route("/subscriptions/{id}/pause", post(pause))
         .route("/subscriptions/{id}/resume", post(resume))
         .route("/subscriptions/{id}/cancel", post(cancel))
@@ -1124,6 +1133,297 @@ fn charge_response(
         })),
     )
         .into_response()
+}
+
+/// The body of `POST /subscriptions/{id}/refunds`.
+#[derive(Deserialize)]
+struct RefundBody {
+    /// The gateway's id for the charge, as the charge answer gave it.
+    charge_reference: String,
+    /// The amount to return. Without it, the rest of the charge is refunded.
+    amount: Option<Money<Usd>>,
+}
+
+/// `POST /subs/subscriptions/{id}/refunds`: refund part or all of a succeeded charge, through the gateway
+/// that took it. The `Idempotency-Key` header is required, and a retry with the same key gets the first answer
+/// back. The total refunded can never be more than the charge.
+///
+/// Errors: 400 no key or a malformed body; 401; 403; 404 unknown subscription or charge; 409 the charge did
+/// not succeed, or the gateway refused the refund; 422 a bad amount, a key reused for a different amount, or
+/// more than is left of the charge; 502 the gateway gave no usable answer (retry with the same key); 503 the
+/// charge's gateway is not configured.
+/// Answers: 200 succeeded; 202 pending.
+async fn refund_subscription(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let principal = match require(principal, crate::INVOICING_ROLES) {
+        Ok(principal) => principal,
+        Err(refusal) => return *refusal,
+    };
+    let Some(key) = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 255 && k.chars().all(|c| c.is_ascii_graphic()))
+        .map(str::to_string)
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "an Idempotency-Key header of 1 to 255 printable characters is required",
+        );
+    };
+    let req: RefundBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    if req
+        .amount
+        .is_some_and(|amount| amount.amount() <= Decimal::ZERO)
+    {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the refund must be more than zero",
+        );
+    }
+
+    // Read the charge and what has been refunded against it, then release the lock for the gateway call.
+    let (charge, refunded, earlier) = {
+        let store = app.store.lock();
+        if !store.subscriptions.iter().any(|s| s.id == id) {
+            return json_error(StatusCode::NOT_FOUND, "subscription not found");
+        }
+        let Some(charge) = store
+            .charges
+            .iter()
+            .find(|c| {
+                c.subscription == id
+                    && c.reference.as_deref() == Some(req.charge_reference.as_str())
+            })
+            .cloned()
+        else {
+            return json_error(StatusCode::NOT_FOUND, "charge not found");
+        };
+        let refunded: Decimal = store
+            .refunds
+            .iter()
+            .filter(|r| {
+                r.subscription == id
+                    && r.charge_reference == req.charge_reference
+                    && matches!(r.status.as_str(), "succeeded" | "pending")
+            })
+            .map(|r| r.amount.amount())
+            .sum();
+        let earlier = store
+            .refunds
+            .iter()
+            .find(|r| r.subscription == id && r.idempotency_key == key)
+            .cloned();
+        (charge, refunded, earlier)
+    };
+
+    if let Some(earlier) = earlier {
+        if req.amount.is_some_and(|amount| amount != earlier.amount) {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "this Idempotency-Key was used for a refund of a different amount",
+            );
+        }
+        return refund_response(
+            id,
+            &earlier.status,
+            earlier.reference.as_deref(),
+            earlier.reason.as_deref(),
+            true,
+        );
+    }
+    if charge.status != "succeeded" {
+        return json_error(
+            StatusCode::CONFLICT,
+            "only a succeeded charge can be refunded",
+        );
+    }
+    let left = charge.amount.amount() - refunded;
+    let amount = req
+        .amount
+        .unwrap_or_else(|| Money::from_major_decimal(left));
+    if amount.amount() > left {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the refund is more than what is left of the charge",
+        );
+    }
+    if left <= Decimal::ZERO {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the charge has already been refunded in full",
+        );
+    }
+
+    let Some(gateway) = app.gateways.get(&charge.gateway) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("no gateway is configured for {}", charge.gateway),
+        );
+    };
+    let request = gateway::RefundRequest {
+        reference: req.charge_reference.clone(),
+        amount,
+        idempotency_key: key.clone(),
+    };
+    let outcome = match gateway.refund(&request).await {
+        Ok(outcome) => outcome,
+        Err(gateway::GatewayError::Amount(detail) | gateway::GatewayError::Invalid(detail)) => {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, detail);
+        }
+        Err(error) => return json_error(StatusCode::BAD_GATEWAY, error.to_string()),
+    };
+    let (status, reference, reason) = match outcome {
+        gateway::ChargeOutcome::Succeeded { reference } => ("succeeded", Some(reference), None),
+        gateway::ChargeOutcome::Pending { reference }
+        | gateway::ChargeOutcome::NeedsAction { reference } => ("pending", Some(reference), None),
+        gateway::ChargeOutcome::Declined { reason } => ("declined", None, Some(reason)),
+    };
+    app.store.lock().refunds.push(crate::RefundRow {
+        subscription: id,
+        gateway: charge.gateway,
+        charge_reference: req.charge_reference,
+        idempotency_key: key,
+        amount,
+        status: status.to_string(),
+        reference: reference.clone(),
+        reason: reason.clone(),
+        refunded_by: principal.subject.unwrap_or_default(),
+    });
+    refund_response(id, status, reference.as_deref(), reason.as_deref(), false)
+}
+
+/// The answer to a refund: 200 when it succeeded, 202 while the gateway is still processing it, and 409 when
+/// the gateway refused it.
+fn refund_response(
+    id: Id<Subscription>,
+    status: &str,
+    reference: Option<&str>,
+    reason: Option<&str>,
+    replayed: bool,
+) -> Response {
+    let code = match status {
+        "succeeded" => StatusCode::OK,
+        "pending" => StatusCode::ACCEPTED,
+        _ => StatusCode::CONFLICT,
+    };
+    (
+        code,
+        Json(json!({
+            "subscription": id,
+            "status": status,
+            "reference": reference,
+            "reason": reason,
+            "replayed": replayed,
+        })),
+    )
+        .into_response()
+}
+
+/// The body of `POST /subscriptions/{id}/payment-method/session`.
+#[derive(Deserialize)]
+struct CaptureBody {
+    gateway: String,
+}
+
+/// `POST /subs/subscriptions/{id}/payment-method/session`: start a card-collection session with `gateway`. The
+/// answer holds the gateway's client secret and customer. The browser collects the card with the gateway's own
+/// form and then saves the gateway's token with `PUT /subscriptions/{id}/payment-method`. The card itself never
+/// reaches this server.
+///
+/// Errors: 400 a malformed body; 401; 403; 404 unknown subscription; 422 the gateway cannot collect cards in
+/// the browser; 502 the gateway gave no usable answer; 503 the gateway is not configured.
+async fn payment_method_session(
+    State(app): State<SubsApp>,
+    principal: Option<Extension<Principal>>,
+    Path(id): Path<Id<Subscription>>,
+    body: Bytes,
+) -> Response {
+    if let Err(refusal) = require(principal, SUPPORT_ROLES) {
+        return *refusal;
+    }
+    let req: CaptureBody = match parse_body(&body) {
+        Ok(req) => req,
+        Err(refusal) => return *refusal,
+    };
+    if !app.store.lock().subscriptions.iter().any(|s| s.id == id) {
+        return json_error(StatusCode::NOT_FOUND, "subscription not found");
+    }
+    let Some(gateway) = app.gateways.get(&req.gateway) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("no gateway is configured for {}", req.gateway),
+        );
+    };
+    match gateway.capture_session().await {
+        Ok(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "subscription": id,
+                "gateway": req.gateway,
+                "client_secret": session.client_secret,
+                "customer": session.customer,
+            })),
+        )
+            .into_response(),
+        Err(gateway::GatewayError::Invalid(detail) | gateway::GatewayError::Amount(detail)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, detail)
+        }
+        Err(error) => json_error(StatusCode::BAD_GATEWAY, error.to_string()),
+    }
+}
+
+/// `POST /subs/webhooks/{gateway}`: a settlement the gateway reports for a pending charge. It is not behind
+/// sign-in: the gateway signs the request, and the signature is checked here against the gateway's webhook
+/// secret. Erp-server exposes this at a public path for each tenant (`docs/payment-gateways.md`).
+///
+/// Errors: 400 a body the server cannot read; 401 a signature that does not match; 404 no such gateway; 503
+/// webhooks are not configured for the gateway. Answers 200 with the number of events read and charges settled.
+async fn receive_webhook(
+    State(app): State<SubsApp>,
+    Path(gateway_name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(gateway) = app.gateways.get(&gateway_name) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            format!("no gateway named {gateway_name}"),
+        );
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    match gateway.verify_webhook(&headers, &body, now) {
+        Ok(events) => {
+            let settled = app.settle_charges(&gateway_name, &events);
+            (
+                StatusCode::OK,
+                Json(json!({ "events": events.len(), "settled": settled })),
+            )
+                .into_response()
+        }
+        Err(gateway::WebhookError::Signature) => json_error(
+            StatusCode::UNAUTHORIZED,
+            "the webhook signature does not match",
+        ),
+        Err(gateway::WebhookError::Malformed(detail)) => {
+            json_error(StatusCode::BAD_REQUEST, detail)
+        }
+        Err(gateway::WebhookError::NotConfigured) => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("webhooks are not configured for {gateway_name}"),
+        ),
+    }
 }
 
 /// The trimmed text, or nothing when it is blank.

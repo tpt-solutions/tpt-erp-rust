@@ -11,7 +11,9 @@ use std::fmt;
 use base64::Engine;
 use serde_json::{Value, json};
 
-use super::{ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, minor_units};
+use super::{
+    ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, RefundRequest, minor_units,
+};
 
 /// The Braintree API version the request is written against.
 pub const API_VERSION: &str = "2019-01-01";
@@ -85,6 +87,73 @@ impl PaymentGateway for Braintree {
             .await
             .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
         parse_response(status, &text)
+    }
+
+    async fn refund(&self, request: &RefundRequest) -> Result<ChargeOutcome, GatewayError> {
+        let cents = minor_units(request.amount)?;
+        let amount = format!("{}.{:02}", cents / 100, cents % 100);
+        let body = json!({
+            "query": REFUND,
+            "variables": {
+                "input": {
+                    "transactionId": request.reference,
+                    "amount": amount,
+                },
+            },
+        });
+        let credentials = base64::engine::general_purpose::STANDARD
+            .encode(format!("{}:{}", self.public_key, self.private_key));
+        let headers = [
+            ("Authorization", format!("Basic {credentials}")),
+            ("Braintree-Version", API_VERSION.to_string()),
+        ];
+        let (status, text) = tpt_erp_tenant::outbound::post_json(&self.base_url, &headers, &body)
+            .await
+            .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
+        parse_refund_response(status, &text)
+    }
+}
+
+/// The refund mutation. Its field names are written from the public schema and are not yet checked against
+/// a sandbox (`docs/payment-gateways.md`).
+const REFUND: &str = "mutation RefundTransaction($input: RefundTransactionInput!) { refundTransaction(input: $input) { refund { id status } } }";
+
+/// Read Braintree's answer to the refund mutation. A GraphQL error (for example, a transaction that cannot be
+/// refunded) is `Invalid`. A refund that is settling is `Pending`; one the processor refused is `Declined`.
+pub fn parse_refund_response(status: u16, body: &str) -> Result<ChargeOutcome, GatewayError> {
+    let value: Value = serde_json::from_str(body).map_err(|_| GatewayError::Unexpected {
+        status,
+        detail: "the body is not JSON".into(),
+    })?;
+    if let Some(message) = value
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+    {
+        return Err(GatewayError::Invalid(message.to_string()));
+    }
+    let refund = value.pointer("/data/refundTransaction/refund");
+    let reference = refund
+        .and_then(|r| r.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| GatewayError::Unexpected {
+            status,
+            detail: "the refund has no id".into(),
+        })?;
+    match refund.and_then(|r| r.get("status")).and_then(Value::as_str) {
+        Some("SETTLED") => Ok(ChargeOutcome::Succeeded { reference }),
+        Some("SUBMITTED_FOR_SETTLEMENT" | "SETTLING") => Ok(ChargeOutcome::Pending { reference }),
+        Some("PROCESSOR_DECLINED" | "FAILED" | "GATEWAY_REJECTED") => Ok(ChargeOutcome::Declined {
+            reason: "the refund was refused".into(),
+        }),
+        other => Err(GatewayError::Unexpected {
+            status,
+            detail: format!("unexpected refund status {other:?}"),
+        }),
     }
 }
 

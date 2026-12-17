@@ -16,6 +16,7 @@ pub mod stripe;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::http::HeaderMap;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use tpt_erp_primitives::{Money, Usd};
@@ -75,6 +76,105 @@ pub trait PaymentGateway: Send + Sync {
     /// Take one charge. A refusal by the gateway is `Ok(ChargeOutcome::Declined)`; only a failure to get an
     /// answer is an error.
     async fn charge(&self, request: &ChargeRequest) -> Result<ChargeOutcome, GatewayError>;
+
+    /// Refund part or all of a settled charge. The answer uses the charge outcome shapes: `Succeeded` and
+    /// `Pending` (the gateway is still processing it), and `Declined` when the gateway refused the refund.
+    /// A gateway that cannot refund answers `Invalid`, and nothing is sent.
+    async fn refund(&self, _request: &RefundRequest) -> Result<ChargeOutcome, GatewayError> {
+        Err(GatewayError::Invalid(
+            "this gateway does not support refunds".into(),
+        ))
+    }
+
+    /// Start a session in which the customer's browser collects a card for later charges. The browser uses
+    /// the client secret with the gateway's own form, so the card never reaches this server. A gateway that
+    /// cannot do this answers `Invalid`.
+    async fn capture_session(&self) -> Result<CaptureSession, GatewayError> {
+        Err(GatewayError::Invalid(
+            "this gateway does not collect cards in the browser".into(),
+        ))
+    }
+
+    /// Check a webhook the gateway sent and read the settlements it reports. `now` is Unix seconds, for
+    /// the age of a signed timestamp. A gateway without webhooks answers `NotConfigured`.
+    fn verify_webhook(
+        &self,
+        _headers: &HeaderMap,
+        _body: &[u8],
+        _now: i64,
+    ) -> Result<Vec<WebhookEvent>, WebhookError> {
+        Err(WebhookError::NotConfigured)
+    }
+}
+
+/// A card-collection session: what the browser needs to show the gateway's card form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureSession {
+    /// The gateway's secret for this session. It is given to the browser and nothing else.
+    pub client_secret: String,
+    /// The gateway's customer the card will belong to, when the gateway keeps cards per customer.
+    pub customer: Option<String>,
+}
+
+/// One refund. `reference` is the gateway's id for the charge being refunded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefundRequest {
+    pub reference: String,
+    /// The amount to return, in dollars: positive and at most two decimal places.
+    pub amount: Money<Usd>,
+    /// Sent to the gateway so that a retry with the same key cannot refund twice.
+    pub idempotency_key: String,
+}
+
+/// How a charge that was still pending ended, as the gateway reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    Succeeded,
+    Failed { reason: String },
+}
+
+/// One settlement from a webhook: the charge it is about (the gateway's reference) and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookEvent {
+    pub reference: String,
+    pub settlement: Settlement,
+}
+
+/// A webhook the server refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WebhookError {
+    /// The signature is missing, does not match, or the signed time is too old.
+    #[error("the webhook signature does not match")]
+    Signature,
+    /// The signature matched, but the body is not one the server can read.
+    #[error("the webhook is not one the server can read: {0}")]
+    Malformed(String),
+    /// The gateway has no webhook secret configured, or does not send webhooks.
+    #[error("webhooks are not configured for this gateway")]
+    NotConfigured,
+}
+
+/// Compare `signature` with HMAC-SHA256 over `parts` under `key`, in constant time.
+pub(crate) fn hmac_sha256_matches(key: &[u8], parts: &[&[u8]], signature: &[u8]) -> bool {
+    use hmac::{Hmac, KeyInit, Mac};
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(key) else {
+        return false;
+    };
+    for part in parts {
+        mac.update(part);
+    }
+    mac.verify_slice(signature).is_ok()
+}
+
+/// Lowercase or uppercase hex to bytes; `None` when the text is not even-length hex.
+pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 /// The gateways a server can charge through, by name. Empty means no charge can be taken.

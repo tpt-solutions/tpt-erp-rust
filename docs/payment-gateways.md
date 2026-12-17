@@ -142,6 +142,39 @@ Before live use, check in a Braintree sandbox that: a vaulted token charges; a d
 decline; and the `chargePaymentMethod` input and field names match the schema for the API version in use
 (the field names above are from the documented mutation, not from a live schema check).
 
+## Refunds, webhooks and card capture
+
+**Refunds.** `POST /subs/subscriptions/{id}/refunds` with an `Idempotency-Key` header and
+`{ "charge_reference": "<the charge answer's reference>", "amount": {...} }`. The amount is optional; without
+it the rest of the charge is refunded. Only a succeeded charge can be refunded, and the total refunded can
+never be more than the charge: the server refuses that before it calls the gateway. A refund the gateway
+accepts for processing is `202` (pending); one it refuses is `409`; a repeated key gets the first answer back.
+Stripe refunds the PaymentIntent (`POST /v1/refunds`); Adyen refunds by PSP reference (`POST
+/payments/{ref}/refunds`, answered `received`, so it is pending); Braintree runs `refundTransaction`, whose
+field names are written from the public schema and not yet checked against a sandbox.
+
+**Webhooks.** A pending or customer-action charge is settled by the gateway's webhook. Erp-server takes it
+at `POST /webhooks/subs/{tenant}/{gateway}`, outside sign-in, and the tenant's subscriptions app checks the
+gateway's signature before anything changes. A tenant that does not exist is `404`; nothing is created.
+
+- Stripe: `Stripe-Signature` (HMAC-SHA256 over `{timestamp}.{body}`, five-minute tolerance), with
+  `STRIPE_WEBHOOK_SECRET` (the endpoint's `whsec_` secret). Settles `payment_intent.succeeded` and
+  `payment_intent.payment_failed`; other events are ignored.
+- Adyen: the `hmacSignature` of each notification item (HMAC-SHA256 over the escaped, colon-joined fields,
+  base64), with `ADYEN_HMAC_KEY` (the hex key shown for the endpoint). Settles `AUTHORISATION` results.
+- Braintree: **no webhook is built.** A pending Braintree charge stays pending until it is checked at the
+  gateway. This is the open gap for Braintree.
+
+The signature checks are tested against signatures made with the documented schemes. They are not yet tested
+against a real event from a sandbox.
+
+**Card capture.** `POST /subs/subscriptions/{id}/payment-method/session` with `{ "gateway": "stripe" }` returns
+the gateway's client secret and customer. The browser uses them with the gateway's own form, and then
+saves the token with `PUT .../payment-method`. Only Stripe answers this today (a customer, then a SetupIntent
+with `usage=off_session`). Adyen and Braintree answer `422`. In the app, `crates/tpt-app-erp-subs/src/card.rs`
+holds the flow and the request bodies; the browser step (the `CardCollector`) is not built, because the
+page's Content Security Policy does not yet allow the gateway's script.
+
 ## Adding another gateway
 
 Each gateway is one adapter implementing `PaymentGateway` in the `subs` crate:
@@ -150,14 +183,15 @@ Each gateway is one adapter implementing `PaymentGateway` in the `subs` crate:
 - `charge(ChargeRequest)` takes the token, the customer (if any), the amount, the description, and the
   idempotency key, and returns a `ChargeOutcome`.
 
+- `refund`, `verify_webhook` and `capture_session` are optional. The default for each says the gateway does
+  not support it, and the routes answer accordingly.
 Register the adapter in `erp-server/src/payments.rs`, with the variables that enable it. Before calling a
 gateway in production, run its sandbox through the same three cases listed for Stripe above. If the gateway
 has no idempotency key, document the gap the way the Braintree section does.
 
 ## Not covered here
 
-- Refunds and voids: the server does not call the gateway to refund a charge yet.
-- Webhooks: the server does not yet receive gateway events. A pending charge stays pending until someone
-  checks it at the gateway.
-- Collecting the card in the browser app: that needs the gateway's form in the client, which is not part
-  of this server change.
+- Adyen and Braintree card capture (a session in each gateway's own shape, and how each stores the card).
+- Braintree webhooks, and sandbox checks of every event and field name listed above.
+- Refunds that stay pending: a refund accepted for processing is not settled by a webhook yet.
+- The browser card form in the app, and the Content Security Policy change it needs.

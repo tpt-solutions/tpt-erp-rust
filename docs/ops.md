@@ -74,6 +74,8 @@ The `erp-server` binary reads these settings. The chart sets the ones it needs (
 | `TPT_OIDC_AUDIENCE` | Required with `TPT_OIDC_ISSUER`. Every token must name this audience and the discovered issuer, and the same check applies to HS256 tokens while OIDC is on. The server refuses to start without it. See [identity providers](identity-providers.md). |
 | `TPT_CLAIM_TENANT`, `TPT_CLAIM_ROLES`, `TPT_CLAIM_CUSTOMER`, `TPT_CLAIM_DRIVER_ID` | The token claim names for the tenant, roles, customer and driver id (defaults `tenant`, `roles`, `customer`, `driver_id`). Set them when a provider namespaces its custom claims. |
 | `STRIPE_SECRET_KEY` | Stripe secret key. Enables charging stored cards through Stripe. Never logged. |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret of the Stripe webhook endpoint (`whsec_...`). Without it, Stripe webhooks are refused. Never logged. |
+| `ADYEN_HMAC_KEY` | HMAC key of the Adyen webhook endpoint, in hex. Without it, Adyen webhooks are refused. A value that is not hex stops the server at start-up. |
 | `ADYEN_API_KEY`, `ADYEN_MERCHANT_ACCOUNT`, `ADYEN_API_BASE` | Adyen charges. All three are needed; the base has no default. See [payment gateways](payment-gateways.md). |
 | `BRAINTREE_PUBLIC_KEY`, `BRAINTREE_PRIVATE_KEY`, `BRAINTREE_API_BASE` | Braintree charges. All three are needed; the GraphQL endpoint has no default. |
 | `TPT_CORS_ORIGINS` | Comma-separated origins for browser clients. Off by default, so the server is same-origin only. |

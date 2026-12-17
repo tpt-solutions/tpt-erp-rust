@@ -232,6 +232,24 @@ pub(crate) struct Store {
     /// Charges made through a gateway. Absent in snapshots written before charging existed.
     #[serde(default)]
     pub(crate) charges: Vec<ChargeRow>,
+    /// Refunds made against a charge. Absent in snapshots written before refunds existed.
+    #[serde(default)]
+    pub(crate) refunds: Vec<RefundRow>,
+}
+
+/// One refund against a charge. `status` is `succeeded`, `pending` or `declined`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RefundRow {
+    pub(crate) subscription: Id<Subscription>,
+    pub(crate) gateway: String,
+    /// The gateway's id for the charge that was refunded.
+    pub(crate) charge_reference: String,
+    pub(crate) idempotency_key: String,
+    pub(crate) amount: Money<Usd>,
+    pub(crate) status: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) refunded_by: String,
 }
 
 /// The subscriptions application.
@@ -259,6 +277,32 @@ impl SubsApp {
     pub fn with_gateways(mut self, gateways: gateway::Gateways) -> Self {
         self.gateways = gateways;
         self
+    }
+
+    /// Apply the settlements a gateway reported by webhook. Only a charge still pending or waiting for the
+    /// customer changes; a charge already settled, or one the server does not know, is left alone. Returns how
+    /// many charges changed.
+    pub fn settle_charges(&self, gateway: &str, events: &[gateway::WebhookEvent]) -> usize {
+        let mut store = self.store.lock();
+        let mut changed = 0;
+        for event in events {
+            let Some(charge) = store.charges.iter_mut().find(|c| {
+                c.gateway == gateway
+                    && c.reference.as_deref() == Some(event.reference.as_str())
+                    && matches!(c.status.as_str(), "pending" | "requires_action")
+            }) else {
+                continue;
+            };
+            match &event.settlement {
+                gateway::Settlement::Succeeded => charge.status = "succeeded".into(),
+                gateway::Settlement::Failed { reason } => {
+                    charge.status = "declined".into();
+                    charge.reason = Some(reason.clone());
+                }
+            }
+            changed += 1;
+        }
+        changed
     }
 
     /// The router, to be nested under `/subs`.

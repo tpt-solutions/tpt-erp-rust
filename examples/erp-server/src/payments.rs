@@ -17,8 +17,11 @@ use subs::gateway::adyen::Adyen;
 use subs::gateway::braintree::Braintree;
 use subs::gateway::stripe::Stripe;
 
-/// The gateways the environment enables, and their names for the startup line.
-pub fn gateways_from_env(lookup: impl Fn(&str) -> Option<String>) -> (Gateways, Vec<&'static str>) {
+/// The gateways the environment enables, and their names for the startup line. A webhook secret that is set
+/// but not usable (an Adyen HMAC key that is not hex) is an error: the server does not start with it.
+pub fn gateways_from_env(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(Gateways, Vec<&'static str>), String> {
     let read = |var: &str| {
         lookup(var)
             .map(|v| v.trim().to_string())
@@ -28,7 +31,11 @@ pub fn gateways_from_env(lookup: impl Fn(&str) -> Option<String>) -> (Gateways, 
     let mut enabled = Vec::new();
 
     if let Some(key) = read("STRIPE_SECRET_KEY") {
-        gateways = gateways.with(Stripe::new(key));
+        let mut stripe = Stripe::new(key);
+        if let Some(secret) = read("STRIPE_WEBHOOK_SECRET") {
+            stripe = stripe.with_webhook_secret(secret);
+        }
+        gateways = gateways.with(stripe);
         enabled.push("stripe");
     }
     if let (Some(key), Some(merchant), Some(base)) = (
@@ -36,7 +43,13 @@ pub fn gateways_from_env(lookup: impl Fn(&str) -> Option<String>) -> (Gateways, 
         read("ADYEN_MERCHANT_ACCOUNT"),
         read("ADYEN_API_BASE"),
     ) {
-        gateways = gateways.with(Adyen::new(key, merchant, base));
+        let mut adyen = Adyen::new(key, merchant, base);
+        if let Some(hmac) = read("ADYEN_HMAC_KEY") {
+            adyen = adyen
+                .with_hmac_key(&hmac)
+                .map_err(|e| format!("ADYEN_HMAC_KEY: {e}"))?;
+        }
+        gateways = gateways.with(adyen);
         enabled.push("adyen");
     }
     if let (Some(public), Some(private), Some(base)) = (
@@ -47,7 +60,7 @@ pub fn gateways_from_env(lookup: impl Fn(&str) -> Option<String>) -> (Gateways, 
         gateways = gateways.with(Braintree::new(public, private, base));
         enabled.push("braintree");
     }
-    (gateways, enabled)
+    Ok((gateways, enabled))
 }
 
 #[cfg(test)]
@@ -65,7 +78,7 @@ mod tests {
 
     #[test]
     fn nothing_is_enabled_without_variables() {
-        let (gateways, enabled) = gateways_from_env(env(&[]));
+        let (gateways, enabled) = gateways_from_env(env(&[])).unwrap();
         assert!(enabled.is_empty());
         assert!(gateways.names().is_empty());
     }
@@ -80,7 +93,8 @@ mod tests {
             ("BRAINTREE_PUBLIC_KEY", "pub"),
             ("BRAINTREE_PRIVATE_KEY", "priv"),
             ("BRAINTREE_API_BASE", "  "), // blank is missing
-        ]));
+        ]))
+        .unwrap();
         assert_eq!(enabled, vec!["stripe"]);
         assert_eq!(gateways.names(), vec!["stripe"]);
     }
@@ -98,7 +112,8 @@ mod tests {
                 "BRAINTREE_API_BASE",
                 "https://payments.sandbox.braintree-api.com/graphql",
             ),
-        ]));
+        ]))
+        .unwrap();
         assert_eq!(enabled, vec!["stripe", "adyen", "braintree"]);
         assert_eq!(gateways.names(), vec!["adyen", "braintree", "stripe"]);
     }

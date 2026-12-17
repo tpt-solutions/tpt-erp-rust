@@ -6,9 +6,13 @@
 
 use std::fmt;
 
+use axum::http::HeaderMap;
 use serde_json::Value;
 
-use super::{ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, minor_units};
+use super::{
+    CaptureSession, ChargeOutcome, ChargeRequest, GatewayError, PaymentGateway, RefundRequest,
+    Settlement, WebhookError, WebhookEvent, hex_decode, hmac_sha256_matches, minor_units,
+};
 
 /// The Stripe API's address.
 pub const API_BASE: &str = "https://api.stripe.com";
@@ -19,7 +23,12 @@ pub const API_BASE: &str = "https://api.stripe.com";
 pub struct Stripe {
     secret_key: String,
     base_url: String,
+    /// The signing secret of the webhook endpoint (`whsec_...`). Without it, webhooks are refused.
+    webhook_secret: Option<String>,
 }
+
+/// How old a signed webhook timestamp may be, in seconds. Stripe's own library uses five minutes.
+const WEBHOOK_TOLERANCE_SECS: i64 = 300;
 
 impl Stripe {
     /// Stripe with `secret_key`, at the live API.
@@ -27,7 +36,14 @@ impl Stripe {
         Self {
             secret_key: secret_key.into(),
             base_url: API_BASE.to_string(),
+            webhook_secret: None,
         }
+    }
+
+    /// Accept webhooks signed with `secret`, the signing secret of the endpoint in the Stripe dashboard.
+    pub fn with_webhook_secret(mut self, secret: impl Into<String>) -> Self {
+        self.webhook_secret = Some(secret.into());
+        self
     }
 
     /// Send requests to `base_url` instead of the live API (a sandbox or a test server).
@@ -76,6 +92,222 @@ impl PaymentGateway for Stripe {
             .await
             .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
         parse_response(status, &body)
+    }
+
+    async fn refund(&self, request: &RefundRequest) -> Result<ChargeOutcome, GatewayError> {
+        let cents = minor_units(request.amount)?;
+        let form = [
+            ("payment_intent", request.reference.clone()),
+            ("amount", cents.to_string()),
+        ];
+        let headers = [
+            ("Authorization", format!("Bearer {}", self.secret_key)),
+            ("Idempotency-Key", request.idempotency_key.clone()),
+        ];
+        let url = format!("{}/v1/refunds", self.base_url.trim_end_matches('/'));
+        let (status, body) = tpt_erp_tenant::outbound::post_form(&url, &headers, &form)
+            .await
+            .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
+        parse_refund_response(status, &body)
+    }
+
+    async fn capture_session(&self) -> Result<CaptureSession, GatewayError> {
+        // A customer first: the card is saved to it, so later off-session charges can use it.
+        let headers = [("Authorization", format!("Bearer {}", self.secret_key))];
+        let url = format!("{}/v1/customers", self.base_url.trim_end_matches('/'));
+        let form: [(&str, String); 0] = [];
+        let (status, body) = tpt_erp_tenant::outbound::post_form(&url, &headers, &form)
+            .await
+            .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
+        let customer = parse_id(status, &body, "customer")?;
+
+        let form = [
+            ("customer", customer.clone()),
+            ("usage", "off_session".to_string()),
+            ("payment_method_types[]", "card".to_string()),
+        ];
+        let url = format!("{}/v1/setup_intents", self.base_url.trim_end_matches('/'));
+        let (status, body) = tpt_erp_tenant::outbound::post_form(&url, &headers, &form)
+            .await
+            .map_err(|e| GatewayError::Unreachable(e.to_string()))?;
+        let value: Value = serde_json::from_str(&body).map_err(|_| GatewayError::Unexpected {
+            status,
+            detail: "the body is not JSON".into(),
+        })?;
+        if !(200..300).contains(&status) {
+            return Err(stripe_error(status, &value));
+        }
+        let client_secret = value
+            .get("client_secret")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| GatewayError::Unexpected {
+                status,
+                detail: "the setup intent has no client secret".into(),
+            })?;
+        Ok(CaptureSession {
+            client_secret: client_secret.to_string(),
+            customer: Some(customer),
+        })
+    }
+
+    fn verify_webhook(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        now: i64,
+    ) -> Result<Vec<WebhookEvent>, WebhookError> {
+        let secret = self
+            .webhook_secret
+            .as_deref()
+            .ok_or(WebhookError::NotConfigured)?;
+        let header = headers
+            .get("stripe-signature")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(WebhookError::Signature)?;
+        let mut timestamp = None;
+        let mut signatures = Vec::new();
+        for part in header.split(',') {
+            match part.trim().split_once('=') {
+                Some(("t", value)) => timestamp = value.parse::<i64>().ok(),
+                Some(("v1", value)) => signatures.push(value),
+                _ => {}
+            }
+        }
+        let timestamp = timestamp.ok_or(WebhookError::Signature)?;
+        if (now - timestamp).abs() > WEBHOOK_TOLERANCE_SECS {
+            return Err(WebhookError::Signature);
+        }
+        // Stripe signs `{timestamp}.{body}` with the endpoint secret. Any one matching v1 is enough.
+        let stamp = timestamp.to_string();
+        let matched = signatures.iter().any(|sig| {
+            hex_decode(sig).is_some_and(|bytes| {
+                hmac_sha256_matches(secret.as_bytes(), &[stamp.as_bytes(), b".", body], &bytes)
+            })
+        });
+        if !matched {
+            return Err(WebhookError::Signature);
+        }
+        let event: Value = serde_json::from_slice(body)
+            .map_err(|_| WebhookError::Malformed("the body is not JSON".into()))?;
+        Ok(settlements(&event))
+    }
+}
+
+/// The `id` of the object Stripe created, from a request that should have created one.
+fn parse_id(status: u16, body: &str, what: &str) -> Result<String, GatewayError> {
+    let value: Value = serde_json::from_str(body).map_err(|_| GatewayError::Unexpected {
+        status,
+        detail: "the body is not JSON".into(),
+    })?;
+    if !(200..300).contains(&status) {
+        return Err(stripe_error(status, &value));
+    }
+    value
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| GatewayError::Unexpected {
+            status,
+            detail: format!("the {what} has no id"),
+        })
+}
+
+/// Stripe's error object as a gateway error. A bad request is `Invalid`; anything else is a fault on either
+/// side, so it is not reported as a decline.
+fn stripe_error(status: u16, value: &Value) -> GatewayError {
+    let error = value.get("error");
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("the request failed")
+        .to_string();
+    match error.and_then(|e| e.get("type")).and_then(Value::as_str) {
+        Some("invalid_request_error") => GatewayError::Invalid(message),
+        _ => GatewayError::Unexpected {
+            status,
+            detail: message,
+        },
+    }
+}
+
+/// The settlements in a Stripe event. Other event types are not settlements and are skipped.
+fn settlements(event: &Value) -> Vec<WebhookEvent> {
+    let kind = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let object = event.pointer("/data/object");
+    let reference = object
+        .and_then(|o| o.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    match (kind, reference) {
+        ("payment_intent.succeeded", Some(reference)) => vec![WebhookEvent {
+            reference: reference.to_string(),
+            settlement: Settlement::Succeeded,
+        }],
+        ("payment_intent.payment_failed", Some(reference)) => vec![WebhookEvent {
+            reference: reference.to_string(),
+            settlement: Settlement::Failed {
+                reason: event
+                    .pointer("/data/object/last_payment_error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the payment failed")
+                    .to_string(),
+            },
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Read Stripe's answer to a refund request. A refund that is still being processed is `Pending`; one
+/// that failed or was cancelled is `Declined`. An invalid request (for example, a charge already refunded
+/// in full) is `Invalid`, so the caller gets a 422 and nothing changes.
+pub fn parse_refund_response(status: u16, body: &str) -> Result<ChargeOutcome, GatewayError> {
+    let value: Value = serde_json::from_str(body).map_err(|_| GatewayError::Unexpected {
+        status,
+        detail: "the body is not JSON".into(),
+    })?;
+    if (200..300).contains(&status) {
+        let reference = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| GatewayError::Unexpected {
+                status,
+                detail: "the refund has no id".into(),
+            })?;
+        return match value.get("status").and_then(Value::as_str) {
+            Some("succeeded") => Ok(ChargeOutcome::Succeeded { reference }),
+            Some("pending" | "requires_action") => Ok(ChargeOutcome::Pending { reference }),
+            Some("failed" | "canceled") => Ok(ChargeOutcome::Declined {
+                reason: value
+                    .get("failure_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the refund failed")
+                    .to_string(),
+            }),
+            other => Err(GatewayError::Unexpected {
+                status,
+                detail: format!("unexpected refund status {other:?}"),
+            }),
+        };
+    }
+    let error = value.get("error");
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("the request failed")
+        .to_string();
+    match error.and_then(|e| e.get("type")).and_then(Value::as_str) {
+        Some("invalid_request_error") => Err(GatewayError::Invalid(message)),
+        _ => Err(GatewayError::Unexpected {
+            status,
+            detail: message,
+        }),
     }
 }
 
