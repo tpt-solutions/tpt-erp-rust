@@ -59,6 +59,7 @@ impl CrmApp {
         Ok(Self {
             tenant,
             store: Arc::new(Mutex::new(snapshot.store)),
+            customers: None,
         })
     }
 }

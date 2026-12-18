@@ -107,6 +107,18 @@ pub struct AccountRow {
     pub name: String,
     pub website: Option<String>,
     pub owner: String,
+    /// The receivables customer this account is linked to, by its id in `ar`. Set when a lead converts
+    /// (`docs/domains/crm.md`). Absent in snapshots written before the link existed.
+    #[serde(default)]
+    pub ar_customer: Option<String>,
+}
+
+/// Opens the receivables customer for a new account. `erp-server` implements it over the `ar` vertical.
+/// Returns the customer's id, or `None` when no customer could be opened; the conversion still succeeds,
+/// without the link.
+#[async_trait::async_trait]
+pub trait CustomerBook: Send + Sync {
+    async fn open_customer(&self, name: &str) -> Option<String>;
 }
 
 /// A person at an account. Personal data: export and delete are supported.
@@ -254,15 +266,25 @@ pub struct CrmApp {
     #[allow(dead_code)]
     tenant: TenantId,
     pub(crate) store: Arc<Mutex<Store>>,
+    /// Where a converted lead's account gets its receivables customer. Not part of a snapshot: the host
+    /// sets it at start.
+    pub(crate) customers: Option<Arc<dyn CustomerBook>>,
 }
 
 impl CrmApp {
-    /// An empty CRM for `tenant`.
+    /// An empty CRM for `tenant`, with no customer book: conversions do not open receivables customers.
     pub fn new(tenant: TenantId) -> Self {
         Self {
             tenant,
             store: Arc::new(Mutex::new(Store::default())),
+            customers: None,
         }
+    }
+
+    /// Open a receivables customer for each converted lead's account through `book`.
+    pub fn with_customer_book(mut self, book: Arc<dyn CustomerBook>) -> Self {
+        self.customers = Some(book);
+        self
     }
 
     /// The router, to be nested under `/crm`.

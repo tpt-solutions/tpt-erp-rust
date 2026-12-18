@@ -1682,3 +1682,53 @@ async fn rate_cards_are_mounted_and_role_gated_under_rates() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+#[tokio::test]
+async fn converting_a_lead_opens_the_receivables_customer_it_links_to() {
+    let server = app(SECRET.as_bytes().to_vec());
+    let rep = token("acme", &["rep"]);
+    let biller = token("acme", &["biller"]);
+
+    let (status, lead) = send(
+        &server,
+        Method::POST,
+        "/crm/leads",
+        Some(&rep),
+        Some(json!({ "company": "Wayne Logistics", "name": "Bruce Wayne", "email": "bw@wayne.example", "source": "web" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{lead}");
+    let id = lead["id"].as_str().unwrap().to_string();
+    for to in ["Working", "Qualified"] {
+        let (status, body) = send(
+            &server,
+            Method::POST,
+            &format!("/crm/leads/{id}/transition"),
+            Some(&rep),
+            Some(json!({ "to": to })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, converted) = send(
+        &server,
+        Method::POST,
+        &format!("/crm/leads/{id}/convert"),
+        Some(&rep),
+        Some(json!({ "deal_name": "Batcave order", "amount": { "amount": "900.00", "currency": "USD" }, "probability": "0.5" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{converted}");
+    let customer = converted["account"]["ar_customer"]
+        .as_str()
+        .expect("the account links to a receivables customer")
+        .to_string();
+
+    let (status, customers) =
+        send(&server, Method::GET, "/ar/customers", Some(&biller), None).await;
+    assert_eq!(status, StatusCode::OK, "{customers}");
+    assert!(
+        customers.to_string().contains(&customer),
+        "the linked customer is in the receivables book: {customers}"
+    );
+}

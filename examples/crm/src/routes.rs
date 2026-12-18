@@ -119,6 +119,7 @@ async fn create_account(
         name,
         website: req.website,
         owner: owner_of(&principal),
+        ar_customer: None,
     };
     store.accounts.push(row.clone());
     (StatusCode::CREATED, Json(row)).into_response()
@@ -566,35 +567,59 @@ async fn convert_lead(
         Ok(req) => req,
         Err(refusal) => return *refusal,
     };
+    // All CRM state changes happen in a synchronous step, so no lock is ever held across an await.
+    let (account, contact, deal) = match convert_in_store(&app, &principal, id, req) {
+        Ok(records) => records,
+        Err(refusal) => return *refusal,
+    };
+    let account = link_receivables_customer(&app, account).await;
+    (
+        StatusCode::CREATED,
+        Json(json!({ "account": account, "contact": contact, "deal": deal })),
+    )
+        .into_response()
+}
+
+/// The synchronous half of a conversion: validates, writes the records and returns owned copies.
+fn convert_in_store(
+    app: &CrmApp,
+    principal: &Principal,
+    id: Id<Lead>,
+    req: ConvertBody,
+) -> Result<(AccountRow, ContactRow, DealRow), Box<Response>> {
     let mut store = app.store.lock();
     let Some(lead_index) = store
         .leads
         .iter()
-        .position(|l| l.id == id && sees(&principal, &l.owner))
+        .position(|l| l.id == id && sees(principal, &l.owner))
     else {
-        return json_error(StatusCode::NOT_FOUND, "lead not found");
+        return Err(Box::new(json_error(
+            StatusCode::NOT_FOUND,
+            "lead not found",
+        )));
     };
     let lead = store.leads[lead_index].clone();
-    if !may_edit(&principal, &lead.owner) {
-        return json_error(
+    if !may_edit(principal, &lead.owner) {
+        return Err(Box::new(json_error(
             StatusCode::FORBIDDEN,
             "only the owner or a manager converts this lead",
-        );
+        )));
     }
     if lead.status != LeadStatus::Qualified {
-        return json_error(StatusCode::CONFLICT, "only a qualified lead converts");
+        return Err(Box::new(json_error(
+            StatusCode::CONFLICT,
+            "only a qualified lead converts",
+        )));
     }
-    if let Err(refusal) = check_deal_figures(req.amount, req.probability) {
-        return *refusal;
-    }
+    check_deal_figures(req.amount, req.probability)?;
     let existing = match req.account {
         Some(account) => match store.accounts.iter().find(|a| a.id == account) {
             Some(row) => Some(row.clone()),
             None => {
-                return json_error(
+                return Err(Box::new(json_error(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "the account does not exist",
-                );
+                )));
             }
         },
         None => store
@@ -610,6 +635,7 @@ async fn convert_lead(
         name: lead.company.clone(),
         website: None,
         owner: owner.clone(),
+        ar_customer: None,
     });
     let contact = ContactRow {
         id: Id::new(),
@@ -635,11 +661,7 @@ async fn convert_lead(
     store.contacts.push(contact.clone());
     store.deals.push(deal.clone());
     store.leads[lead_index].status = LeadStatus::Converted;
-    (
-        StatusCode::CREATED,
-        Json(json!({ "account": account, "contact": contact, "deal": deal })),
-    )
-        .into_response()
+    Ok((account, contact, deal))
 }
 
 // ---- deals ----------------------------------------------------------------------------------
@@ -1187,4 +1209,27 @@ fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, Box<Response>> {
             format!("malformed body: {e}"),
         ))
     })
+}
+
+/// Open the receivables customer for an account that has none, and record its id on the account. The book
+/// is asked without the CRM lock held. Without a book, or when it gives no customer, the account is returned
+/// unlinked.
+async fn link_receivables_customer(app: &CrmApp, account: AccountRow) -> AccountRow {
+    if account.ar_customer.is_some() {
+        return account;
+    }
+    let Some(book) = app.customers.clone() else {
+        return account;
+    };
+    let Some(customer) = book.open_customer(&account.name).await else {
+        return account;
+    };
+    let mut store = app.store.lock();
+    if let Some(row) = store.accounts.iter_mut().find(|a| a.id == account.id) {
+        row.ar_customer = Some(customer.clone());
+    }
+    AccountRow {
+        ar_customer: Some(customer),
+        ..account
+    }
 }

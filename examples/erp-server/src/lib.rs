@@ -310,6 +310,8 @@ pub(crate) fn assemble(
         |p| crm::CrmApp::restore(tenant, p),
         || crm::CrmApp::new(tenant),
     )?;
+    // A converted lead's account gets its receivables customer from this tenant's ar vertical.
+    let crm = crm.with_customer_book(std::sync::Arc::new(ArCustomerBook(ar.customers.clone())));
     let subs = restore_or_fresh(
         "subs",
         file("subs"),
@@ -786,5 +788,20 @@ impl ap::PurchasingSource for ProcPurchasing {
                 })
                 .collect()
         })
+    }
+}
+
+/// Opens a receivables customer in the tenant's `ar` vertical for a converted lead's account. The customer
+/// has the default terms and no credit limit, and is linked to the account by its id.
+struct ArCustomerBook(
+    std::sync::Arc<tpt_erp_entity::InMemoryRepository<ar::customers::CustomerRow>>,
+);
+
+#[async_trait::async_trait]
+impl crm::CustomerBook for ArCustomerBook {
+    async fn open_customer(&self, name: &str) -> Option<String> {
+        use tpt_erp_entity::Repository;
+        let row = ar::customers::new_customer(name, 30, tpt_erp_primitives::Money::zero(), "crm");
+        self.0.create(row).await.ok().map(|c| c.id.to_string())
     }
 }
